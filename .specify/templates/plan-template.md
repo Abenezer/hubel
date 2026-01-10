@@ -31,7 +31,17 @@
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-[Gates determined based on constitution file]
+Verify compliance with the Hubel Constitution (`.specify/memory/constitution.md`):
+
+- [ ] **Clean Code First**: Architecture promotes readable, maintainable code patterns
+- [ ] **Performance by Design**: Performance considerations identified and measured
+- [ ] **Rapid Development Flow**: Implementation enables iterative delivery (no over-engineering)
+- [ ] **Simplicity Over Complexity**: Solution is the simplest viable approach
+- [ ] **Repository Structure**: Follows `/server` (backend) and `/web` (frontend) convention
+- [ ] **Testing Standards**: Testing strategy defined (unit, integration, performance)
+- [ ] **Code Quality**: Linting, formatting, and quality gates specified
+
+**Complexity Justification Required**: If any gates fail, document in Complexity Tracking section below
 
 ## Project Structure
 
@@ -56,39 +66,31 @@ specs/[###-feature]/
 -->
 
 ```text
-# [REMOVE IF UNUSED] Option 1: Single project (DEFAULT)
-src/
-├── models/
-├── services/
-├── cli/
-└── lib/
+# Hubel Repository Structure (per Constitution)
 
-tests/
-├── contract/
-├── integration/
-└── unit/
-
-# [REMOVE IF UNUSED] Option 2: Web application (when "frontend" + "backend" detected)
-backend/
+server/                    # Backend services and APIs
 ├── src/
-│   ├── models/
-│   ├── services/
-│   └── api/
+│   ├── models/           # Data models and entities
+│   ├── services/         # Business logic
+│   ├── api/              # API endpoints and routes
+│   └── lib/              # Shared utilities
 └── tests/
+    ├── contract/         # API contract tests
+    ├── integration/      # Integration tests
+    └── unit/             # Unit tests
 
-frontend/
+web/                       # Frontend application
 ├── src/
-│   ├── components/
-│   ├── pages/
-│   └── services/
+│   ├── components/       # UI components
+│   ├── pages/            # Page components
+│   ├── services/         # API clients and utilities
+│   └── lib/              # Shared utilities
 └── tests/
+    ├── integration/      # E2E and integration tests
+    └── unit/             # Component unit tests
 
-# [REMOVE IF UNUSED] Option 3: Mobile + API (when "iOS/Android" detected)
-api/
-└── [same as backend above]
-
-ios/ or android/
-└── [platform-specific structure: feature modules, UI flows, platform tests]
+# Feature-specific additions (add as needed):
+# server/src/[feature]/  or  web/src/[feature]/
 ```
 
 **Structure Decision**: [Document the selected structure and reference the real

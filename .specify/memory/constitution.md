@@ -1,50 +1,153 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+# Hubel Constitution
+
+<!--
+Sync Impact Report (Version 1.0.0)
+─────────────────────────────────────────────────────────────────────
+Version Change: [INITIAL] → 1.0.0
+Type: MAJOR (Initial constitution creation)
+Date: 2026-01-10
+
+Core Principles Established:
+✓ I. Clean Code First
+✓ II. Performance by Design
+✓ III. Rapid Development Flow
+✓ IV. Simplicity Over Complexity
+
+Sections Added:
+✓ Core Principles (4 principles)
+✓ Repository Structure
+✓ Development Standards
+✓ Governance
+
+Templates Status:
+✓ plan-template.md - Verification required
+✓ spec-template.md - Verification required
+✓ tasks-template.md - Verification required
+
+Follow-up TODOs:
+- Review dependent templates for alignment
+- Consider adding security principle if needed
+- Evaluate observability requirements as project grows
+─────────────────────────────────────────────────────────────────────
+-->
 
 ## Core Principles
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+### I. Clean Code First
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+Code MUST be readable, maintainable, and self-documenting. Every file, function, and module follows these rules:
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+- **Clarity over cleverness**: Explicit code beats implicit optimization
+- **Single Responsibility Principle**: Each module does one thing well
+- **Meaningful naming**: Variables, functions, and files have descriptive names
+- **No dead code**: Remove unused imports, functions, and commented-out code
+- **Consistent style**: Follow project conventions without exception
+- **Small Units**: Functions under 20 lines, classes under 200 lines; if larger, refactor into smaller cohesive units
+- **Comment Why, Not What**: Code explains what it does; comments explain why decisions were made
+**Rationale**: Clean code reduces cognitive load, accelerates onboarding, and prevents bugs. Technical debt from unclear code compounds exponentially.
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+### II. Performance by Design
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+Performance is a feature, not an afterthought. All code MUST consider performance implications:
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+- **Efficient data structures**: Choose appropriate structures for access patterns
+- **Minimize I/O**: Batch operations, cache strategically, avoid N+1 queries
+- **Async by default**: Use non-blocking operations for I/O-bound tasks
+- **Resource cleanup**: Always release connections, file handles, and memory
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+**Rationale**: High-performance applications provide better user experience and scale cost-effectively. Performance issues caught late are expensive to fix.
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+### III. Rapid Development Flow
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+Development velocity MUST NOT be sacrificed for over-engineering:
+
+- **Ship iteratively**: Working software beats perfect plans
+- **YAGNI strictly enforced**: Build features when needed, not "just in case"
+- **Tight feedback loops**: Fast tests, quick deploys, immediate validation
+- **Tooling automation**: Automate repetitive tasks (linting, testing, deploys)
+- **Clear documentation**: README, API docs, and setup guides maintained
+
+**Rationale**: Speed to market drives competitive advantage. Fast iteration enables learning and course correction.
+
+### IV. Simplicity Over Complexity
+
+The simplest solution that works MUST be preferred:
+
+- **No premature abstraction**: Duplicate code is better than wrong abstraction
+- **Minimize dependencies**: Each external library adds maintenance burden
+- **Standard patterns**: Use well-known patterns over custom frameworks
+- **Delete > Add**: Removing code is progress; reducing complexity is success
+- **Question complexity**: Every layer of indirection must justify its existence
+
+**Rationale**: Simple systems are easier to understand, debug, and evolve. Complexity is the enemy of reliability and velocity.
+
+## Repository Structure
+
+The repository is organized into two primary workspaces:
+
+- **`/server`**: Backend services, APIs, and business logic
+- **`/web`**: Frontend application, UI components, and client code
+
+Each workspace MUST:
+- Contain its own dependency manifest (package.json, requirements.txt, etc.)
+- Include workspace-specific README with setup instructions
+- Maintain independent testing and deployment pipelines
+- Follow cross-workspace communication contracts explicitly
+
+## Development Standards
+
+### Code Review Requirements
+
+All changes MUST pass review before merge:
+- At least one approval from team member
+- All automated tests passing
+- Constitution compliance verified
+- Performance implications considered
+- No unresolved comments
+
+### Testing Standards
+
+- **Unit tests**: Cover business logic and edge cases
+- **Integration tests**: Verify API contracts and data flows
+- **Performance tests**: Benchmark critical paths
+- **Test coverage**: Aim for 80%+, prioritize quality over quantity
+
+### Quality Gates
+
+Code merges MUST meet these gates:
+1. Linter passes (zero warnings)
+2. All tests green
+3. No security vulnerabilities in dependencies
+4. Build succeeds for target environment
+5. Constitution principles not violated
 
 ## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
+This constitution represents the non-negotiable foundation of the Hubel project. All architectural decisions, code reviews, and feature development MUST align with these principles.
 
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+### Amendment Process
+
+1. Propose amendment with clear rationale and impact analysis
+2. Discuss with team; achieve consensus
+3. Update constitution version following semantic versioning:
+   - **MAJOR**: Principle removal or backward-incompatible change
+   - **MINOR**: New principle or section added
+   - **PATCH**: Clarifications, wording improvements, typos
+4. Update dependent templates and documentation
+5. Communicate changes to all contributors
+
+### Compliance Review
+
+- All pull requests MUST verify constitution compliance
+- Violations MUST be addressed before merge
+- Complexity MUST be justified against Principle IV
+- Performance regressions MUST be explained and approved
+
+### Version History
+
+Changes to this constitution are tracked through versioning:
+- Initial ratification establishes baseline principles
+- Minor amendments expand guidance without breaking existing practices
+- Major amendments require migration plans for affected code
+
+**Version**: 1.0.0 | **Ratified**: 2026-01-10 | **Last Amended**: 2026-01-10
