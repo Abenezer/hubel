@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: hubel
+      POSTGRES_USER: hubel
+      POSTGRES_PASSWORD: dev-only-password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hubel -d hubel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  typesense:
+    image: typesense/typesense:26.0
+    command: '--data-dir /data --api-key=dev-xyz123'
+    ports:
+      - "8108:8108"
+    volumes:
+      - typesense-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8108/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
+      TYPESENSE_URL: http://typesense:8108
+      TYPESENSE_API_KEY: dev-xyz123
+      TRUAUTH_URL: http://localhost:8080
+      PORT: 3000
+      READ_TIMEOUT: 10s
+      WRITE_TIMEOUT: 10s
+      DB_MAX_OPEN_CONNS: 25
+      DB_MAX_IDLE_CONNS: 5
+      DB_CONN_MAX_LIFETIME: 5m
+      TRUAUTH_CACHE_TTL: 5m
+      BULK_IMPORT_BATCH_SIZE: 250
+    depends_on:
+      postgres:
+        condition: service_healthy
+      typesense:
+        condition: service_healthy
+    volumes:
+      - ./:/app
+    develop:
+      watch:
+        - action: sync
+          path: ./
+          target: /app
+
+volumes:
+  postgres-data:
+  typesense-data:

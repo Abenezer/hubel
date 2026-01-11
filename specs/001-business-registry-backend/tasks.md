@@ -26,20 +26,20 @@ As per the Hubel Constitution and plan.md:
 
 **Purpose**: Project initialization and basic structure
 
-- [ ] T001 Create project directory structure per plan.md (server/cmd/api/, server/internal/business/, server/internal/api/, server/internal/database/, server/internal/config/, server/pkg/truauth/, server/tests/)
-- [ ] T002 Initialize Go module with go.mod in server/ (Go 1.25+)
-- [ ] T003 [P] Configure Docker Compose file in server/docker-compose.yml (PostgreSQL 16, Typesense 26.0, API service)
-- [ ] T004 [P] Add Fiber web framework dependency (github.com/gofiber/fiber/v2)
-- [ ] T005 [P] Add pgx PostgreSQL driver dependency (github.com/jackc/pgx/v5)
-- [ ] T006 [P] Add sqlc dependency and configuration in server/internal/database/sqlc.yaml
-- [ ] T007 [P] Add Goose migration tool dependency (github.com/pressly/goose/v3)
-- [ ] T008 [P] Add Typesense client dependency (github.com/typesense/typesense-go)
-- [ ] T009 [P] Add zerolog logging dependency (github.com/rs/zerolog)
-- [ ] T010 [P] Configure golangci-lint in server/.golangci.yml
-- [ ] T011 [P] Add testcontainers-go dependency for integration tests (github.com/testcontainers/testcontainers-go)
-- [ ] T012 [P] Create .env.example file in server/ with all required environment variables
-- [ ] T013 Create Dockerfile in server/ (multi-stage build with distroless base)
-- [ ] T014 [P] Create .air.toml for hot reload configuration in server/
+- [x] T001 Create project directory structure per plan.md (server/cmd/api/, server/internal/business/, server/internal/api/, server/internal/database/, server/internal/config/, server/pkg/truauth/, server/tests/)
+- [x] T002 Initialize Go module with go.mod in server/ (Go 1.25+)
+- [x] T003 [P] Configure Docker Compose file in server/docker-compose.yml (PostgreSQL 16, Typesense 26.0, API service)
+- [x] T004 [P] Add Fiber web framework dependency (github.com/gofiber/fiber/v2)
+- [x] T005 [P] Add pgx PostgreSQL driver dependency (github.com/jackc/pgx/v5)
+- [x] T006 [P] Add sqlc dependency and configuration in server/internal/database/sqlc.yaml
+- [x] T007 [P] Add Goose migration tool dependency (github.com/pressly/goose/v3)
+- [x] T008 [P] Add Typesense client dependency (github.com/typesense/typesense-go)
+- [x] T009 [P] Add zerolog logging dependency (github.com/rs/zerolog)
+- [x] T010 [P] Configure golangci-lint in server/.golangci.yml
+- [x] T011 [P] Add testcontainers-go dependency for integration tests (github.com/testcontainers/testcontainers-go)
+- [x] T012 [P] Create .env.example file in server/ with all required environment variables
+- [x] T013 Create Dockerfile in server/ (multi-stage build with distroless base)
+- [x] T014 [P] Create .air.toml for hot reload configuration in server/
 
 ---
 
@@ -49,27 +49,27 @@ As per the Hubel Constitution and plan.md:
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T015 Create database migration 001_create_businesses_table.sql in server/internal/database/migrations/ per data-model.md
-- [ ] T016 Create configuration struct in server/internal/config/config.go (database, Typesense, TruAuth, server settings per research.md)
-- [ ] T017 Create Business entity model in server/internal/business/models.go with enums (BusinessType, OperationalStatus)
-- [ ] T018 Create validation functions in server/internal/business/validation.go for all fields per data-model.md
-- [ ] T019 Define BusinessRepository interface in server/internal/business/repository.go per data-model.md
-- [ ] T020 Define BusinessSearcher interface in server/internal/business/search.go per data-model.md
-- [ ] T021 [P] Create sqlc queries for Business CRUD in server/internal/database/queries/businesses.sql
-- [ ] T022 [P] Create TruAuth client interface in server/pkg/truauth/client.go per research.md
-- [ ] T023 [P] Implement TruAuth client with caching in server/pkg/truauth/client_impl.go
-- [ ] T024 [P] Create authentication middleware in server/internal/api/middleware/auth.go using TruAuth client
-- [ ] T025 [P] Create logging middleware in server/internal/api/middleware/logging.go with zerolog
-- [ ] T026 [P] Create RFC 7807 error response structs in server/internal/api/errors.go per research.md
-- [ ] T027 [P] Create error handler utility in server/internal/api/error_handler.go
-- [ ] T028 Implement PostgreSQL repository in server/internal/business/repository_postgres.go (Create, GetByID, GetByTIN, Update, SoftDelete, List, BulkCreate methods)
-- [ ] T029 Implement Typesense searcher in server/internal/business/search_typesense.go (SearchByName, Index, BulkIndex, Delete methods)
-- [ ] T030 [P] Create Typesense collection initialization tool in server/cmd/tools/init-typesense.go
-- [ ] T031 [P] Create database seed tool in server/cmd/tools/seed.go
-- [ ] T032 Create Fiber router setup in server/internal/api/routes.go
-- [ ] T033 Create main application entry point in server/cmd/api/main.go (config loading, dependencies, server startup)
-- [ ] T034 [P] Create health check handler in server/internal/api/handlers/health.go
-- [ ] T035 [P] Write unit tests for validation functions in server/internal/business/validation_test.go
+- [x] T015 Create database migration 001_create_businesses_table.sql in server/internal/database/migrations/ per data-model.md
+- [x] T016 Create configuration struct in server/internal/config/config.go (database, Typesense, TruAuth, server settings per research.md)
+- [x] T017 Create Business entity model in server/internal/business/models.go with enums (BusinessType, OperationalStatus)
+- [x] T018 Create validation functions in server/internal/business/validation.go for all fields per data-model.md
+- [x] T019 Define BusinessRepository interface in server/internal/business/repository.go per data-model.md
+- [x] T020 Define BusinessSearcher interface in server/internal/business/search.go per data-model.md
+- [x] T021 [P] Create sqlc queries for Business CRUD in server/internal/database/queries/businesses.sql
+- [x] T022 [P] Create TruAuth client interface in server/pkg/truauth/client.go per research.md
+- [x] T023 [P] Implement TruAuth client with caching in server/pkg/truauth/client_impl.go
+- [x] T024 [P] Create authentication middleware in server/internal/api/middleware/auth.go using TruAuth client
+- [x] T025 [P] Create logging middleware in server/internal/api/middleware/logging.go with zerolog
+- [x] T026 [P] Create RFC 7807 error response structs in server/internal/api/errors.go per research.md
+- [x] T027 [P] Create error handler utility in server/internal/api/error_handler.go
+- [x] T028 Implement PostgreSQL repository in server/internal/business/repository_postgres.go (Create, GetByID, GetByTIN, Update, SoftDelete, List, BulkCreate methods)
+- [x] T029 Implement Typesense searcher in server/internal/business/search_typesense.go (SearchByName, Index, BulkIndex, Delete methods)
+- [x] T030 [P] Create Typesense collection initialization tool in server/cmd/tools/init-typesense.go
+- [x] T031 [P] Create database seed tool in server/cmd/tools/seed.go
+- [x] T032 Create Fiber router setup in server/internal/api/routes.go
+- [x] T033 Create main application entry point in server/cmd/api/main.go (config loading, dependencies, server startup)
+- [x] T034 [P] Create health check handler in server/internal/api/handlers/health.go
+- [x] T035 [P] Write unit tests for validation functions in server/internal/business/validation_test.go
 
 **Checkpoint**: Foundation ready - user story implementation can now begin in parallel
 
@@ -85,16 +85,16 @@ As per the Hubel Constitution and plan.md:
 
 > **NOTE: Write these tests FIRST, ensure they FAIL before implementation**
 
-- [ ] T036 [P] [US1] Create contract test for GET /businesses/tin/{tin} in server/tests/contract/business_tin_lookup_test.go
-- [ ] T037 [P] [US1] Create integration test for TIN lookup journey in server/tests/integration/business_lookup_test.go
+- [x] T036 [P] [US1] Create contract test for GET /businesses/tin/{tin} in server/tests/contract/business_tin_lookup_test.go
+- [x] T037 [P] [US1] Create integration test for TIN lookup journey in server/tests/integration/business_lookup_test.go
 - [ ] T038 [P] [US1] Create unit test for GetByTIN repository method in server/internal/business/repository_postgres_test.go
 
 ### Implementation for User Story 1
 
-- [ ] T039 [US1] Implement GET /businesses/tin/{tin} handler in server/internal/api/handlers/business.go (GetByTIN method)
-- [ ] T040 [US1] Add TIN lookup route to router in server/internal/api/routes.go
-- [ ] T041 [US1] Add TIN format validation in handler with RFC 7807 error responses
-- [ ] T042 [US1] Add logging for TIN lookup operations (request received, TIN validated, database query, response returned)
+- [x] T039 [US1] Implement GET /businesses/tin/{tin} handler in server/internal/api/handlers/business.go (GetByTIN method)
+- [x] T040 [US1] Add TIN lookup route to router in server/internal/api/routes.go
+- [x] T041 [US1] Add TIN format validation in handler with RFC 7807 error responses
+- [x] T042 [US1] Add logging for TIN lookup operations (request received, TIN validated, database query, response returned)
 - [ ] T043 [US1] Test GetByTIN with 100ms latency requirement using integration tests
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently. TIN lookup should return results within 100ms.
