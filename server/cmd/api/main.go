@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/typesense/typesense-go/typesense"
 
 	"hubel/server/internal/api"
 	"hubel/server/internal/business"
@@ -56,7 +57,15 @@ func main() {
 
 	// Initialize repositories
 	businessRepo := business.NewPostgresRepository(dbConn.Conn())
-	// businessSearcher := business.NewTypesenseSearcher(cfg.TypesenseURL, cfg.TypesenseAPIKey)
+
+	// Initialize Typesense searcher
+	businessSearcher := business.NewTypesenseSearcher(
+		typesense.NewClient(
+			typesense.WithServer(cfg.TypesenseURL),
+			typesense.WithAPIKey(cfg.TypesenseAPIKey),
+		),
+		"businesses", // collection name
+	)
 
 	// Initialize TruAuth client
 	truAuthClient := truauth.NewClient(cfg.TruAuthURL, cfg.TruAuthCacheTTL)
@@ -101,7 +110,7 @@ func main() {
 	}
 
 	// Setup routes
-	api.SetupRoutes(app, businessRepo, truAuthClient, healthHandler)
+	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler)
 
 	// Start server
 	go func() {

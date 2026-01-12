@@ -87,7 +87,7 @@ As per the Hubel Constitution and plan.md:
 
 - [x] T036 [P] [US1] Create contract test for GET /businesses/tin/{tin} in server/tests/contract/business_tin_lookup_test.go
 - [x] T037 [P] [US1] Create integration test for TIN lookup journey in server/tests/integration/business_lookup_test.go
-- [ ] T038 [P] [US1] Create unit test for GetByTIN repository method in server/internal/business/repository_postgres_test.go
+- [x] T038 [P] [US1] Create unit test for GetByTIN repository method in server/internal/business/repository_postgres_test.go
 
 ### Implementation for User Story 1
 
@@ -95,7 +95,7 @@ As per the Hubel Constitution and plan.md:
 - [x] T040 [US1] Add TIN lookup route to router in server/internal/api/routes.go
 - [x] T041 [US1] Add TIN format validation in handler with RFC 7807 error responses
 - [x] T042 [US1] Add logging for TIN lookup operations (request received, TIN validated, database query, response returned)
-- [ ] T043 [US1] Test GetByTIN with 100ms latency requirement using integration tests
+- [x] T043 [US1] Test GetByTIN with 100ms latency requirement using integration tests
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently. TIN lookup should return results within 100ms.
 
@@ -109,17 +109,17 @@ As per the Hubel Constitution and plan.md:
 
 ### Tests for User Story 2
 
-- [ ] T044 [P] [US2] Create contract test for GET /businesses/search in server/tests/contract/business_search_test.go
-- [ ] T045 [P] [US2] Create integration test for search journey in server/tests/integration/business_search_test.go
-- [ ] T046 [P] [US2] Create unit test for SearchByName method in server/internal/business/search_typesense_test.go
+- [x] T044 [P] [US2] Create contract test for GET /businesses/search in server/tests/contract/business_search_test.go
+- [x] T045 [P] [US2] Create integration test for search journey in server/tests/integration/business_search_test.go
+- [x] T046 [P] [US2] Create unit test for SearchByName method in server/internal/business/search_typesense_test.go
 
 ### Implementation for User Story 2
 
-- [ ] T047 [US2] Implement GET /businesses/search handler in server/internal/api/handlers/business.go (SearchByName method)
-- [ ] T048 [US2] Add search route to router in server/internal/api/routes.go
-- [ ] T049 [US2] Add query parameter validation (min length, limit bounds) with RFC 7807 errors
-- [ ] T050 [US2] Add logging for search operations (query received, Typesense query, results count, latency)
-- [ ] T051 [US2] Test SearchByName with 200ms latency requirement and relevance scoring
+- [x] T047 [US2] Implement GET /businesses/search handler in server/internal/api/handlers/business.go (SearchByName method)
+- [x] T048 [US2] Add search route to router in server/internal/api/routes.go
+- [x] T049 [US2] Add query parameter validation (min length, limit bounds) with RFC 7807 errors
+- [x] T050 [US2] Add logging for search operations (query received, Typesense query, results count, latency)
+- [x] T051 [US2] Test SearchByName with 200ms latency requirement and relevance scoring
 
 **Checkpoint**: At this point, User Stories 1 AND 2 should both work independently. Search delivers relevant results within 200ms.
 

@@ -96,7 +96,7 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 		}()
 
 		// Create handler
-		handler := handlers.NewBusinessHandler(repo)
+		handler := handlers.NewBusinessHandler(repo, nil)
 
 		// Setup route
 		app.Get("/businesses/tin/:tin", handler.GetByTIN)
@@ -139,7 +139,7 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 
 		// Create handler
 		repo := business.NewPostgresRepository(conn.Conn())
-		handler := handlers.NewBusinessHandler(repo)
+		handler := handlers.NewBusinessHandler(repo, nil)
 
 		// Setup route
 		app.Get("/businesses/tin/:tin", handler.GetByTIN)
@@ -175,7 +175,7 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 
 		// Create handler
 		repo := business.NewPostgresRepository(conn.Conn())
-		handler := handlers.NewBusinessHandler(repo)
+		handler := handlers.NewBusinessHandler(repo, nil)
 
 		// Setup route
 		app.Get("/businesses/tin/:tin", handler.GetByTIN)
@@ -255,7 +255,7 @@ func TestGetBusinessByTIN_ResponseStructure(t *testing.T) {
 		}()
 
 		// Create handler
-		handler := handlers.NewBusinessHandler(repo)
+		handler := handlers.NewBusinessHandler(repo, nil)
 
 		// Setup route
 		app.Get("/businesses/tin/:tin", handler.GetByTIN)

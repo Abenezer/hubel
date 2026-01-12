@@ -97,7 +97,7 @@ func TestTINLookupJourney(t *testing.T) {
 
 	// Setup Fiber app and routes
 	app := fiber.New()
-	businessHandler := handlers.NewBusinessHandler(repo)
+	businessHandler := handlers.NewBusinessHandler(repo, nil)
 
 	// Register the route
 	api := app.Group("/api/v1")

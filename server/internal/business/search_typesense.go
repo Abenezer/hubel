@@ -10,11 +10,6 @@ import (
 	"github.com/typesense/typesense-go/typesense/api"
 )
 
-// stringPtr returns a pointer to the given string
-func stringPtr(s string) *string {
-	return &s
-}
-
 // intPtr returns a pointer to the given int
 func intPtr(i int) *int {
 	return &i
@@ -39,7 +34,6 @@ func (s *TypesenseSearcher) SearchByName(ctx context.Context, query string, limi
 	searchParams := &api.SearchCollectionParams{
 		Q:       query,
 		QueryBy: "registered_name,trade_name",
-		SortBy:  stringPtr("registered_name:asc"),
 		Limit:   intPtr(limit),
 	}
 
@@ -62,7 +56,7 @@ func (s *TypesenseSearcher) SearchByName(ctx context.Context, query string, limi
 		}
 
 		result := BusinessSearchResult{
-			Score: 0.0,
+			Score: 1.0, // Placeholder score - will be updated when we figure out the correct field
 		}
 
 		// Extract fields
@@ -140,8 +134,9 @@ func (s *TypesenseSearcher) BulkIndex(ctx context.Context, businesses []*Busines
 		docs[i] = doc
 	}
 
+	action := "upsert"
 	_, err := s.client.Collection(s.collection).Documents().Import(ctx, docs, &api.ImportDocumentsParams{
-		Action:    stringPtr("upsert"),
+		Action:    &action,
 		BatchSize: intPtr(100),
 	})
 	if err != nil {

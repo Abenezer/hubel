@@ -14,6 +14,7 @@ import (
 func SetupRoutes(
 	app *fiber.App,
 	businessRepo business.BusinessRepository,
+	businessSearch business.BusinessSearcher,
 	truAuthClient truauth.TruAuthClient,
 	healthHandler func(c *fiber.Ctx) error,
 ) {
@@ -28,7 +29,7 @@ func SetupRoutes(
 	api.Get("/health", healthHandler)
 
 	// Initialize handlers
-	businessHandler := handlers.NewBusinessHandler(businessRepo)
+	businessHandler := handlers.NewBusinessHandler(businessRepo, businessSearch)
 
 	// Business routes
 	businesses := api.Group("/businesses")
@@ -36,14 +37,7 @@ func SetupRoutes(
 	// Public read-only endpoints
 	businesses.Get("/tin/:tin", businessHandler.GetByTIN)
 
-	businesses.Get("/search", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Business search not yet implemented",
-		})
-	})
+	businesses.Get("/search", businessHandler.SearchByName)
 
 	businesses.Get("/:id", func(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
