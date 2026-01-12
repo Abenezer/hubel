@@ -172,6 +172,20 @@ func generateRandomBusinesses(count int) []Business {
 	businesses := make([]Business, count)
 
 	for i := 0; i < count; i++ {
+		// Generate contact methods ensuring at least one is present
+		contactPhone := generateRandomPhone()
+		contactEmail := generateRandomEmail()
+
+		// Ensure at least one contact method exists
+		if contactPhone == nil && contactEmail == nil {
+			// Force generate at least a phone number
+			phone := "+2519"
+			for j := 0; j < 8; j++ {
+				phone += fmt.Sprintf("%d", rand.Intn(10))
+			}
+			contactPhone = &phone
+		}
+
 		business := Business{
 			ID:               uuid.New(),
 			TIN:              generateRandomTIN(),
@@ -181,8 +195,8 @@ func generateRandomBusinesses(count int) []Business {
 			OperationalStatus: operationalStatuses[rand.Intn(len(operationalStatuses))],
 			RegistrationDate: generateRandomRegistrationDate(),
 			Address:          generateRandomAddress(),
-			ContactPhone:     generateRandomPhone(),
-			ContactEmail:     generateRandomEmail(),
+			ContactPhone:     contactPhone,
+			ContactEmail:     contactEmail,
 			CreatedAt:        time.Now(),
 			UpdatedAt:        time.Now(),
 		}

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/caarlos0/env/v10"
+	"github.com/joho/godotenv"
 )
 
 // Config holds all configuration for the application
@@ -33,6 +34,9 @@ type Config struct {
 
 // Load loads configuration from environment variables
 func Load() (*Config, error) {
+	// Load .env.development file if it exists
+	_ = godotenv.Load(".env.development")
+
 	cfg := &Config{}
 	if err := env.Parse(cfg); err != nil {
 		return nil, err

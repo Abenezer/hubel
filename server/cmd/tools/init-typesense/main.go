@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // TypesenseCollectionSchema defines the structure for the businesses collection
@@ -45,6 +47,11 @@ func (c *realHTTPClient) Do(req *http.Request) (*http.Response, error) {
 
 func main() {
 	// Load configuration from environment
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = "postgres://postgres:postgres@localhost:5432/hubel?sslmode=disable"
+	}
+
 	typesenseURL := os.Getenv("TYPESENSE_URL")
 	if typesenseURL == "" {
 		typesenseURL = "http://localhost:8108"
@@ -59,7 +66,7 @@ func main() {
 
 	// Define the collection schema
 	schema := TypesenseCollectionSchema{
-		Name:  "businesses",
+		Name: "businesses",
 		Fields: []TypesenseFieldDefinition{
 			{Name: "id", Type: "string", Facet: false},
 			{Name: "tin", Type: "string", Facet: true},
@@ -68,7 +75,6 @@ func main() {
 			{Name: "business_type", Type: "string", Facet: true},
 			{Name: "operational_status", Type: "string", Facet: true},
 		},
-		DefaultSortingField: "registered_name",
 	}
 
 	// Check if collection already exists
@@ -103,6 +109,15 @@ func main() {
 	}
 
 	log.Printf("Collection details: %+v", createdCollection)
+
+	// Index existing business data
+	log.Println("Indexing business data from database...")
+	err = indexBusinessData(client, databaseURL, typesenseURL, typesenseAPIKey, "businesses")
+	if err != nil {
+		log.Fatalf("Failed to index business data: %v", err)
+	}
+
+	log.Println("✅ Business data indexed successfully!")
 }
 
 func checkCollectionExists(client HTTPClient, baseURL, apiKey, collectionName string) (bool, error) {
@@ -228,4 +243,121 @@ func getCollection(client HTTPClient, baseURL, apiKey, collectionName string) (*
 	}
 
 	return &collection, nil
+}
+
+func indexBusinessData(client HTTPClient, databaseURL, typesenseURL, apiKey, collectionName string) error {
+	// Connect to database
+	conn, err := pgx.Connect(context.Background(), databaseURL)
+	if err != nil {
+		return fmt.Errorf("failed to connect to database: %w", err)
+	}
+	defer conn.Close(context.Background())
+
+	// Query businesses
+	rows, err := conn.Query(context.Background(), `
+		SELECT id, tin, registered_name, trade_name, business_type, operational_status
+		FROM businesses
+		WHERE deleted_at IS NULL
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to query businesses: %w", err)
+	}
+	defer rows.Close()
+
+	var documents []map[string]interface{}
+	count := 0
+
+	for rows.Next() {
+		var id, tin, registeredName, businessType, operationalStatus string
+		var tradeName *string
+
+		err := rows.Scan(&id, &tin, &registeredName, &tradeName, &businessType, &operationalStatus)
+		if err != nil {
+			return fmt.Errorf("failed to scan business row: %w", err)
+		}
+
+		doc := map[string]interface{}{
+			"id":                 id,
+			"tin":                tin,
+			"registered_name":    registeredName,
+			"business_type":      businessType,
+			"operational_status": operationalStatus,
+		}
+
+		if tradeName != nil {
+			doc["trade_name"] = *tradeName
+		}
+
+		documents = append(documents, doc)
+		count++
+	}
+
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("error iterating rows: %w", err)
+	}
+
+	log.Printf("Found %d businesses to index", count)
+
+	// Index documents in batches
+	batchSize := 100
+	totalIndexed := 0
+
+	for i := 0; i < len(documents); i += batchSize {
+		end := i + batchSize
+		if end > len(documents) {
+			end = len(documents)
+		}
+
+		batch := documents[i:end]
+
+		// Create JSONL for batch import
+		var jsonl bytes.Buffer
+		for _, doc := range batch {
+			jsonBytes, err := json.Marshal(doc)
+			if err != nil {
+				return fmt.Errorf("failed to marshal document: %w", err)
+			}
+			jsonl.Write(jsonBytes)
+			jsonl.WriteByte('\n')
+		}
+
+		// Import batch
+		err := importBatch(client, typesenseURL, apiKey, collectionName, jsonl.Bytes())
+		if err != nil {
+			return fmt.Errorf("failed to import batch %d-%d: %w", i+1, end, err)
+		}
+
+		totalIndexed += len(batch)
+		log.Printf("Indexed batch %d-%d (%d documents)", i+1, end, len(batch))
+	}
+
+	log.Printf("Successfully indexed %d documents", totalIndexed)
+	return nil
+}
+
+func importBatch(client HTTPClient, typesenseURL, apiKey, collectionName string, jsonl []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	url := fmt.Sprintf("%s/collections/%s/documents/import?action=create", typesenseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(jsonl))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("X-TYPESENSE-API-KEY", apiKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("import failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	return nil
 }

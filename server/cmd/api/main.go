@@ -47,6 +47,13 @@ func main() {
 
 	log.Info().Msg("Database connection established")
 
+	// Run database migrations
+	if err := database.RunMigrations(dbPool); err != nil {
+		log.Fatal().Err(err).Msg("Failed to run database migrations")
+	}
+
+	log.Info().Msg("Database migrations completed")
+
 	// Acquire a connection from the pool for the repository
 	// Note: In production, this should be refactored to use the pool directly
 	dbConn, err := dbPool.Acquire(context.Background())
