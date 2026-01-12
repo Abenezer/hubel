@@ -73,6 +73,9 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 		require.NoError(t, err)
 		defer conn.Release()
 
+		// Clean up any existing test data first
+		_, _ = conn.Conn().Exec(context.Background(), "DELETE FROM businesses WHERE tin = $1", "1234567890")
+
 		// Create test data
 		testBusiness := &business.Business{
 			ID:                uuid.New(),
@@ -231,6 +234,9 @@ func TestGetBusinessByTIN_ResponseStructure(t *testing.T) {
 		conn, err := db.Acquire(context.Background())
 		require.NoError(t, err)
 		defer conn.Release()
+
+		// Clean up any existing test data first
+		_, _ = conn.Conn().Exec(context.Background(), "DELETE FROM businesses WHERE tin = $1", "1234567890")
 
 		// Create test data
 		testBusiness := &business.Business{

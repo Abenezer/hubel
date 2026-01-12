@@ -57,6 +57,12 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 		require.NoError(t, err)
 		defer conn.Release()
 
+		// Clean up any existing test data first
+		testTINs := []string{"1234567890", "0987654321"}
+		for _, tin := range testTINs {
+			_, _ = conn.Conn().Exec(context.Background(), "DELETE FROM businesses WHERE tin = $1", tin)
+		}
+
 		// Create test data
 		testBusinesses := []*business.Business{
 			{
@@ -156,12 +162,12 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 
 		// Verify result structure
 		for _, result := range responseWrapper.Data {
-			assert.NotEmpty(t, result["id"])
-			assert.NotEmpty(t, result["tin"])
-			assert.NotEmpty(t, result["registered_name"])
-			assert.NotEmpty(t, result["business_type"])
-			assert.NotEmpty(t, result["operational_status"])
-			assert.Contains(t, result, "score")
+			assert.NotEmpty(t, result["ID"])
+			assert.NotEmpty(t, result["TIN"])
+			assert.NotEmpty(t, result["RegisteredName"])
+			assert.NotEmpty(t, result["BusinessType"])
+			assert.NotEmpty(t, result["OperationalStatus"])
+			assert.Contains(t, result, "Score")
 		}
 	})
 
