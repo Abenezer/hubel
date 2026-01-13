@@ -235,20 +235,21 @@ SET
     contact_phone = $8,
     contact_email = $9,
     updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
+WHERE id = $1 AND updated_at = $10 AND deleted_at IS NULL
 RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
 `
 
 type UpdateBusinessParams struct {
-	ID                pgtype.UUID `json:"id"`
-	RegisteredName    string      `json:"registered_name"`
-	TradeName         pgtype.Text `json:"trade_name"`
-	BusinessType      string      `json:"business_type"`
-	OperationalStatus string      `json:"operational_status"`
-	RegistrationDate  pgtype.Date `json:"registration_date"`
-	Address           string      `json:"address"`
-	ContactPhone      pgtype.Text `json:"contact_phone"`
-	ContactEmail      pgtype.Text `json:"contact_email"`
+	ID                pgtype.UUID        `json:"id"`
+	RegisteredName    string             `json:"registered_name"`
+	TradeName         pgtype.Text        `json:"trade_name"`
+	BusinessType      string             `json:"business_type"`
+	OperationalStatus string             `json:"operational_status"`
+	RegistrationDate  pgtype.Date        `json:"registration_date"`
+	Address           string             `json:"address"`
+	ContactPhone      pgtype.Text        `json:"contact_phone"`
+	ContactEmail      pgtype.Text        `json:"contact_email"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
 func (q *Queries) UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) (Business, error) {
@@ -262,6 +263,7 @@ func (q *Queries) UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) 
 		arg.Address,
 		arg.ContactPhone,
 		arg.ContactEmail,
+		arg.UpdatedAt,
 	)
 	var i Business
 	err := row.Scan(

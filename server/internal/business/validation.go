@@ -31,7 +31,7 @@ func (ve ValidationErrors) Error() string {
 	for i, err := range ve {
 		messages[i] = err.Error()
 	}
-	return strings.Join(messages, "; ")
+	return "validation failed: " + strings.Join(messages, "; ")
 }
 
 // ValidateBusiness validates a business entity according to the business rules

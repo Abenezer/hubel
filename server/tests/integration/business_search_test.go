@@ -138,13 +138,8 @@ func TestSearchJourney(t *testing.T) {
 	// Create searcher
 	searcher := business.NewTypesenseSearcher(tsClient, "businesses")
 
-	// Acquire a connection from the pool for the repository
-	conn, err := db.Acquire(ctx)
-	require.NoError(t, err, "Failed to acquire database connection")
-	defer conn.Release()
-
 	// Create repository
-	repo := business.NewPostgresRepository(conn.Conn())
+	repo := business.NewPostgresRepository(db)
 
 	// Create test businesses for search
 	testBusinesses := []*business.Business{

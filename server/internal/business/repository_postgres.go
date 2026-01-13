@@ -7,18 +7,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hubel/server/internal/database"
 )
 
 // PostgresRepository implements BusinessRepository using PostgreSQL
 type PostgresRepository struct {
-	db      *pgx.Conn
+	db      database.DBTX
 	queries *database.Queries
 }
 
 // NewPostgresRepository creates a new PostgreSQL repository
-func NewPostgresRepository(db *pgx.Conn) *PostgresRepository {
+func NewPostgresRepository(db database.DBTX) *PostgresRepository {
 	return &PostgresRepository{
 		db:      db,
 		queries: database.New(db),
@@ -157,10 +158,15 @@ func (r *PostgresRepository) Update(ctx context.Context, business *Business) err
 		params.ContactEmail = pgtype.Text{String: *business.ContactEmail, Valid: true}
 	}
 
+	// Set updated_at for optimistic locking
+	params.UpdatedAt = pgtype.Timestamptz{Time: business.UpdatedAt, Valid: true}
+
 	// Update in database
 	dbBusiness, err := r.queries.UpdateBusiness(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		// Since we already verified the business exists with GetByID,
+		// pgx.ErrNoRows here indicates optimistic locking failure
+		return ErrConflict
 	}
 	if err != nil {
 		return err
@@ -227,7 +233,7 @@ func (r *PostgresRepository) List(ctx context.Context, opts ListOptions) ([]Busi
 // BulkCreate inserts multiple businesses in a single transaction
 func (r *PostgresRepository) BulkCreate(ctx context.Context, businesses []*Business) []error {
 	// Start transaction
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.(*pgxpool.Pool).Begin(ctx)
 	if err != nil {
 		return []error{err}
 	}

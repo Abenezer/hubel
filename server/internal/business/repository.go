@@ -51,6 +51,7 @@ var (
 	ErrNotFound       = &RepositoryError{Code: "NOT_FOUND", Message: "Business not found"}
 	ErrImmutableField = &RepositoryError{Code: "IMMUTABLE_FIELD", Message: "Field cannot be modified"}
 	ErrDuplicateTIN   = &RepositoryError{Code: "DUPLICATE_TIN", Message: "TIN already exists"}
+	ErrConflict       = &RepositoryError{Code: "CONFLICT", Message: "Conflict due to concurrent modification"}
 )
 
 // RepositoryError represents a repository-level error

@@ -139,13 +139,13 @@ As per the Hubel Constitution and plan.md:
 
 ### Implementation for User Story 3
 
-- [ ] T055 [US3] Implement POST /businesses handler in server/internal/api/handlers/business.go (CreateBusiness method)
-- [ ] T056 [US3] Add business creation route to router with TruAuth middleware in server/internal/api/routes.go
-- [ ] T057 [US3] Add request body validation (all fields per data-model.md) with RFC 7807 field-level errors
-- [ ] T058 [US3] Implement TIN uniqueness check with 409 Conflict response
-- [ ] T059 [US3] Implement async Typesense indexing after successful creation
-- [ ] T060 [US3] Add logging for create operations (request received, validation passed, database insert, Typesense sync queued)
-- [ ] T061 [US3] Test end-to-end registration including TIN lookup and search retrieval
+- [x] T055 [US3] Implement POST /businesses handler in server/internal/api/handlers/business.go (CreateBusiness method)
+- [x] T056 [US3] Add business creation route to router with TruAuth middleware in server/internal/api/routes.go
+- [x] T057 [US3] Add request body validation (all fields per data-model.md) with RFC 7807 field-level errors
+- [x] T058 [US3] Implement TIN uniqueness check with 409 Conflict response
+- [x] T059 [US3] Implement async Typesense indexing after successful creation
+- [x] T060 [US3] Add logging for create operations (request received, validation passed, database insert, Typesense sync queued)
+- [x] T061 [US3] Test end-to-end registration including TIN lookup and search retrieval
 
 **Checkpoint**: User Stories 1, 2, AND 3 should all work independently. New businesses are immediately retrievable and searchable.
 
@@ -159,21 +159,21 @@ As per the Hubel Constitution and plan.md:
 
 ### Tests for User Story 4
 
-- [ ] T062 [P] [US4] Create contract test for PUT /businesses/{id} in server/tests/contract/business_update_test.go
-- [ ] T063 [P] [US4] Create integration test for update journey in server/tests/integration/business_update_test.go
-- [ ] T064 [P] [US4] Create unit test for Update repository method with optimistic locking in server/internal/business/repository_postgres_test.go
+- [x] T062 [P] [US4] Create contract test for PUT /businesses/{id} in server/tests/contract/business_update_test.go
+- [x] T063 [P] [US4] Create integration test for update journey in server/tests/integration/business_update_test.go
+- [x] T064 [P] [US4] Create unit test for Update repository method with optimistic locking in server/internal/business/repository_postgres_test.go
 
 ### Implementation for User Story 4
 
-- [ ] T065 [P] [US4] Implement GET /businesses/{id} handler in server/internal/api/handlers/business.go (GetByID method)
-- [ ] T066 [US4] Add GET by ID route to router in server/internal/api/routes.go
-- [ ] T067 [US4] Implement PUT /businesses/{id} handler in server/internal/api/handlers/business.go (UpdateBusiness method)
-- [ ] T068 [US4] Add update route to router with TruAuth middleware in server/internal/api/routes.go
-- [ ] T069 [US4] Add TIN immutability check with 422 Unprocessable Entity response
-- [ ] T070 [US4] Add optimistic locking via updated_at comparison with 409 Conflict response
-- [ ] T071 [US4] Implement async Typesense re-indexing after successful update
-- [ ] T072 [US4] Add logging for update operations (request received, optimistic lock check, database update, Typesense sync queued)
-- [ ] T073 [US4] Test concurrent update scenarios with optimistic locking
+- [x] T065 [P] [US4] Implement GET /businesses/{id} handler in server/internal/api/handlers/business.go (GetByID method)
+- [x] T066 [US4] Add GET by ID route to router in server/internal/api/routes.go
+- [x] T067 [US4] Implement PUT /businesses/{id} handler in server/internal/api/handlers/business.go (UpdateBusiness method)
+- [x] T068 [US4] Add update route to router with TruAuth middleware in server/internal/api/routes.go
+- [x] T069 [US4] Add TIN immutability check with 422 Unprocessable Entity response
+- [x] T070 [US4] Add optimistic locking via updated_at comparison with 409 Conflict response
+- [x] T071 [US4] Implement async Typesense re-indexing after successful update
+- [x] T072 [US4] Add logging for update operations (request received, optimistic lock check, database update, Typesense sync queued)
+- [x] T073 [US4] Test concurrent update scenarios with optimistic locking
 
 **Checkpoint**: All CRUD operations complete. Updates maintain data integrity and reflect across all lookup methods.
 

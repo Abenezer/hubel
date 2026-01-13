@@ -54,16 +54,8 @@ func main() {
 
 	log.Info().Msg("Database migrations completed")
 
-	// Acquire a connection from the pool for the repository
-	// Note: In production, this should be refactored to use the pool directly
-	dbConn, err := dbPool.Acquire(context.Background())
-	if err != nil {
-		log.Fatal().Err(err).Msg("Failed to acquire database connection")
-	}
-	defer dbConn.Release()
-
 	// Initialize repositories
-	businessRepo := business.NewPostgresRepository(dbConn.Conn())
+	businessRepo := business.NewPostgresRepository(dbPool)
 
 	// Initialize Typesense searcher
 	businessSearcher := business.NewTypesenseSearcher(

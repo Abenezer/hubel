@@ -39,14 +39,7 @@ func SetupRoutes(
 
 	businesses.Get("/search", businessHandler.SearchByName)
 
-	businesses.Get("/:id", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Business lookup by ID not yet implemented",
-		})
-	})
+	businesses.Get("/:id", businessHandler.GetByID)
 
 	businesses.Get("/", func(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
@@ -63,14 +56,7 @@ func SetupRoutes(
 
 	authGroup.Post("/", businessHandler.CreateBusiness)
 
-	authGroup.Put("/:id", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Business update not yet implemented",
-		})
-	})
+	authGroup.Put("/:id", businessHandler.UpdateBusiness)
 
 	authGroup.Delete("/:id", func(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{

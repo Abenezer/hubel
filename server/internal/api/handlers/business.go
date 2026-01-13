@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"hubel/server/internal/business"
@@ -37,6 +38,20 @@ import (
 		Address          string             `json:"address" validate:"required,max=2000"`
 		ContactPhone     *string            `json:"contact_phone,omitempty" validate:"omitempty,e164"`
 		ContactEmail     *string            `json:"contact_email,omitempty" validate:"omitempty,email"`
+	}
+
+	// UpdateBusinessRequest represents the request body for updating an existing business
+	type UpdateBusinessRequest struct {
+		TIN              *string            `json:"tin,omitempty" validate:"omitempty,len=10,numeric"`
+		RegisteredName   string             `json:"registered_name" validate:"required,max=255"`
+		TradeName        *string            `json:"trade_name,omitempty" validate:"omitempty,max=255"`
+		BusinessType     string             `json:"business_type" validate:"required,oneof=sole_proprietorship private_limited_company public_limited_company partnership cooperative"`
+		OperationalStatus string             `json:"operational_status" validate:"required,oneof=active inactive suspended dissolved"`
+		RegistrationDate string             `json:"registration_date" validate:"required,datetime=2006-01-02"`
+		Address          string             `json:"address" validate:"required,max=2000"`
+		ContactPhone     *string            `json:"contact_phone,omitempty" validate:"omitempty,e164"`
+		ContactEmail     *string            `json:"contact_email,omitempty" validate:"omitempty,email"`
+		UpdatedAt        *string            `json:"updated_at,omitempty" validate:"omitempty,datetime=2006-01-02T15:04:05Z07:00"`
 	}
 
 // BusinessHandler handles business-related HTTP requests
@@ -82,6 +97,89 @@ func NewBusinessHandler(businessRepo business.BusinessRepository, businessSearch
 		businessSearch: businessSearch,
 		validator:      validate,
 	}
+}
+
+// GetByID handles GET requests for business lookup by internal UUID
+// @Summary Get business by ID
+// @Description Retrieve business information by internal UUID
+// @Tags businesses
+// @Accept json
+// @Produce json
+// @Param id path string true "Business UUID"
+// @Success 200 {object} business.Business
+// @Failure 400 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /businesses/{id} [get]
+func (h *BusinessHandler) GetByID(c *fiber.Ctx) error {
+	// Extract business ID from URL parameter
+	businessIDStr := c.Params("id")
+
+	// Log request received
+	log.Info().
+		Str("business_id", businessIDStr).
+		Str("path", c.Path()).
+		Msg("Business ID lookup request received")
+
+	// Parse UUID
+	businessID, err := uuid.Parse(businessIDStr)
+	if err != nil {
+		log.Warn().
+			Str("business_id", businessIDStr).
+			Str("error", err.Error()).
+			Msg("Invalid business ID format")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "Invalid Business ID",
+			Status:   http.StatusBadRequest,
+			Detail:   "Business ID must be a valid UUID",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().Str("business_id", businessID.String()).Msg("Business ID format validated successfully")
+
+	// Query database for business by ID
+	log.Info().Str("business_id", businessID.String()).Msg("Querying database for business")
+
+	biz, err := h.businessRepo.GetByID(c.Context(), businessID)
+	if err != nil {
+		if err == business.ErrNotFound {
+			log.Warn().Str("business_id", businessID.String()).Msg("Business not found")
+
+			return c.Status(http.StatusNotFound).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/not-found",
+				Title:    "Business Not Found",
+				Status:   http.StatusNotFound,
+				Detail:   "No business found with the provided ID",
+				Instance: c.Path(),
+			})
+		}
+
+		log.Error().
+			Str("business_id", businessID.String()).
+			Err(err).
+			Msg("Database query failed")
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to retrieve business information",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().
+		Str("business_id", businessID.String()).
+		Str("tin", biz.TIN).
+		Msg("Business found, returning response")
+
+	// Return the business information wrapped in a data response
+	return c.JSON(fiber.Map{
+		"data": biz,
+	})
 }
 
 // GetByTIN handles GET requests for business lookup by TIN
@@ -430,6 +528,255 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 	})
 }
 
+// UpdateBusiness handles PUT requests for updating existing businesses
+// @Summary Update a business
+// @Description Update business information with optimistic locking
+// @Tags businesses
+// @Accept json
+// @Produce json
+// @Param id path string true "Business UUID"
+// @Param business body UpdateBusinessRequest true "Business update data"
+// @Success 200 {object} business.Business
+// @Failure 400 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 422 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /businesses/{id} [put]
+func (h *BusinessHandler) UpdateBusiness(c *fiber.Ctx) error {
+	// Extract business ID from URL parameter
+	businessIDStr := c.Params("id")
+
+	// Log request received
+	log.Info().
+		Str("business_id", businessIDStr).
+		Msg("Business update request received")
+
+	// Parse UUID
+	businessID, err := uuid.Parse(businessIDStr)
+	if err != nil {
+		log.Warn().
+			Str("business_id", businessIDStr).
+			Str("error", err.Error()).
+			Msg("Invalid business ID format")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "Invalid Business ID",
+			Status:   http.StatusBadRequest,
+			Detail:   "Business ID must be a valid UUID",
+			Instance: c.Path(),
+		})
+	}
+
+	// Parse request body
+	var request UpdateBusinessRequest
+	if err := c.BodyParser(&request); err != nil {
+		log.Warn().Err(err).Msg("Failed to parse request body")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "Invalid Request Body",
+			Status:   http.StatusBadRequest,
+			Detail:   "Failed to parse JSON request body",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().Interface("request", request).Msg("Request body parsed successfully")
+
+	// Validate request fields
+	if validationErrors := validateUpdateBusinessRequest(&request, h.validator); len(validationErrors) > 0 {
+		log.Warn().Int("error_count", len(validationErrors)).Msg("Validation failed")
+
+		// Build field-level error response
+		fieldErrors := make(map[string]string)
+		for _, err := range validationErrors {
+			fieldErrors[err.Field] = err.Message
+		}
+
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{
+			"type":   "https://hubel.dev/errors/validation-failed",
+			"title":  "Validation Failed",
+			"status": http.StatusBadRequest,
+			"detail": "validation failed for one or more fields",
+			"errors": fieldErrors,
+		})
+	}
+
+	log.Info().Msg("Request validation passed")
+
+	// Get existing business for TIN immutability check and optimistic locking
+	existingBusiness, err := h.businessRepo.GetByID(c.Context(), businessID)
+	if err != nil {
+		if err == business.ErrNotFound {
+			log.Warn().Str("business_id", businessID.String()).Msg("Business not found")
+
+			return c.Status(http.StatusNotFound).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/not-found",
+				Title:    "Business Not Found",
+				Status:   http.StatusNotFound,
+				Detail:   "No business found with the provided ID",
+				Instance: c.Path(),
+			})
+		}
+
+		log.Error().
+			Str("business_id", businessID.String()).
+			Err(err).
+			Msg("Failed to retrieve existing business")
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to retrieve business information",
+			Instance: c.Path(),
+		})
+	}
+
+	// Check TIN immutability
+	if request.TIN != nil && *request.TIN != existingBusiness.TIN {
+		log.Warn().
+			Str("business_id", businessID.String()).
+			Str("existing_tin", existingBusiness.TIN).
+			Str("attempted_tin", *request.TIN).
+			Msg("TIN immutability violation attempted")
+
+		return c.Status(http.StatusUnprocessableEntity).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/unprocessable-entity",
+			Title:    "Unprocessable Entity",
+			Status:   http.StatusUnprocessableEntity,
+			Detail:   "TIN is immutable and cannot be modified",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().Str("business_id", businessID.String()).Msg("TIN immutability verified")
+
+	// Check optimistic locking if updated_at is provided
+	if request.UpdatedAt != nil {
+		providedUpdatedAt, err := time.Parse(time.RFC3339, *request.UpdatedAt)
+		if err != nil {
+			log.Warn().
+				Str("business_id", businessID.String()).
+				Str("updated_at", *request.UpdatedAt).
+				Msg("Invalid updated_at format")
+
+			return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/bad-request",
+				Title:    "Invalid Updated At Format",
+				Status:   http.StatusBadRequest,
+				Detail:   "updated_at must be in RFC3339 format",
+				Instance: c.Path(),
+			})
+		}
+
+		// Compare timestamps (allowing for small clock skew)
+		if providedUpdatedAt.Before(existingBusiness.UpdatedAt.Add(-1 * time.Second)) {
+			log.Warn().
+				Str("business_id", businessID.String()).
+				Str("provided_updated_at", providedUpdatedAt.String()).
+				Str("current_updated_at", existingBusiness.UpdatedAt.String()).
+				Msg("Optimistic locking conflict detected")
+
+			return c.Status(http.StatusConflict).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/conflict",
+				Title:    "Conflict",
+				Status:   http.StatusConflict,
+				Detail:   "concurrent modification detected. Business was modified by another process.",
+				Instance: c.Path(),
+			})
+		}
+	}
+
+	log.Info().Str("business_id", businessID.String()).Msg("Optimistic locking check passed")
+
+	// Convert request to business model
+	businessModel, err := updateRequestToBusinessModel(&request, existingBusiness)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to convert request to business model")
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to process business update",
+			Instance: c.Path(),
+		})
+	}
+
+	// Normalize business data
+	business.NormalizeBusiness(businessModel)
+
+	// Update business in database
+	log.Info().Str("business_id", businessID.String()).Msg("Updating business in database")
+
+	if err := h.businessRepo.Update(c.Context(), businessModel); err != nil {
+		log.Error().Err(err).Str("business_id", businessID.String()).Msg("Database update failed")
+
+		// Handle specific error cases
+		if err == business.ErrImmutableField {
+			return c.Status(http.StatusUnprocessableEntity).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/unprocessable-entity",
+				Title:    "Unprocessable Entity",
+				Status:   http.StatusUnprocessableEntity,
+				Detail:   "TIN cannot be modified once set",
+				Instance: c.Path(),
+			})
+		}
+
+		if err == business.ErrConflict {
+			return c.Status(http.StatusConflict).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/conflict",
+				Title:    "Conflict",
+				Status:   http.StatusConflict,
+				Detail:   "Business was modified by another process. Please refresh and try again.",
+				Instance: c.Path(),
+			})
+		}
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to update business in database",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().
+		Str("business_id", businessID.String()).
+		Str("tin", businessModel.TIN).
+		Msg("Business updated successfully in database")
+
+	// Async Typesense re-indexing
+	if h.businessSearch != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			if err := h.businessSearch.Index(ctx, businessModel); err != nil {
+				log.Error().
+					Err(err).
+					Str("business_id", businessModel.ID.String()).
+					Str("tin", businessModel.TIN).
+					Msg("Failed to re-index business in Typesense")
+			}
+
+			log.Info().
+				Str("business_id", businessModel.ID.String()).
+				Str("tin", businessModel.TIN).
+				Msg("Business re-indexed in Typesense")
+		}()
+	}
+
+	// Return successful response
+	return c.Status(http.StatusOK).JSON(fiber.Map{
+		"data": businessModel,
+	})
+}
+
 // validateSearchQuery validates the search query parameter
 func validateSearchQuery(query string) error {
 	// Check if empty
@@ -588,25 +935,117 @@ func validateCreateBusinessRequest(request *CreateBusinessRequest, validate *val
 	return errors
 }
 
+// validateUpdateBusinessRequest validates the update business request using go-playground/validator
+func validateUpdateBusinessRequest(request *UpdateBusinessRequest, validate *validator.Validate) business.ValidationErrors {
+	var errors business.ValidationErrors
+
+	// Use the validator library for struct validation
+	if err := validate.Struct(request); err != nil {
+		// Convert validator errors to our business validation errors
+		for _, err := range err.(validator.ValidationErrors) {
+			fieldName := strings.ToLower(err.Field())
+			var errorMessage string
+
+			switch err.Tag() {
+			case "required":
+				errorMessage = fmt.Sprintf("%s is required", fieldName)
+			case "len":
+				if err.Param() == "10" {
+					errorMessage = "TIN must be exactly 10 digits"
+				} else {
+					errorMessage = fmt.Sprintf("%s must be exactly %s characters", fieldName, err.Param())
+				}
+			case "max":
+				errorMessage = fmt.Sprintf("%s cannot exceed %s characters", fieldName, err.Param())
+			case "numeric":
+				errorMessage = "TIN must contain only digits"
+			case "datetime":
+				errorMessage = "Registration date must be in YYYY-MM-DD format"
+			case "e164":
+				errorMessage = "Contact phone must be a valid international phone number"
+			case "email":
+				errorMessage = "Contact email must be a valid email address"
+			case "business_type":
+				errorMessage = "Business type must be one of: sole_proprietorship, private_limited_company, public_limited_company, partnership, cooperative"
+			case "operational_status":
+				errorMessage = "Operational status must be one of: active, inactive, suspended, dissolved"
+			default:
+				errorMessage = fmt.Sprintf("%s is invalid", fieldName)
+			}
+
+			errors = append(errors, business.ValidationError{
+				Field:   fieldName,
+				Message: errorMessage,
+				Code:    "INVALID",
+			})
+		}
+	}
+
+	// Custom contact validation - at least one contact method required
+	if (request.ContactPhone == nil || *request.ContactPhone == "") &&
+		(request.ContactEmail == nil || *request.ContactEmail == "") {
+		errors = append(errors, business.ValidationError{
+			Field:   "contact",
+			Message: "At least one contact method (phone or email) is required",
+			Code:    "REQUIRED",
+		})
+	}
+
+	return errors
+}
+
+// updateRequestToBusinessModel converts update request to business model
+func updateRequestToBusinessModel(request *UpdateBusinessRequest, existingBusiness *business.Business) (*business.Business, error) {
+	// Parse registration date
+	registrationDate, err := time.Parse("2006-01-02", request.RegistrationDate)
+	if err != nil {
+		return nil, fmt.Errorf("invalid registration date format: %w", err)
+	}
+
+	// Create business model from existing business
+	businessModel := &business.Business{
+		ID:               existingBusiness.ID,
+		TIN:              existingBusiness.TIN, // Preserve existing TIN
+		RegisteredName:   request.RegisteredName,
+		TradeName:        request.TradeName,
+		BusinessType:     business.BusinessType(request.BusinessType),
+		OperationalStatus: business.OperationalStatus(request.OperationalStatus),
+		RegistrationDate: registrationDate,
+		Address:          request.Address,
+		ContactPhone:     request.ContactPhone,
+		ContactEmail:     request.ContactEmail,
+		CreatedAt:        existingBusiness.CreatedAt, // Preserve created timestamp
+		UpdatedAt:        existingBusiness.UpdatedAt, // Will be updated by repository
+		DeletedAt:        existingBusiness.DeletedAt,
+	}
+
+	// If TIN is provided in request (shouldn't happen due to immutability, but handle it)
+	if request.TIN != nil {
+		businessModel.TIN = *request.TIN
+	}
+
+	return businessModel, nil
+}
+
 // requestToBusinessModel converts create request to business model
 func requestToBusinessModel(request *CreateBusinessRequest) (*business.Business, error) {
 	// Parse registration date
 	registrationDate, err := time.Parse("2006-01-02", request.RegistrationDate)
 	if err != nil {
-	return nil, fmt.Errorf("invalid registration date format: %w", err)
+		return nil, fmt.Errorf("invalid registration date format: %w", err)
 	}
 
 	// Create business model
 	businessModel := &business.Business{
-	TIN:              request.TIN,
-	RegisteredName:   request.RegisteredName,
-	TradeName:        request.TradeName,
-	BusinessType:     business.BusinessType(request.BusinessType),
-	OperationalStatus: business.OperationalStatus(request.OperationalStatus),
-	RegistrationDate: registrationDate,
-	Address:          request.Address,
-	ContactPhone:     request.ContactPhone,
-	ContactEmail:     request.ContactEmail,
+		TIN:              request.TIN,
+		RegisteredName:   request.RegisteredName,
+		TradeName:        request.TradeName,
+		BusinessType:     business.BusinessType(request.BusinessType),
+		OperationalStatus: business.OperationalStatus(request.OperationalStatus),
+		RegistrationDate: registrationDate,
+		Address:          request.Address,
+		ContactPhone:     request.ContactPhone,
+		ContactEmail:     request.ContactEmail,
 	}
 
 	return businessModel, nil

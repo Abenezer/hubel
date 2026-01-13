@@ -97,13 +97,8 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 	err = database.RunMigrations(db)
 	require.NoError(t, err, "Failed to run migrations")
 
-	// Acquire a connection from the pool for the repository
-	conn, err := db.Acquire(ctx)
-	require.NoError(t, err, "Failed to acquire database connection")
-	defer conn.Release()
-
 	// Create repository and mock searcher
-	repo := business.NewPostgresRepository(conn.Conn())
+	repo := business.NewPostgresRepository(db)
 	mockSearcher := &mockBusinessSearcher{}
 
 	// Setup Fiber app and routes

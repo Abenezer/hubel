@@ -35,7 +35,7 @@ SET
     contact_phone = $8,
     contact_email = $9,
     updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
+WHERE id = $1 AND updated_at = $10 AND deleted_at IS NULL
 RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at;
 
 -- name: SoftDeleteBusiness :exec
