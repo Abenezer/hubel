@@ -31,9 +31,7 @@ import (
 // - Verify all valid records are processed, duplicates are skipped, errors are reported
 // - Confirm 10k+ records/minute throughput
 // stringPtr is a helper function to create string pointers
-func stringPtr(s string) *string {
-	return &s
-}
+
 func TestBulkImportIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping integration test in short mode")
