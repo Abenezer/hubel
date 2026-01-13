@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog/log"
 
@@ -26,28 +28,59 @@ import (
 
 	// CreateBusinessRequest represents the request body for creating a new business
 	type CreateBusinessRequest struct {
-	TIN              string             `json:"tin"`
-	RegisteredName   string             `json:"registered_name"`
-	TradeName        *string            `json:"trade_name,omitempty"`
-	BusinessType     string             `json:"business_type"`
-	OperationalStatus string             `json:"operational_status"`
-	RegistrationDate string             `json:"registration_date"`
-	Address          string             `json:"address"`
-	ContactPhone     *string            `json:"contact_phone,omitempty"`
-	ContactEmail     *string            `json:"contact_email,omitempty"`
+		TIN              string             `json:"tin" validate:"required,len=10,numeric"`
+		RegisteredName   string             `json:"registered_name" validate:"required,max=255"`
+		TradeName        *string            `json:"trade_name,omitempty" validate:"omitempty,max=255"`
+		BusinessType     string             `json:"business_type" validate:"required,oneof=sole_proprietorship private_limited_company public_limited_company partnership cooperative"`
+		OperationalStatus string             `json:"operational_status" validate:"required,oneof=active inactive suspended dissolved"`
+		RegistrationDate string             `json:"registration_date" validate:"required,datetime=2006-01-02"`
+		Address          string             `json:"address" validate:"required,max=2000"`
+		ContactPhone     *string            `json:"contact_phone,omitempty" validate:"omitempty,e164"`
+		ContactEmail     *string            `json:"contact_email,omitempty" validate:"omitempty,email"`
 	}
 
 // BusinessHandler handles business-related HTTP requests
 type BusinessHandler struct {
 	businessRepo   business.BusinessRepository
 	businessSearch business.BusinessSearcher
+	validator      *validator.Validate
 }
 
 // NewBusinessHandler creates a new BusinessHandler instance
 func NewBusinessHandler(businessRepo business.BusinessRepository, businessSearch business.BusinessSearcher) *BusinessHandler {
+	validate := validator.New()
+	
+	// Configure validator to use JSON field names for error messages
+	validate.RegisterTagNameFunc(func(fld reflect.StructField) string {
+		name := strings.SplitN(fld.Tag.Get("json"), ",", 2)[0]
+		if name == "-" {
+			return ""
+		}
+		return name
+	})
+	
+	// Register custom validation for business types and operational statuses
+	validate.RegisterValidation("business_type", func(fl validator.FieldLevel) bool {
+		businessType := fl.Field().String()
+		return businessType == "sole_proprietorship" ||
+		       businessType == "private_limited_company" ||
+		       businessType == "public_limited_company" ||
+		       businessType == "partnership" ||
+		       businessType == "cooperative"
+	})
+	
+	validate.RegisterValidation("operational_status", func(fl validator.FieldLevel) bool {
+		status := fl.Field().String()
+		return status == "active" ||
+		       status == "inactive" ||
+		       status == "suspended" ||
+		       status == "dissolved"
+	})
+	
 	return &BusinessHandler{
 		businessRepo:   businessRepo,
 		businessSearch: businessSearch,
+		validator:      validate,
 	}
 }
 
@@ -267,7 +300,7 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 	log.Info().Interface("request", request).Msg("Request body parsed successfully")
 
 	// Validate request fields
-	if validationErrors := validateCreateBusinessRequest(&request); len(validationErrors) > 0 {
+	if validationErrors := validateCreateBusinessRequest(&request, h.validator); len(validationErrors) > 0 {
 	log.Warn().Int("error_count", len(validationErrors)).Msg("Validation failed")
 	
 	// Build field-level error response
@@ -496,89 +529,59 @@ func validateTINFormat(tin string) error {
 	return nil
 }
 
-// validateCreateBusinessRequest validates the create business request
-func validateCreateBusinessRequest(request *CreateBusinessRequest) business.ValidationErrors {
+// validateCreateBusinessRequest validates the create business request using go-playground/validator
+func validateCreateBusinessRequest(request *CreateBusinessRequest, validate *validator.Validate) business.ValidationErrors {
 	var errors business.ValidationErrors
 
-	// TIN validation
-	if request.TIN == "" {
-	errors = append(errors, business.ValidationError{
-	Field:   "tin",
-	Message: "TIN is required",
-	Code:    "REQUIRED",
-	})
-	} else if len(request.TIN) != 10 {
-	errors = append(errors, business.ValidationError{
-	Field:   "tin",
-	Message: "TIN must be exactly 10 digits",
-	Code:    "INVALID_FORMAT",
-	})
+	// Use the validator library for struct validation
+	if err := validate.Struct(request); err != nil {
+		// Convert validator errors to our business validation errors
+		for _, err := range err.(validator.ValidationErrors) {
+			fieldName := strings.ToLower(err.Field())
+			var errorMessage string
+			
+			switch err.Tag() {
+			case "required":
+				errorMessage = fmt.Sprintf("%s is required", fieldName)
+			case "len":
+				if err.Param() == "10" {
+					errorMessage = "TIN must be exactly 10 digits"
+				} else {
+					errorMessage = fmt.Sprintf("%s must be exactly %s characters", fieldName, err.Param())
+				}
+			case "max":
+				errorMessage = fmt.Sprintf("%s cannot exceed %s characters", fieldName, err.Param())
+			case "numeric":
+				errorMessage = "TIN must contain only digits"
+			case "datetime":
+				errorMessage = "Registration date must be in YYYY-MM-DD format"
+			case "e164":
+				errorMessage = "Contact phone must be a valid international phone number"
+			case "email":
+				errorMessage = "Contact email must be a valid email address"
+			case "business_type":
+				errorMessage = "Business type must be one of: sole_proprietorship, private_limited_company, public_limited_company, partnership, cooperative"
+			case "operational_status":
+				errorMessage = "Operational status must be one of: active, inactive, suspended, dissolved"
+			default:
+				errorMessage = fmt.Sprintf("%s is invalid", fieldName)
+			}
+			
+			errors = append(errors, business.ValidationError{
+				Field:   fieldName,
+				Message: errorMessage,
+				Code:    "INVALID",
+			})
+		}
 	}
 
-	// Registered name validation
-	if request.RegisteredName == "" {
-	errors = append(errors, business.ValidationError{
-	Field:   "registered_name",
-	Message: "Registered name is required",
-	Code:    "REQUIRED",
-	})
-	} else if len(request.RegisteredName) > 255 {
-	errors = append(errors, business.ValidationError{
-	Field:   "registered_name",
-	Message: "Registered name cannot exceed 255 characters",
-	Code:    "TOO_LONG",
-	})
-	}
-
-	// Business type validation
-	if request.BusinessType == "" {
-	errors = append(errors, business.ValidationError{
-	Field:   "business_type",
-	Message: "Business type is required",
-	Code:    "REQUIRED",
-	})
-	}
-
-	// Operational status validation
-	if request.OperationalStatus == "" {
-	errors = append(errors, business.ValidationError{
-	Field:   "operational_status",
-	Message: "Operational status is required",
-	Code:    "REQUIRED",
-	})
-	}
-
-	// Registration date validation
-	if request.RegistrationDate == "" {
-	errors = append(errors, business.ValidationError{
-	Field:   "registration_date",
-	Message: "Registration date is required",
-	Code:    "REQUIRED",
-	})
-	}
-
-	// Address validation
-	if request.Address == "" {
-	errors = append(errors, business.ValidationError{
-	Field:   "address",
-	Message: "Address is required",
-	Code:    "REQUIRED",
-	})
-	} else if len(request.Address) > 2000 {
-	errors = append(errors, business.ValidationError{
-	Field:   "address",
-	Message: "Address cannot exceed 2000 characters",
-	Code:    "TOO_LONG",
-	})
-	}
-
-	// Contact validation
+	// Custom contact validation - at least one contact method required
 	if (request.ContactPhone == nil || *request.ContactPhone == "") &&
 	(request.ContactEmail == nil || *request.ContactEmail == "") {
 	errors = append(errors, business.ValidationError{
-	Field:   "contact",
-	Message: "At least one contact method (phone or email) is required",
-	Code:    "REQUIRED",
+		Field:   "contact",
+		Message: "At least one contact method (phone or email) is required",
+		Code:    "REQUIRED",
 	})
 	}
 
