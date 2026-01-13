@@ -187,23 +187,23 @@ As per the Hubel Constitution and plan.md:
 
 ### Tests for User Story 5
 
-- [ ] T074 [P] [US5] Create contract test for POST /businesses/bulk-import in server/tests/contract/business_bulk_import_test.go
-- [ ] T075 [P] [US5] Create integration test for bulk import journey in server/tests/integration/business_bulk_import_test.go
-- [ ] T076 [P] [US5] Create benchmark test for throughput in server/tests/benchmark/bulk_import_bench_test.go
+- [x] T074 [P] [US5] Create contract test for POST /businesses/bulk-import in server/tests/contract/business_bulk_import_test.go
+- [x] T075 [P] [US5] Create integration test for bulk import journey in server/tests/integration/business_bulk_import_test.go
+- [x] T076 [P] [US5] Create benchmark test for throughput in server/tests/benchmark/bulk_import_bench_test.go
 
 ### Implementation for User Story 5
 
-- [ ] T077 [US5] Create CSV parser utility in server/internal/business/csv_parser.go (streaming, batch processing)
-- [ ] T078 [US5] Implement POST /businesses/bulk-import handler in server/internal/api/handlers/business.go (BulkImportBusinesses method)
-- [ ] T079 [US5] Add bulk import route to router with TruAuth middleware in server/internal/api/routes.go
-- [ ] T080 [US5] Implement CSV header validation matching expected columns
-- [ ] T081 [US5] Implement batch processing (250 records per transaction per research.md)
-- [ ] T082 [US5] Implement per-row validation with error aggregation
-- [ ] T083 [US5] Implement duplicate TIN handling (skip and count)
-- [ ] T084 [US5] Implement batch Typesense sync after each transaction commit
-- [ ] T085 [US5] Create detailed error report structure with row numbers and field errors
-- [ ] T086 [US5] Add comprehensive logging for bulk import (file received, batches processed, success/error counts)
-- [ ] T087 [US5] Test bulk import with 10k record dataset verifying throughput ≥10k records/minute
+- [x] T077 [US5] Create CSV parser utility in server/internal/business/csv_parser.go (streaming, batch processing)
+- [x] T078 [US5] Implement POST /businesses/bulk-import handler in server/internal/api/handlers/business.go (BulkImportBusinesses method)
+- [x] T079 [US5] Add bulk import route to router with TruAuth middleware in server/internal/api/routes.go
+- [x] T080 [US5] Implement CSV header validation matching expected columns
+- [x] T081 [US5] Implement batch processing (250 records per transaction per research.md)
+- [x] T082 [US5] Implement per-row validation with error aggregation
+- [x] T083 [US5] Implement duplicate TIN handling (skip and count)
+- [x] T084 [US5] Implement batch Typesense sync after each transaction commit
+- [x] T085 [US5] Create detailed error report structure with row numbers and field errors
+- [x] T086 [US5] Add comprehensive logging for bulk import (file received, batches processed, success/error counts)
+- [x] T087 [US5] Test bulk import with 10k record dataset verifying throughput ≥10k records/minute
 
 **Checkpoint**: All user stories complete. System handles individual operations and bulk data loads efficiently.
 

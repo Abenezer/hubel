@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -525,6 +526,176 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 	// Return successful response
 	return c.Status(http.StatusCreated).JSON(fiber.Map{
 	"data": businessModel,
+	})
+}
+
+// BulkImportBusinesses handles POST requests for bulk importing businesses via CSV
+// @Summary Bulk import businesses
+// @Description Import multiple businesses from a CSV file
+// @Tags businesses
+// @Accept text/csv
+// @Produce json
+// @Param file formData file true "CSV file containing business data"
+// @Success 200 {object} business.CSVImportResult
+// @Failure 400 {object} ErrorResponse
+// @Failure 413 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /businesses/bulk-import [post]
+func (h *BusinessHandler) BulkImportBusinesses(c *fiber.Ctx) error {
+	// Log request received
+	log.Info().Msg("Bulk import request received")
+
+	// Check content type
+	contentType := c.Get("Content-Type")
+	if contentType != "text/csv" {
+		log.Warn().Str("content_type", contentType).Msg("Invalid content type for bulk import")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "Invalid Content Type",
+			Status:   http.StatusBadRequest,
+			Detail:   "Content-Type must be text/csv",
+			Instance: c.Path(),
+		})
+	}
+
+	// Create CSV parser
+	parser := business.NewCSVParser()
+
+	// Parse CSV file
+	businesses, parseErrors, err := parser.ParseCSVFile(c.Context(), bytes.NewReader(c.Body()))
+	if err != nil {
+		log.Error().Err(err).Msg("CSV parsing failed")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "CSV Parsing Failed",
+			Status:   http.StatusBadRequest,
+			Detail:   fmt.Sprintf("Failed to parse CSV file: %v", err),
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().
+		Int("total_rows", len(businesses)+len(parseErrors)).
+		Int("valid_rows", len(businesses)).
+		Int("invalid_rows", len(parseErrors)).
+		Msg("CSV parsing completed")
+
+	// Handle empty file
+	if len(businesses) == 0 && len(parseErrors) == 0 {
+		log.Warn().Msg("Empty CSV file received")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "Empty CSV File",
+			Status:   http.StatusBadRequest,
+			Detail:   "CSV file contains no data rows",
+			Instance: c.Path(),
+		})
+	}
+
+	// Process businesses in batches
+	batchSize := 250 // As per research.md
+	var importErrors []*business.CSVParseError
+	var duplicates int
+	var successful int
+
+	for i := 0; i < len(businesses); i += batchSize {
+		end := i + batchSize
+		if end > len(businesses) {
+			end = len(businesses)
+		}
+
+		batch := businesses[i:end]
+		
+		// Check for duplicates in this batch
+		for _, biz := range batch {
+			existing, err := h.businessRepo.GetByTIN(c.Context(), biz.TIN)
+			if err == nil && existing != nil {
+				importErrors = append(importErrors, &business.CSVParseError{
+					Row:     0, // Row number not available in this context
+					Field:   "tin",
+					Message: fmt.Sprintf("TIN %s already exists", biz.TIN),
+				})
+				duplicates++
+				continue
+			}
+		}
+
+		// Filter out duplicates for database insertion
+		var cleanBatch []*business.Business
+		for _, biz := range batch {
+			hasDuplicate := false
+			for _, err := range importErrors {
+				if err.Field == "tin" && strings.Contains(err.Message, biz.TIN) {
+					hasDuplicate = true
+					break
+				}
+			}
+			if !hasDuplicate {
+				cleanBatch = append(cleanBatch, biz)
+			}
+		}
+
+		if len(cleanBatch) > 0 {
+			// Insert batch into database
+			dbErrors := h.businessRepo.BulkCreate(c.Context(), cleanBatch)
+			
+			// Count successful inserts
+			for _, dbErr := range dbErrors {
+				if dbErr != nil {
+					importErrors = append(importErrors, &business.CSVParseError{
+						Row:     0, // Row number not available
+						Message: fmt.Sprintf("Database error: %v", dbErr),
+					})
+				} else {
+					successful++
+				}
+			}
+			
+			// Async Typesense indexing for successful inserts
+			if h.businessSearch != nil && successful > 0 {
+				go func(batch []*business.Business) {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					
+					if err := h.businessSearch.BulkIndex(ctx, batch); err != nil {
+						log.Error().Err(err).Msg("Failed to index batch in Typesense")
+					}
+				}(cleanBatch)
+			}
+		}
+	}
+
+	// Prepare import summary
+	summary := business.CSVImportSummary{
+		TotalRows:      len(businesses) + len(parseErrors),
+		Successful:     successful,
+		Failed:         len(parseErrors) + len(importErrors),
+		Duplicates:     duplicates,
+		ProcessingTime: 0, // Will be calculated in future implementation
+	}
+
+	// Combine all errors
+	allErrors := append(parseErrors, importErrors...)
+
+	// Create import result
+	result := business.CSVImportResult{
+		Summary: summary,
+		Errors:  allErrors,
+	}
+
+	log.Info().
+		Int("total_rows", result.Summary.TotalRows).
+		Int("successful", result.Summary.Successful).
+		Int("failed", result.Summary.Failed).
+		Int("duplicates", result.Summary.Duplicates).
+		Msg("Bulk import completed")
+
+	// Return successful response
+	return c.Status(http.StatusOK).JSON(fiber.Map{
+		"data": result,
 	})
 }
 

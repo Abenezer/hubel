@@ -67,12 +67,5 @@ func SetupRoutes(
 		})
 	})
 
-	authGroup.Post("/bulk-import", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Bulk import not yet implemented",
-		})
-	})
+	authGroup.Post("/bulk-import", businessHandler.BulkImportBusinesses)
 }

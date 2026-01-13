@@ -22,6 +22,11 @@ import (
 	"hubel/server/internal/database"
 )
 
+// stringPtr is a helper function to create string pointers
+func stringPtr(s string) *string {
+	return &s
+}
+
 // TestBusinessConcurrentUpdate_Integration validates the concurrent update handling
 func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 	if testing.Short() {
@@ -466,7 +471,3 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 	})
 }
 
-// stringPtr is a helper function to create string pointers
-func stringPtr(s string) *string {
-	return &s
-}
