@@ -61,14 +61,7 @@ func SetupRoutes(
 	authGroup := businesses.Group("")
 	authGroup.Use(middleware.AuthMiddleware(truAuthClient))
 
-	authGroup.Post("/", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Business creation not yet implemented",
-		})
-	})
+	authGroup.Post("/", businessHandler.CreateBusiness)
 
 	authGroup.Put("/:id", func(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{

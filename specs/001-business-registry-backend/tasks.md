@@ -133,9 +133,9 @@ As per the Hubel Constitution and plan.md:
 
 ### Tests for User Story 3
 
-- [ ] T052 [P] [US3] Create contract test for POST /businesses in server/tests/contract/business_create_test.go
-- [ ] T053 [P] [US3] Create integration test for business registration journey in server/tests/integration/business_registration_test.go
-- [ ] T054 [P] [US3] Create unit test for Create repository method in server/internal/business/repository_postgres_test.go
+- [x] T052 [P] [US3] Create contract test for POST /businesses in server/tests/contract/business_create_test.go
+- [x] T053 [P] [US3] Create integration test for business registration journey in server/tests/integration/business_registration_test.go
+- [x] T054 [P] [US3] Create unit test for Create repository method in server/internal/business/repository_postgres_test.go
 
 ### Implementation for User Story 3
 

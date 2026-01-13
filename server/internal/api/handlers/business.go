@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog/log"
@@ -13,13 +16,26 @@ import (
 )
 
 // ErrorResponse represents an RFC 7807 Problem Details response
-type ErrorResponse struct {
+	type ErrorResponse struct {
 	Type     string `json:"type"`
 	Title    string `json:"title"`
 	Status   int    `json:"status"`
 	Detail   string `json:"detail,omitempty"`
 	Instance string `json:"instance,omitempty"`
-}
+	}
+
+	// CreateBusinessRequest represents the request body for creating a new business
+	type CreateBusinessRequest struct {
+	TIN              string             `json:"tin"`
+	RegisteredName   string             `json:"registered_name"`
+	TradeName        *string            `json:"trade_name,omitempty"`
+	BusinessType     string             `json:"business_type"`
+	OperationalStatus string             `json:"operational_status"`
+	RegistrationDate string             `json:"registration_date"`
+	Address          string             `json:"address"`
+	ContactPhone     *string            `json:"contact_phone,omitempty"`
+	ContactEmail     *string            `json:"contact_email,omitempty"`
+	}
 
 // BusinessHandler handles business-related HTTP requests
 type BusinessHandler struct {
@@ -212,9 +228,172 @@ func (h *BusinessHandler) SearchByName(c *fiber.Ctx) error {
 
 	// Return search results
 	return c.JSON(fiber.Map{
-		"data":   results,
-		"query":  query,
-		"count":  len(results),
+	"data":   results,
+	"query":  query,
+	"count":  len(results),
+	})
+}
+
+// CreateBusiness handles POST requests for creating new businesses
+// @Summary Create a new business
+// @Description Register a new business with complete official information
+// @Tags businesses
+// @Accept json
+// @Produce json
+// @Param business body CreateBusinessRequest true "Business registration data"
+// @Success 201 {object} business.Business
+// @Failure 400 {object} ErrorResponse
+// @Failure 409 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /businesses [post]
+func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
+	// Log request received
+	log.Info().Msg("Business creation request received")
+
+	// Parse request body
+	var request CreateBusinessRequest
+	if err := c.BodyParser(&request); err != nil {
+	log.Warn().Err(err).Msg("Failed to parse request body")
+	
+	return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+	Type:     "https://hubel.dev/errors/bad-request",
+	Title:    "Invalid Request Body",
+	Status:   http.StatusBadRequest,
+	Detail:   "Failed to parse JSON request body",
+	Instance: c.Path(),
+	})
+	}
+
+	log.Info().Interface("request", request).Msg("Request body parsed successfully")
+
+	// Validate request fields
+	if validationErrors := validateCreateBusinessRequest(&request); len(validationErrors) > 0 {
+	log.Warn().Int("error_count", len(validationErrors)).Msg("Validation failed")
+	
+	// Build field-level error response
+	fieldErrors := make(map[string]string)
+	for _, err := range validationErrors {
+	fieldErrors[err.Field] = err.Message
+	}
+	
+	// Check if contact validation failed specifically
+	detailMsg := "validation failed for one or more fields"
+	if _, hasContactError := fieldErrors["contact"]; hasContactError {
+	detailMsg = "validation failed: at least one contact method is required"
+	}
+
+	return c.Status(http.StatusBadRequest).JSON(fiber.Map{
+	"type":   "https://hubel.dev/errors/validation-failed",
+	"title":  "Validation Failed",
+	"status": http.StatusBadRequest,
+	"detail": detailMsg,
+	"errors": fieldErrors,
+	})
+	}
+
+	log.Info().Msg("Request validation passed")
+
+	// Convert request to business model
+	businessModel, err := requestToBusinessModel(&request)
+	if err != nil {
+	log.Error().Err(err).Msg("Failed to convert request to business model")
+	
+	return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+	Type:     "https://hubel.dev/errors/internal-server-error",
+	Title:    "Internal Server Error",
+	Status:   http.StatusInternalServerError,
+	Detail:   "Failed to process business registration",
+	Instance: c.Path(),
+	})
+	}
+
+	// Normalize business data
+	business.NormalizeBusiness(businessModel)
+
+	// Check for duplicate TIN
+	log.Info().Str("tin", businessModel.TIN).Msg("Checking for duplicate TIN")
+	
+	existingBusiness, err := h.businessRepo.GetByTIN(c.Context(), businessModel.TIN)
+	if err == nil && existingBusiness != nil {
+	log.Warn().Str("tin", businessModel.TIN).Msg("Duplicate TIN detected")
+	
+	return c.Status(http.StatusConflict).JSON(ErrorResponse{
+	Type:     "https://hubel.dev/errors/conflict",
+	Title:    "Business Already Exists",
+	Status:   http.StatusConflict,
+	Detail:   "A business with this TIN already exists",
+	Instance: c.Path(),
+	})
+	}
+	if err != nil && err != business.ErrNotFound {
+	log.Error().Err(err).Str("tin", businessModel.TIN).Msg("Error checking for duplicate TIN")
+	
+	return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+	Type:     "https://hubel.dev/errors/internal-server-error",
+	Title:    "Internal Server Error",
+	Status:   http.StatusInternalServerError,
+	Detail:   "Failed to check for duplicate TIN",
+	Instance: c.Path(),
+	})
+	}
+
+	log.Info().Str("tin", businessModel.TIN).Msg("TIN uniqueness verified")
+
+	// Create business in database
+	log.Info().Str("tin", businessModel.TIN).Msg("Creating business in database")
+	
+	if err := h.businessRepo.Create(c.Context(), businessModel); err != nil {
+	log.Error().Err(err).Str("tin", businessModel.TIN).Msg("Database creation failed")
+	
+	// Handle specific error cases
+	if err == business.ErrDuplicateTIN {
+	return c.Status(http.StatusConflict).JSON(ErrorResponse{
+	Type:     "https://hubel.dev/errors/conflict",
+	Title:    "Business Already Exists",
+	Status:   http.StatusConflict,
+	Detail:   "A business with this TIN already exists",
+	Instance: c.Path(),
+	})
+	}
+	
+	return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+	Type:     "https://hubel.dev/errors/internal-server-error",
+	Title:    "Internal Server Error",
+	Status:   http.StatusInternalServerError,
+	Detail:   "Failed to create business in database",
+	Instance: c.Path(),
+	})
+	}
+
+	log.Info().
+	Str("business_id", businessModel.ID.String()).
+	Str("tin", businessModel.TIN).
+	Msg("Business created successfully in database")
+
+	// Async Typesense indexing
+	if h.businessSearch != nil {
+	go func() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	
+	if err := h.businessSearch.Index(ctx, businessModel); err != nil {
+	log.Error().
+	Err(err).
+	Str("business_id", businessModel.ID.String()).
+	Str("tin", businessModel.TIN).
+	Msg("Failed to index business in Typesense")
+	}
+	
+	log.Info().
+	Str("business_id", businessModel.ID.String()).
+	Str("tin", businessModel.TIN).
+	Msg("Business indexed in Typesense")
+	}()
+	}
+
+	// Return successful response
+	return c.Status(http.StatusCreated).JSON(fiber.Map{
+	"data": businessModel,
 	})
 }
 
@@ -315,4 +494,117 @@ func validateTINFormat(tin string) error {
 	}
 	
 	return nil
+}
+
+// validateCreateBusinessRequest validates the create business request
+func validateCreateBusinessRequest(request *CreateBusinessRequest) business.ValidationErrors {
+	var errors business.ValidationErrors
+
+	// TIN validation
+	if request.TIN == "" {
+	errors = append(errors, business.ValidationError{
+	Field:   "tin",
+	Message: "TIN is required",
+	Code:    "REQUIRED",
+	})
+	} else if len(request.TIN) != 10 {
+	errors = append(errors, business.ValidationError{
+	Field:   "tin",
+	Message: "TIN must be exactly 10 digits",
+	Code:    "INVALID_FORMAT",
+	})
+	}
+
+	// Registered name validation
+	if request.RegisteredName == "" {
+	errors = append(errors, business.ValidationError{
+	Field:   "registered_name",
+	Message: "Registered name is required",
+	Code:    "REQUIRED",
+	})
+	} else if len(request.RegisteredName) > 255 {
+	errors = append(errors, business.ValidationError{
+	Field:   "registered_name",
+	Message: "Registered name cannot exceed 255 characters",
+	Code:    "TOO_LONG",
+	})
+	}
+
+	// Business type validation
+	if request.BusinessType == "" {
+	errors = append(errors, business.ValidationError{
+	Field:   "business_type",
+	Message: "Business type is required",
+	Code:    "REQUIRED",
+	})
+	}
+
+	// Operational status validation
+	if request.OperationalStatus == "" {
+	errors = append(errors, business.ValidationError{
+	Field:   "operational_status",
+	Message: "Operational status is required",
+	Code:    "REQUIRED",
+	})
+	}
+
+	// Registration date validation
+	if request.RegistrationDate == "" {
+	errors = append(errors, business.ValidationError{
+	Field:   "registration_date",
+	Message: "Registration date is required",
+	Code:    "REQUIRED",
+	})
+	}
+
+	// Address validation
+	if request.Address == "" {
+	errors = append(errors, business.ValidationError{
+	Field:   "address",
+	Message: "Address is required",
+	Code:    "REQUIRED",
+	})
+	} else if len(request.Address) > 2000 {
+	errors = append(errors, business.ValidationError{
+	Field:   "address",
+	Message: "Address cannot exceed 2000 characters",
+	Code:    "TOO_LONG",
+	})
+	}
+
+	// Contact validation
+	if (request.ContactPhone == nil || *request.ContactPhone == "") &&
+	(request.ContactEmail == nil || *request.ContactEmail == "") {
+	errors = append(errors, business.ValidationError{
+	Field:   "contact",
+	Message: "At least one contact method (phone or email) is required",
+	Code:    "REQUIRED",
+	})
+	}
+
+	return errors
+}
+
+// requestToBusinessModel converts create request to business model
+func requestToBusinessModel(request *CreateBusinessRequest) (*business.Business, error) {
+	// Parse registration date
+	registrationDate, err := time.Parse("2006-01-02", request.RegistrationDate)
+	if err != nil {
+	return nil, fmt.Errorf("invalid registration date format: %w", err)
+	}
+
+	// Create business model
+	businessModel := &business.Business{
+	TIN:              request.TIN,
+	RegisteredName:   request.RegisteredName,
+	TradeName:        request.TradeName,
+	BusinessType:     business.BusinessType(request.BusinessType),
+	OperationalStatus: business.OperationalStatus(request.OperationalStatus),
+	RegistrationDate: registrationDate,
+	Address:          request.Address,
+	ContactPhone:     request.ContactPhone,
+	ContactEmail:     request.ContactEmail,
+	}
+
+	return businessModel, nil
 }
