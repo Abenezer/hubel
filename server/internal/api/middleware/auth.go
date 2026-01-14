@@ -1,3 +1,4 @@
+// Package middleware provides authentication and authorization middleware for the API.
 package middleware
 
 import (
@@ -9,6 +10,11 @@ import (
 
 	"hubel/server/pkg/truauth"
 )
+
+// contextKey is a custom type for context keys to avoid collisions
+type contextKey string
+
+const userIdentityKey contextKey = "user_identity"
 
 // AuthMiddleware creates authentication middleware using TruAuth
 func AuthMiddleware(truAuthClient truauth.TruAuthClient) fiber.Handler {
@@ -77,7 +83,7 @@ func AuthMiddleware(truAuthClient truauth.TruAuthClient) fiber.Handler {
 		}
 
 		// Store user identity in context
-		ctx := context.WithValue(c.Context(), "user_identity", identity)
+		ctx := context.WithValue(c.Context(), userIdentityKey, identity)
 		c.SetUserContext(ctx)
 
 		log.Info().
@@ -91,7 +97,7 @@ func AuthMiddleware(truAuthClient truauth.TruAuthClient) fiber.Handler {
 
 // GetUserIdentity extracts the user identity from the request context
 func GetUserIdentity(c *fiber.Ctx) *truauth.UserIdentity {
-	if identity, ok := c.UserContext().Value("user_identity").(*truauth.UserIdentity); ok {
+	if identity, ok := c.UserContext().Value(userIdentityKey).(*truauth.UserIdentity); ok {
 		return identity
 	}
 	return nil

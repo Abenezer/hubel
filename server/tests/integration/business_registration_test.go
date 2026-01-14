@@ -115,15 +115,15 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 	t.Run("SuccessfulBusinessRegistration", func(t *testing.T) {
 		// Create request body with valid business data
 		requestBody := map[string]interface{}{
-			"tin":               "5857311295",
-			"registered_name":   "Hubel Business Solutions PLC",
-			"trade_name":        "Hubel Biz",
-			"business_type":     "private_limited_company",
+			"tin":                "5857311295",
+			"registered_name":    "Hubel Business Solutions PLC",
+			"trade_name":         "Hubel Biz",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-06-15",
-			"address":           "Bole Road, Addis Ababa, Ethiopia",
-			"contact_phone":     "+251911234567",
-			"contact_email":     "contact@hubel.et",
+			"registration_date":  "2020-06-15",
+			"address":            "Bole Road, Addis Ababa, Ethiopia",
+			"contact_phone":      "+251911234567",
+			"contact_email":      "contact@hubel.et",
 		}
 
 		bodyBytes, err := json.Marshal(requestBody)
@@ -195,13 +195,13 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 	t.Run("DuplicateTINRejection", func(t *testing.T) {
 		// Try to register another business with the same TIN
 		requestBody := map[string]interface{}{
-		"tin":               "5857311295", // Same TIN
-		"registered_name":   "Different Business PLC",
-		"business_type":     "private_limited_company",
-		"operational_status": "active",
-		"registration_date": "2021-01-15",
-		"address":           "Different Address",
-		"contact_email":     "different@business.et",
+			"tin":                "5857311295", // Same TIN
+			"registered_name":    "Different Business PLC",
+			"business_type":      "private_limited_company",
+			"operational_status": "active",
+			"registration_date":  "2021-01-15",
+			"address":            "Different Address",
+			"contact_email":      "different@business.et",
 		}
 
 		bodyBytes, err := json.Marshal(requestBody)
@@ -243,12 +243,12 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 			{
 				name: "InvalidTINFormat",
 				requestBody: map[string]interface{}{
-					"tin":             "invalid-tin",
-					"registered_name": "Test Business",
-					"business_type":   "private_limited_company",
+					"tin":               "invalid-tin",
+					"registered_name":   "Test Business",
+					"business_type":     "private_limited_company",
 					"registration_date": "2020-01-15",
-					"address":         "Test Address",
-					"contact_email":   "test@example.com",
+					"address":           "Test Address",
+					"contact_email":     "test@example.com",
 				},
 				expectedCode: http.StatusBadRequest,
 			},
@@ -320,15 +320,15 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 	t.Run("EndToEndJourney", func(t *testing.T) {
 		// Register a new business
 		requestBody := map[string]interface{}{
-			"tin":               "9876543210",
-			"registered_name":   "Ethiopian Coffee Traders PLC",
-			"trade_name":        "ECT Coffee",
-			"business_type":     "private_limited_company",
+			"tin":                "9876543210",
+			"registered_name":    "Ethiopian Coffee Traders PLC",
+			"trade_name":         "ECT Coffee", //nolint:misspell
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2019-03-20",
-			"address":           "Piassa, Addis Ababa",
-			"contact_phone":     "+251922345678",
-			"contact_email":     "info@ect.et",
+			"registration_date":  "2019-03-20",
+			"address":            "Piassa, Addis Ababa",
+			"contact_phone":      "+251922345678",
+			"contact_email":      "info@ect.et",
 		}
 
 		bodyBytes, err := json.Marshal(requestBody)
@@ -362,17 +362,17 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 		require.True(t, ok, "Business ID should be a string")
 		businessID, err := uuid.Parse(businessIDStr)
 		require.NoError(t, err, "Failed to parse business ID")
-	
+
 		mockSearcher.searchResults = []business.BusinessSearchResult{
-		{
-		ID:               businessID, // Use the ID from the created business
-		TIN:              "9876543210",
-		RegisteredName:   "Ethiopian Coffee Traders PLC",
-		TradeName:        strPtr("ECT Coffee"),
-		BusinessType:     business.PrivateLimitedCompany,
-		OperationalStatus: business.Active,
-		Score:            0.95,
-		},
+			{
+				ID:                businessID, // Use the ID from the created business
+				TIN:               "9876543210",
+				RegisteredName:    "Ethiopian Coffee Traders PLC",
+				TradeName:         strPtr("ECT Coffee"), //nolint:misspell
+				BusinessType:      business.PrivateLimitedCompany,
+				OperationalStatus: business.Active,
+				Score:             0.95,
+			},
 		}
 
 		// Search for the business

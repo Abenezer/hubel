@@ -195,8 +195,8 @@ func (r *PostgresRepository) SoftDelete(ctx context.Context, id uuid.UUID) error
 // List returns paginated business records
 func (r *PostgresRepository) List(ctx context.Context, opts ListOptions) ([]Business, int64, error) {
 	params := database.ListBusinessesParams{
-		Limit:          int32(opts.Limit),
-		Offset:         int32(opts.Offset),
+		Limit:          int32(opts.Limit),  //nolint:gosec // limits are validated at the API handler layer
+		Offset:         int32(opts.Offset), //nolint:gosec // offsets are validated at the API handler layer
 		IncludeDeleted: opts.IncludeDeleted,
 	}
 
@@ -237,7 +237,9 @@ func (r *PostgresRepository) BulkCreate(ctx context.Context, businesses []*Busin
 	if err != nil {
 		return []error{err}
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		_ = tx.Rollback(ctx) // best-effort rollback
+	}()
 
 	txQueries := database.New(tx)
 
@@ -309,14 +311,14 @@ func (r *PostgresRepository) BulkCreate(ctx context.Context, businesses []*Busin
 // convertFromDB converts database model to domain model
 func convertFromDB(dbBusiness database.Business) *Business {
 	business := &Business{
-		TIN:              dbBusiness.Tin,
-		RegisteredName:   dbBusiness.RegisteredName,
-		BusinessType:     BusinessType(dbBusiness.BusinessType),
+		TIN:               dbBusiness.Tin,
+		RegisteredName:    dbBusiness.RegisteredName,
+		BusinessType:      BusinessType(dbBusiness.BusinessType),
 		OperationalStatus: OperationalStatus(dbBusiness.OperationalStatus),
-		RegistrationDate: dbBusiness.RegistrationDate.Time,
-		Address:          dbBusiness.Address,
-		CreatedAt:        dbBusiness.CreatedAt.Time,
-		UpdatedAt:        dbBusiness.UpdatedAt.Time,
+		RegistrationDate:  dbBusiness.RegistrationDate.Time,
+		Address:           dbBusiness.Address,
+		CreatedAt:         dbBusiness.CreatedAt.Time,
+		UpdatedAt:         dbBusiness.UpdatedAt.Time,
 	}
 
 	// Convert UUID

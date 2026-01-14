@@ -79,7 +79,7 @@ func TestBulkImportIntegration(t *testing.T) {
 	// Create repository and mock searcher
 	repo := business.NewPostgresRepository(db)
 	mockSearcher := &MockSearcher{}
-	
+
 	// Setup Fiber app and routes
 	app := fiber.New()
 	businessHandler := handlers.NewBusinessHandler(repo, mockSearcher)
@@ -90,24 +90,24 @@ func TestBulkImportIntegration(t *testing.T) {
 		// Create test CSV with valid data
 		csvData := createTestCSV(t, []business.Business{
 			{
-				RegisteredName:   "Test Business 1",
-				TIN:              "1234567890",
-				BusinessType:     "sole_proprietorship",
+				RegisteredName:    "Test Business 1",
+				TIN:               "1234567890",
+				BusinessType:      "sole_proprietorship",
 				OperationalStatus: "active",
-				RegistrationDate: time.Now(),
-				Address:          "123 Main St, Addis Ababa",
-				ContactPhone:     helpers.StringPtr("+251912345678"),
-				ContactEmail:     helpers.StringPtr("test1@example.com"),
+				RegistrationDate:  time.Now(),
+				Address:           "123 Main St, Addis Ababa",
+				ContactPhone:      helpers.StringPtr("+251912345678"),
+				ContactEmail:      helpers.StringPtr("test1@example.com"),
 			},
 			{
-				RegisteredName:   "Test Business 2",
-				TIN:              "1234567891",
-				BusinessType:     "private_limited_company",
+				RegisteredName:    "Test Business 2",
+				TIN:               "1234567891",
+				BusinessType:      "private_limited_company",
 				OperationalStatus: "active",
-				RegistrationDate: time.Now(),
-				Address:          "456 Oak Ave, Addis Ababa",
-				ContactPhone:     helpers.StringPtr("+251987654321"),
-				ContactEmail:     helpers.StringPtr("test2@example.com"),
+				RegistrationDate:  time.Now(),
+				Address:           "456 Oak Ave, Addis Ababa",
+				ContactPhone:      helpers.StringPtr("+251987654321"),
+				ContactEmail:      helpers.StringPtr("test2@example.com"),
 			},
 		})
 
@@ -125,6 +125,7 @@ func TestBulkImportIntegration(t *testing.T) {
 		var response map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&response)
 		require.NoError(t, err, "Failed to decode response")
+		defer resp.Body.Close()
 
 		// The API returns data wrapped in a "data" field
 		data, ok := response["data"].(map[string]interface{})
@@ -157,14 +158,14 @@ func TestBulkImportIntegration(t *testing.T) {
 	t.Run("DuplicateTINHandling", func(t *testing.T) {
 		// First, create a business with a known TIN
 		testBusiness := &business.Business{
-			RegisteredName:   "Existing Business",
-			TIN:              "9999999999",
-			BusinessType:     "sole_proprietorship",
+			RegisteredName:    "Existing Business",
+			TIN:               "9999999999",
+			BusinessType:      "sole_proprietorship",
 			OperationalStatus: "active",
-			RegistrationDate: time.Now(),
-			Address:          "789 Existing St, Addis Ababa",
-			ContactPhone:     helpers.StringPtr("+251912345678"),
-			ContactEmail:     helpers.StringPtr("existing@example.com"),
+			RegistrationDate:  time.Now(),
+			Address:           "789 Existing St, Addis Ababa",
+			ContactPhone:      helpers.StringPtr("+251912345678"),
+			ContactEmail:      helpers.StringPtr("existing@example.com"),
 		}
 		err := repo.Create(ctx, testBusiness)
 		require.NoError(t, err, "Failed to create existing business")
@@ -172,12 +173,12 @@ func TestBulkImportIntegration(t *testing.T) {
 		// Create CSV with duplicate TIN
 		csvData := createTestCSV(t, []business.Business{
 			{
-				RegisteredName:   "Duplicate Business",
-				TIN:              "9999999999", // Duplicate TIN
-				BusinessType:     "private_limited_company",
+				RegisteredName:    "Duplicate Business",
+				TIN:               "9999999999", // Duplicate TIN
+				BusinessType:      "private_limited_company",
 				OperationalStatus: "active",
-				RegistrationDate: time.Now(),
-				Address:          "123 Duplicate St, Addis Ababa",
+				RegistrationDate:  time.Now(),
+				Address:           "123 Duplicate St, Addis Ababa",
 			},
 		})
 
@@ -192,6 +193,7 @@ func TestBulkImportIntegration(t *testing.T) {
 		var response map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&response)
 		require.NoError(t, err, "Failed to decode response")
+		defer resp.Body.Close()
 
 		data, ok := response["data"].(map[string]interface{})
 		require.True(t, ok, "Response should contain data field")
@@ -217,12 +219,12 @@ func TestBulkImportIntegration(t *testing.T) {
 		// Create CSV with invalid data
 		csvData := createTestCSV(t, []business.Business{
 			{
-				RegisteredName:   "", // Invalid: empty name
-				TIN:              "123", // Invalid: too short
-				BusinessType:     "invalid_type", // Invalid: not a valid type
+				RegisteredName:    "",               // Invalid: empty name
+				TIN:               "123",            // Invalid: too short
+				BusinessType:      "invalid_type",   // Invalid: not a valid type
 				OperationalStatus: "invalid_status", // Invalid: not a valid status
-				RegistrationDate: time.Now(),
-				Address:          "", // Invalid: empty address
+				RegistrationDate:  time.Now(),
+				Address:           "", // Invalid: empty address
 			},
 		})
 
@@ -237,6 +239,7 @@ func TestBulkImportIntegration(t *testing.T) {
 		var response map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&response)
 		require.NoError(t, err, "Failed to decode response")
+		defer resp.Body.Close()
 
 		data, ok := response["data"].(map[string]interface{})
 		require.True(t, ok, "Response should contain data field")
@@ -248,7 +251,7 @@ func TestBulkImportIntegration(t *testing.T) {
 		assert.Equal(t, float64(0), summary["successful"])
 		assert.Equal(t, float64(5), summary["failed"])
 		assert.Equal(t, float64(0), summary["duplicates"])
-		
+
 		// Verify multiple validation errors are present
 		errors, ok := data["errors"].([]interface{})
 		require.True(t, ok, "Data should contain errors")
@@ -270,6 +273,7 @@ func TestBulkImportIntegration(t *testing.T) {
 		var errorResp map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&errorResp)
 		require.NoError(t, err, "Failed to decode error response")
+		defer resp.Body.Close()
 
 		assert.Equal(t, "CSV Parsing Failed", errorResp["title"])
 		assert.Equal(t, float64(http.StatusBadRequest), errorResp["status"])
@@ -291,6 +295,7 @@ func TestBulkImportIntegration(t *testing.T) {
 		var errorResp map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&errorResp)
 		require.NoError(t, err, "Failed to decode error response")
+		defer resp.Body.Close()
 
 		assert.Equal(t, "CSV Parsing Failed", errorResp["title"])
 		assert.Equal(t, float64(http.StatusBadRequest), errorResp["status"])

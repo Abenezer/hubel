@@ -1,3 +1,4 @@
+// Package truauth provides client functionality for interacting with the TruAuth service.
 package truauth
 
 import (
@@ -15,7 +16,7 @@ type UserIdentity struct {
 type TruAuthClient interface {
 	// ValidateAPIKey validates an API key against TruAuth service
 	ValidateAPIKey(ctx context.Context, apiKey string) (*UserIdentity, error)
-	
+
 	// RefreshCache refreshes the entire cache (useful for admin operations)
 	RefreshCache() error
 }

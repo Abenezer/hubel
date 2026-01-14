@@ -37,15 +37,15 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Original Business PLC",
-			TradeName:        helpers.StringPtr("Original Co"),
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Original Business PLC",
+			TradeName:         helpers.StringPtr("Original Co"),
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "123 Original Street, Addis Ababa",
-			ContactPhone:     helpers.StringPtr("+251911234567"),
-			ContactEmail:     helpers.StringPtr("original@business.et"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "123 Original Street, Addis Ababa",
+			ContactPhone:      helpers.StringPtr("+251911234567"),
+			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -63,14 +63,14 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create test request body for update
 		updateRequest := map[string]interface{}{
-			"registered_name":   "Updated Business PLC",
-			"trade_name":        "Updated Co",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Updated Business PLC",
+			"trade_name":         "Updated Co",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-01-15",
-			"address":           "456 Updated Street, Addis Ababa",
-			"contact_phone":     "+251922345678",
-			"contact_email":     "updated@business.et",
+			"registration_date":  "2020-01-15",
+			"address":            "456 Updated Street, Addis Ababa",
+			"contact_phone":      "+251922345678",
+			"contact_email":      "updated@business.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -134,12 +134,12 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create test request body
 		updateRequest := map[string]interface{}{
-			"registered_name":   "Updated Business PLC",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Updated Business PLC",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-01-15",
-			"address":           "456 Updated Street, Addis Ababa",
-			"contact_email":     "updated@business.et",
+			"registration_date":  "2020-01-15",
+			"address":            "456 Updated Street, Addis Ababa",
+			"contact_email":      "updated@business.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -184,13 +184,13 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Original Business PLC",
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Original Business PLC",
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "123 Original Street, Addis Ababa",
-			ContactEmail:     helpers.StringPtr("original@business.et"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "123 Original Street, Addis Ababa",
+			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -208,13 +208,13 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create test request body attempting to change TIN
 		updateRequest := map[string]interface{}{
-			"tin":               "9999999999", // Different TIN
-			"registered_name":   "Updated Business PLC",
-			"business_type":     "private_limited_company",
+			"tin":                "9999999999", // Different TIN
+			"registered_name":    "Updated Business PLC",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-01-15",
-			"address":           "456 Updated Street, Addis Ababa",
-			"contact_email":     "updated@business.et",
+			"registration_date":  "2020-01-15",
+			"address":            "456 Updated Street, Addis Ababa",
+			"contact_email":      "updated@business.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -260,13 +260,13 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Original Business PLC",
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Original Business PLC",
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "123 Original Street, Addis Ababa",
-			ContactEmail:     helpers.StringPtr("original@business.et"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "123 Original Street, Addis Ababa",
+			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -288,13 +288,13 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create test request body with outdated updated_at timestamp
 		updateRequest := map[string]interface{}{
-			"registered_name":   "Updated Business PLC",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Updated Business PLC",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-01-15",
-			"address":           "456 Updated Street, Addis Ababa",
-			"contact_email":     "updated@business.et",
-			"updated_at":        currentBusiness.UpdatedAt.Add(-1*time.Hour).Format(time.RFC3339), // Outdated timestamp
+			"registration_date":  "2020-01-15",
+			"address":            "456 Updated Street, Addis Ababa",
+			"contact_email":      "updated@business.et",
+			"updated_at":         currentBusiness.UpdatedAt.Add(-1 * time.Hour).Format(time.RFC3339), // Outdated timestamp
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -340,13 +340,13 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Original Business PLC",
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Original Business PLC",
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "123 Original Street, Addis Ababa",
-			ContactEmail:     helpers.StringPtr("original@business.et"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "123 Original Street, Addis Ababa",
+			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -367,7 +367,7 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 			"registered_name":   "", // Empty required field
 			"business_type":     "invalid_type",
 			"registration_date": "2030-01-15", // Future date
-			"address":           "", // Empty required field
+			"address":           "",           // Empty required field
 			"contact_email":     "invalid-email",
 		}
 

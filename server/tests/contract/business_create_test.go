@@ -46,15 +46,15 @@ func TestCreateBusiness_Contract(t *testing.T) {
 
 		// Create test request body
 		requestBody := map[string]interface{}{
-			"tin":               "1234567890",
-			"registered_name":   "Test Business PLC",
-			"trade_name":        "Test Biz",
-			"business_type":     "private_limited_company",
+			"tin":                "1234567890",
+			"registered_name":    "Test Business PLC",
+			"trade_name":         "Test Biz",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-01-15",
-			"address":           "123 Test Street, Addis Ababa",
-			"contact_phone":     "+251911234567",
-			"contact_email":     "contact@testbusiness.et",
+			"registration_date":  "2020-01-15",
+			"address":            "123 Test Street, Addis Ababa",
+			"contact_phone":      "+251911234567",
+			"contact_email":      "contact@testbusiness.et",
 		}
 
 		bodyBytes, err := json.Marshal(requestBody)
@@ -253,13 +253,13 @@ func TestCreateBusiness_Contract(t *testing.T) {
 
 		// Create test request body with duplicate TIN
 		requestBody := map[string]interface{}{
-		"tin":               "1234567890", // Same TIN
-		"registered_name":   "New Business PLC",
-		"business_type":     "private_limited_company",
-		"operational_status": "active",
-		"registration_date": "2021-01-15",
-		"address":           "New Address",
-		"contact_email":     "new@testbusiness.et",
+			"tin":                "1234567890", // Same TIN
+			"registered_name":    "New Business PLC",
+			"business_type":      "private_limited_company",
+			"operational_status": "active",
+			"registration_date":  "2021-01-15",
+			"address":            "New Address",
+			"contact_email":      "new@testbusiness.et",
 		}
 
 		bodyBytes, err := json.Marshal(requestBody)

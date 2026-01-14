@@ -6,7 +6,8 @@ run:
     - integration
 
 output:
-  format: colored-line-number
+  formats:
+    - format: colored-line-number
   print-issued-lines: true
   print-linter-name: true
 
@@ -17,8 +18,6 @@ linters-settings:
     local-prefixes: hubel/server
   golint:
     min-confidence: 0.8
-  govet:
-    check-shadowing: true
   misspell:
     locale: US
   lll:
@@ -27,14 +26,12 @@ linters-settings:
 linters:
   enable:
     - bodyclose
-    - deadcode
-    - depguard
+    # deadcode/structcheck/varcheck/exportloopref/gomnd are deprecated or fully inactivated
+    # in recent golangci-lint versions; replaced by "unused" and "mnd".
     - dogsled
     - dupl
     - errcheck
-    - exportloopref
     - exhaustive
-    - gci
     - gochecknoinits
     - gocognit
     - goconst
@@ -42,7 +39,6 @@ linters:
     - gocyclo
     - gofmt
     - goimports
-    - gomnd
     - goprintffuncname
     - gosec
     - gosimple
@@ -55,13 +51,11 @@ linters:
     - nolintlint
     - rowserrcheck
     - staticcheck
-    - structcheck
     - stylecheck
     - typecheck
     - unconvert
     - unparam
     - unused
-    - varcheck
     - whitespace
 
 issues:

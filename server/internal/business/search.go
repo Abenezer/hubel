@@ -24,11 +24,11 @@ type BusinessSearcher interface {
 
 // BusinessSearchResult represents a search result from the search engine
 type BusinessSearchResult struct {
-	ID               uuid.UUID
-	TIN              string
-	RegisteredName   string
-	TradeName        *string
-	BusinessType     BusinessType
+	ID                uuid.UUID
+	TIN               string
+	RegisteredName    string
+	TradeName         *string
+	BusinessType      BusinessType
 	OperationalStatus OperationalStatus
-	Score            float64 // Relevance score from search engine (higher is better)
+	Score             float64 // Relevance score from search engine (higher is better)
 }

@@ -49,6 +49,7 @@ func main() {
 
 	// Run database migrations
 	if err := database.RunMigrations(dbPool); err != nil {
+		dbPool.Close()
 		log.Fatal().Err(err).Msg("Failed to run database migrations")
 	}
 
@@ -83,11 +84,11 @@ func main() {
 		dbErr := dbPool.Ping(context.Background())
 		if dbErr != nil {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-				"status": "degraded",
+				"status":    "degraded",
 				"timestamp": time.Now().UTC().Format(time.RFC3339),
-				"version": "1.0.0",
+				"version":   "1.0.0",
 				"checks": fiber.Map{
-					"database": "down",
+					"database":  "down",
 					"typesense": "unknown",
 				},
 			})
@@ -98,11 +99,11 @@ func main() {
 		typesenseStatus := "up"
 
 		return c.JSON(fiber.Map{
-			"status": "healthy",
+			"status":    "healthy",
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
-			"version": "1.0.0",
+			"version":   "1.0.0",
 			"checks": fiber.Map{
-				"database": "up",
+				"database":  "up",
 				"typesense": typesenseStatus,
 			},
 		})

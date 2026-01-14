@@ -27,7 +27,7 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 		Image:        "typesense/typesense:26.0",
 		ExposedPorts: []string{"8108/tcp"},
 		Env: map[string]string{
-			"TYPESENSE_API_KEY": "test-api-key",
+			"TYPESENSE_API_KEY":  "test-api-key",
 			"TYPESENSE_DATA_DIR": "/tmp",
 		},
 		WaitingFor: wait.ForLog("Typesense has started listening on port 8108").
@@ -97,27 +97,27 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 	// Create test businesses and index them
 	testBusinesses := []*Business{
 		{
-			ID:               uuid.New(),
-			TIN:              "1234567890",
-			RegisteredName:   "Addis Ababa Coffee Export PLC",
-			TradeName:        stringPtr("AA Coffee"),
-			BusinessType:     PrivateLimitedCompany,
+			ID:                uuid.New(),
+			TIN:               "1234567890",
+			RegisteredName:    "Addis Ababa Coffee Export PLC",
+			TradeName:         stringPtr("AA Coffee"),
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
 		},
 		{
-			ID:               uuid.New(),
-			TIN:              "0987654321",
-			RegisteredName:   "Ethiopian Coffee Traders Ltd",
-			TradeName:        stringPtr("ECT Coffee"),
-			BusinessType:     PrivateLimitedCompany,
+			ID:                uuid.New(),
+			TIN:               "0987654321",
+			RegisteredName:    "Ethiopian Coffee Traders Ltd",
+			TradeName:         stringPtr("ETC Coffee"),
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
 		},
 		{
-			ID:               uuid.New(),
-			TIN:              "1111111111",
-			RegisteredName:   "Dire Dawa Textile Manufacturing Company",
-			TradeName:        stringPtr("DD Textile"),
-			BusinessType:     PrivateLimitedCompany,
+			ID:                uuid.New(),
+			TIN:               "1111111111",
+			RegisteredName:    "Dire Dawa Textile Manufacturing Company",
+			TradeName:         stringPtr("DD Textile"),
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
 		},
 	}

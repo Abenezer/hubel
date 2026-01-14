@@ -1,3 +1,4 @@
+// Package database provides helpers for creating and managing database connections.
 package database
 
 import (
@@ -21,9 +22,10 @@ func NewDatabase(dsn string, config Config) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 
-	// Apply connection pool settings
-	poolConfig.MaxConns = int32(config.MaxOpenConns)
-	poolConfig.MinConns = int32(config.MaxIdleConns)
+	// Apply connection pool settings.
+	// The configuration values are expected to be within a safe range for int32.
+	poolConfig.MaxConns = int32(config.MaxOpenConns) //nolint:gosec // configuration is bounded by application defaults
+	poolConfig.MinConns = int32(config.MaxIdleConns) //nolint:gosec // configuration is bounded by application defaults
 	poolConfig.MaxConnLifetime = config.ConnMaxLifetime
 	poolConfig.MaxConnIdleTime = config.ConnMaxLifetime / 2
 

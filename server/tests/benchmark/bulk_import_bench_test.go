@@ -49,12 +49,15 @@ func BenchmarkBulkImportThroughput(b *testing.B) {
 				resp, err := app.Test(req)
 				require.NoError(b, err)
 				assert.Equal(b, http.StatusOK, resp.StatusCode)
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
 			}
 
 			// Calculate throughput
 			recordsPerSecond := float64(batchSize*b.N) / b.Elapsed().Seconds()
 			recordsPerMinute := recordsPerSecond * 60
-			
+
 			b.ReportMetric(recordsPerMinute, "records/minute")
 			b.ReportMetric(b.Elapsed().Seconds()/float64(b.N), "seconds/op")
 		})
@@ -88,16 +91,19 @@ func BenchmarkBulkImportLargeDataset(b *testing.B) {
 		start := time.Now()
 		resp, err := app.Test(req)
 		duration := time.Since(start)
-		
+
 		require.NoError(b, err)
 		assert.Equal(b, http.StatusOK, resp.StatusCode)
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 
 		// Calculate throughput
 		recordsPerMinute := float64(recordCount) / duration.Minutes()
-		
+
 		b.Logf("Imported %d records in %v", recordCount, duration)
 		b.Logf("Throughput: %.0f records/minute", recordsPerMinute)
-		
+
 		// Verify throughput requirement
 		if recordsPerMinute < 10000 {
 			b.Errorf("Throughput requirement not met: %.0f records/minute < 10000 records/minute", recordsPerMinute)
@@ -113,8 +119,10 @@ func generateTestCSV(recordCount int) []byte {
 	writer := csv.NewWriter(&buf)
 
 	// Write header
-	header := []string{"registered_name", "tin", "business_type", "operational_status", "registration_date", "address", "contact_phone", "contact_email"}
-	writer.Write(header)
+	header := []string{"registered_name", "tin", "business_type", "operational_status", "registration_date", "address", "contact_phone", "contact_email"} //nolint:lll // header mirrors CSV contract
+	if err := writer.Write(header); err != nil {
+		panic(err)
+	}
 
 	// Generate test records
 	for i := 0; i < recordCount; i++ {
@@ -129,7 +137,9 @@ func generateTestCSV(recordCount int) []byte {
 			fmt.Sprintf("+2519123456%d", i%10),
 			fmt.Sprintf("test%d@example.com", i+1),
 		}
-		writer.Write(row)
+		if err := writer.Write(row); err != nil {
+			panic(err)
+		}
 	}
 
 	writer.Flush()

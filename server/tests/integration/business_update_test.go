@@ -93,15 +93,15 @@ func TestBusinessUpdateJourney(t *testing.T) {
 	t.Run("CreateBusinessForUpdate", func(t *testing.T) {
 		// Create request body with valid business data
 		requestBody := map[string]interface{}{
-			"tin":               "5857311295",
-			"registered_name":   "Hubel Business Solutions PLC",
-			"trade_name":        "Hubel Biz",
-			"business_type":     "private_limited_company",
+			"tin":                "5857311295",
+			"registered_name":    "Hubel Business Solutions PLC",
+			"trade_name":         "Hubel Biz",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-06-15",
-			"address":           "Bole Road, Addis Ababa, Ethiopia",
-			"contact_phone":     "+251911234567",
-			"contact_email":     "contact@hubel.et",
+			"registration_date":  "2020-06-15",
+			"address":            "Bole Road, Addis Ababa, Ethiopia",
+			"contact_phone":      "+251911234567",
+			"contact_email":      "contact@hubel.et",
 		}
 
 		bodyBytes, err := json.Marshal(requestBody)
@@ -157,14 +157,14 @@ func TestBusinessUpdateJourney(t *testing.T) {
 
 		// Create update request body
 		updateRequest := map[string]interface{}{
-			"registered_name":   "Hubel Business Solutions Updated PLC",
-			"trade_name":        "Hubel Biz Updated",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Hubel Business Solutions Updated PLC",
+			"trade_name":         "Hubel Biz Updated",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-06-15",
-			"address":           "Bole Road, Updated Address, Addis Ababa, Ethiopia",
-			"contact_phone":     "+251922345678",
-			"contact_email":     "updated@hubel.et",
+			"registration_date":  "2020-06-15",
+			"address":            "Bole Road, Updated Address, Addis Ababa, Ethiopia",
+			"contact_phone":      "+251922345678",
+			"contact_email":      "updated@hubel.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -254,13 +254,13 @@ func TestBusinessUpdateJourney(t *testing.T) {
 
 		// Try to update with a different TIN
 		updateRequest := map[string]interface{}{
-			"tin":               "9999999999", // Different TIN
-			"registered_name":   "Attempted TIN Change",
-			"business_type":     "private_limited_company",
+			"tin":                "9999999999", // Different TIN
+			"registered_name":    "Attempted TIN Change",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-06-15",
-			"address":           "Bole Road, Addis Ababa, Ethiopia",
-			"contact_email":     "contact@hubel.et",
+			"registration_date":  "2020-06-15",
+			"address":            "Bole Road, Addis Ababa, Ethiopia",
+			"contact_email":      "contact@hubel.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -313,12 +313,12 @@ func TestBusinessUpdateJourney(t *testing.T) {
 
 		// First, make a legitimate update to change the timestamp
 		updateRequest := map[string]interface{}{
-			"registered_name":   "Intermediate Update",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Intermediate Update",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-06-15",
-			"address":           "Bole Road, Addis Ababa, Ethiopia",
-			"contact_email":     "contact@hubel.et",
+			"registration_date":  "2020-06-15",
+			"address":            "Bole Road, Addis Ababa, Ethiopia",
+			"contact_email":      "contact@hubel.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)
@@ -333,13 +333,13 @@ func TestBusinessUpdateJourney(t *testing.T) {
 
 		// Now try to update with the old timestamp (simulating concurrent modification)
 		conflictUpdateRequest := map[string]interface{}{
-			"registered_name":   "Conflict Update Attempt",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Conflict Update Attempt",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-06-15",
-			"address":           "Bole Road, Addis Ababa, Ethiopia",
-			"contact_email":     "contact@hubel.et",
-			"updated_at":        updatedAt.Add(-10 * time.Second).Format(time.RFC3339), // Clearly old timestamp
+			"registration_date":  "2020-06-15",
+			"address":            "Bole Road, Addis Ababa, Ethiopia",
+			"contact_email":      "contact@hubel.et",
+			"updated_at":         updatedAt.Add(-10 * time.Second).Format(time.RFC3339), // Clearly old timestamp
 		}
 
 		bodyBytes, err = json.Marshal(conflictUpdateRequest)
@@ -401,12 +401,12 @@ func TestBusinessUpdateJourney(t *testing.T) {
 			{
 				name: "InvalidBusinessType",
 				requestBody: map[string]interface{}{
-					"registered_name":   "Test Business",
-					"business_type":     "invalid_type",
+					"registered_name":    "Test Business",
+					"business_type":      "invalid_type",
 					"operational_status": "active",
-					"registration_date": "2020-01-15",
-					"address":           "Test Address",
-					"contact_email":     "test@example.com",
+					"registration_date":  "2020-01-15",
+					"address":            "Test Address",
+					"contact_email":      "test@example.com",
 				},
 				expectedCode: http.StatusBadRequest,
 			},
@@ -467,12 +467,12 @@ func TestBusinessUpdateJourney(t *testing.T) {
 
 		// Create update request body
 		updateRequest := map[string]interface{}{
-			"registered_name":   "Updated Business PLC",
-			"business_type":     "private_limited_company",
+			"registered_name":    "Updated Business PLC",
+			"business_type":      "private_limited_company",
 			"operational_status": "active",
-			"registration_date": "2020-01-15",
-			"address":           "456 Updated Street, Addis Ababa",
-			"contact_email":     "updated@business.et",
+			"registration_date":  "2020-01-15",
+			"address":            "456 Updated Street, Addis Ababa",
+			"contact_email":      "updated@business.et",
 		}
 
 		bodyBytes, err := json.Marshal(updateRequest)

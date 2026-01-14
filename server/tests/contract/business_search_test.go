@@ -82,7 +82,7 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 				ID:                uuid.New(),
 				TIN:               "0987654321",
 				RegisteredName:    "Ethiopian Coffee Traders Ltd",
-				TradeName:         helpers.StringPtr("ECT Coffee"),
+				TradeName:         helpers.StringPtr("ECT Coffee"), //nolint:misspell
 				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
 				RegistrationDate:  time.Date(2019, 6, 10, 0, 0, 0, 0, time.UTC),
@@ -108,22 +108,22 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 		mockSearcher := &mockBusinessSearcher{
 			searchResults: []business.BusinessSearchResult{
 				{
-					ID:               testBusinesses[0].ID,
-					TIN:              testBusinesses[0].TIN,
-					RegisteredName:   testBusinesses[0].RegisteredName,
-					TradeName:        testBusinesses[0].TradeName,
-					BusinessType:     testBusinesses[0].BusinessType,
+					ID:                testBusinesses[0].ID,
+					TIN:               testBusinesses[0].TIN,
+					RegisteredName:    testBusinesses[0].RegisteredName,
+					TradeName:         testBusinesses[0].TradeName,
+					BusinessType:      testBusinesses[0].BusinessType,
 					OperationalStatus: testBusinesses[0].OperationalStatus,
-					Score:            0.95,
+					Score:             0.95,
 				},
 				{
-					ID:               testBusinesses[1].ID,
-					TIN:              testBusinesses[1].TIN,
-					RegisteredName:   testBusinesses[1].RegisteredName,
-					TradeName:        testBusinesses[1].TradeName,
-					BusinessType:     testBusinesses[1].BusinessType,
+					ID:                testBusinesses[1].ID,
+					TIN:               testBusinesses[1].TIN,
+					RegisteredName:    testBusinesses[1].RegisteredName,
+					TradeName:         testBusinesses[1].TradeName,
+					BusinessType:      testBusinesses[1].BusinessType,
 					OperationalStatus: testBusinesses[1].OperationalStatus,
-					Score:            0.89,
+					Score:             0.89,
 				},
 			},
 		}
@@ -150,9 +150,9 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 		var responseWrapper struct {
-			Data   []map[string]interface{} `json:"data"`
-			Query  string                   `json:"query"`
-			Count  int                      `json:"count"`
+			Data  []map[string]interface{} `json:"data"`
+			Query string                   `json:"query"`
+			Count int                      `json:"count"`
 		}
 		err = json.NewDecoder(resp.Body).Decode(&responseWrapper)
 		require.NoError(t, err)
@@ -313,9 +313,9 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 		var responseWrapper struct {
-			Data   []map[string]interface{} `json:"data"`
-			Query  string                   `json:"query"`
-			Count  int                      `json:"count"`
+			Data  []map[string]interface{} `json:"data"`
+			Query string                   `json:"query"`
+			Count int                      `json:"count"`
 		}
 		err = json.NewDecoder(resp.Body).Decode(&responseWrapper)
 		require.NoError(t, err)

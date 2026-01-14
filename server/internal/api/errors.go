@@ -35,7 +35,6 @@ type FieldError struct {
 	Code    string `json:"code" example:"INVALID_FORMAT"`
 }
 
-
 // NewError creates a new ErrorResponse
 func NewError(status int, title, detail string) *ErrorResponse {
 	return &ErrorResponse{

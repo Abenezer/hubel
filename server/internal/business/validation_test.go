@@ -322,15 +322,15 @@ func TestValidateContact(t *testing.T) {
 func TestValidateBusiness(t *testing.T) {
 	t.Run("valid business", func(t *testing.T) {
 		business := &Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Addis Ababa Coffee Export PLC",
-			TradeName:        stringPtr("AA Coffee"),
-			BusinessType:     PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Addis Ababa Coffee Export PLC",
+			TradeName:         stringPtr("AA Coffee"),
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate: time.Now().AddDate(-1, 0, 0),
-			Address:          "Bole Road, Addis Ababa, Ethiopia",
-			ContactPhone:     stringPtr("+251911234567"),
-			ContactEmail:     stringPtr("contact@example.com"),
+			RegistrationDate:  time.Now().AddDate(-1, 0, 0),
+			Address:           "Bole Road, Addis Ababa, Ethiopia",
+			ContactPhone:      stringPtr("+251911234567"),
+			ContactEmail:      stringPtr("contact@example.com"),
 		}
 
 		errors := ValidateBusiness(business)
@@ -339,15 +339,15 @@ func TestValidateBusiness(t *testing.T) {
 
 	t.Run("business with multiple validation errors", func(t *testing.T) {
 		business := &Business{
-			TIN:              "", // Invalid: empty
-			RegisteredName:   "", // Invalid: empty
-			TradeName:        stringPtr("AA@Coffee"), // Invalid: invalid chars
-			BusinessType:     BusinessType("invalid_type"), // Invalid: not in enum
+			TIN:               "",                                  // Invalid: empty
+			RegisteredName:    "",                                  // Invalid: empty
+			TradeName:         stringPtr("AA@Coffee"),              // Invalid: invalid chars
+			BusinessType:      BusinessType("invalid_type"),        // Invalid: not in enum
 			OperationalStatus: OperationalStatus("invalid_status"), // Invalid: not in enum
-			RegistrationDate: time.Now().AddDate(0, 0, 1), // Invalid: future date
-			Address:          "", // Invalid: empty
-			ContactPhone:     nil, // Invalid: no contact methods
-			ContactEmail:     nil,
+			RegistrationDate:  time.Now().AddDate(0, 0, 1),         // Invalid: future date
+			Address:           "",                                  // Invalid: empty
+			ContactPhone:      nil,                                 // Invalid: no contact methods
+			ContactEmail:      nil,
 		}
 
 		errors := ValidateBusiness(business)
@@ -371,15 +371,15 @@ func TestValidateBusiness(t *testing.T) {
 
 	t.Run("business with valid optional fields missing", func(t *testing.T) {
 		business := &Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Addis Ababa Coffee Export PLC",
-			TradeName:        nil, // Optional: can be nil
-			BusinessType:     PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Addis Ababa Coffee Export PLC",
+			TradeName:         nil, // Optional: can be nil
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate: time.Now().AddDate(-1, 0, 0),
-			Address:          "Bole Road, Addis Ababa, Ethiopia",
-			ContactPhone:     stringPtr("+251911234567"),
-			ContactEmail:     nil, // Optional: can be nil if phone is provided
+			RegistrationDate:  time.Now().AddDate(-1, 0, 0),
+			Address:           "Bole Road, Addis Ababa, Ethiopia",
+			ContactPhone:      stringPtr("+251911234567"),
+			ContactEmail:      nil, // Optional: can be nil if phone is provided
 		}
 
 		errors := ValidateBusiness(business)
@@ -436,12 +436,12 @@ func TestValidateStateTransition(t *testing.T) {
 func TestNormalizeBusiness(t *testing.T) {
 	t.Run("normalizes business fields", func(t *testing.T) {
 		business := &Business{
-			TIN:              "  1234567890  ",
-			RegisteredName:   "  Addis Ababa Coffee Export PLC  ",
-			TradeName:        stringPtr("  AA Coffee  "),
-			Address:          "  Bole Road, Addis Ababa, Ethiopia  ",
-			ContactPhone:     stringPtr("  +251911234567  "),
-			ContactEmail:     stringPtr("  contact@example.com  "),
+			TIN:            "  1234567890  ",
+			RegisteredName: "  Addis Ababa Coffee Export PLC  ",
+			TradeName:      stringPtr("  AA Coffee  "),
+			Address:        "  Bole Road, Addis Ababa, Ethiopia  ",
+			ContactPhone:   stringPtr("  +251911234567  "),
+			ContactEmail:   stringPtr("  contact@example.com  "),
 		}
 
 		NormalizeBusiness(business)
@@ -456,12 +456,12 @@ func TestNormalizeBusiness(t *testing.T) {
 
 	t.Run("handles nil optional fields", func(t *testing.T) {
 		business := &Business{
-			TIN:              "1234567890",
-			RegisteredName:   "Addis Ababa Coffee Export PLC",
-			TradeName:        nil,
-			Address:          "Bole Road, Addis Ababa, Ethiopia",
-			ContactPhone:     nil,
-			ContactEmail:     nil,
+			TIN:            "1234567890",
+			RegisteredName: "Addis Ababa Coffee Export PLC",
+			TradeName:      nil,
+			Address:        "Bole Road, Addis Ababa, Ethiopia",
+			ContactPhone:   nil,
+			ContactEmail:   nil,
 		}
 
 		NormalizeBusiness(business)

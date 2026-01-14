@@ -365,19 +365,19 @@ func NormalizeBusiness(business *Business) {
 	// Trim whitespace from string fields
 	business.TIN = strings.TrimSpace(business.TIN)
 	business.RegisteredName = strings.TrimSpace(business.RegisteredName)
-	
+
 	if business.TradeName != nil {
 		trimmed := strings.TrimSpace(*business.TradeName)
 		business.TradeName = &trimmed
 	}
-	
+
 	business.Address = strings.TrimSpace(business.Address)
-	
+
 	if business.ContactPhone != nil {
 		trimmed := strings.TrimSpace(*business.ContactPhone)
 		business.ContactPhone = &trimmed
 	}
-	
+
 	if business.ContactEmail != nil {
 		trimmed := strings.TrimSpace(*business.ContactEmail)
 		business.ContactEmail = &trimmed

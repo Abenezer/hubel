@@ -15,24 +15,24 @@ import (
 
 // Business represents a business entity for seeding
 type Business struct {
-	ID               uuid.UUID
-	TIN              string
-	RegisteredName   string
-	TradeName        *string
-	BusinessType     string
+	ID                uuid.UUID
+	TIN               string
+	RegisteredName    string
+	TradeName         *string
+	BusinessType      string
 	OperationalStatus string
-	RegistrationDate time.Time
-	Address          string
-	ContactPhone     *string
-	ContactEmail     *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	RegistrationDate  time.Time
+	Address           string
+	ContactPhone      *string
+	ContactEmail      *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Business types for random generation
 var businessTypes = []string{
 	"sole_proprietorship",
-	"partnership", 
+	"partnership",
 	"private_limited_company",
 	"cooperative",
 	"ngo",
@@ -81,7 +81,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			log.Printf("failed to close database connection: %v", closeErr)
+		}
+	}()
 
 	log.Printf("Connected to database: %s", databaseURL)
 	log.Printf("Seeding %d business records...", *count)
@@ -89,6 +93,7 @@ func main() {
 	// Seed businesses
 	seededCount, err := seedBusinesses(conn, *count)
 	if err != nil {
+		conn.Close(context.Background())
 		log.Fatalf("Failed to seed businesses: %v", err)
 	}
 
@@ -151,7 +156,9 @@ func seedBusinesses(conn *pgx.Conn, count int) (int, error) {
 			)
 
 			if err != nil {
-				tx.Rollback(context.Background())
+				if rollbackErr := tx.Rollback(context.Background()); rollbackErr != nil {
+					log.Printf("failed to rollback transaction: %v", rollbackErr)
+				}
 				return seededCount, fmt.Errorf("failed to insert business %s: %w", business.TIN, err)
 			}
 		}
@@ -187,18 +194,18 @@ func generateRandomBusinesses(count int) []Business {
 		}
 
 		business := Business{
-			ID:               uuid.New(),
-			TIN:              generateRandomTIN(),
-			RegisteredName:   generateRandomBusinessName(),
-			TradeName:        generateRandomTradeName(),
-			BusinessType:     businessTypes[rand.Intn(len(businessTypes))],
+			ID:                uuid.New(),
+			TIN:               generateRandomTIN(),
+			RegisteredName:    generateRandomBusinessName(),
+			TradeName:         generateRandomTradeName(),
+			BusinessType:      businessTypes[rand.Intn(len(businessTypes))],
 			OperationalStatus: operationalStatuses[rand.Intn(len(operationalStatuses))],
-			RegistrationDate: generateRandomRegistrationDate(),
-			Address:          generateRandomAddress(),
-			ContactPhone:     contactPhone,
-			ContactEmail:     contactEmail,
-			CreatedAt:        time.Now(),
-			UpdatedAt:        time.Now(),
+			RegistrationDate:  generateRandomRegistrationDate(),
+			Address:           generateRandomAddress(),
+			ContactPhone:      contactPhone,
+			ContactEmail:      contactEmail,
+			CreatedAt:         time.Now(),
+			UpdatedAt:         time.Now(),
 		}
 
 		businesses[i] = business

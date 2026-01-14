@@ -18,9 +18,9 @@ type HTTPClient interface {
 
 // Error constants
 var (
-	ErrNetworkError    = &TruAuthError{Code: "NETWORK_ERROR", Message: "Network error while connecting to TruAuth"}
-	ErrInvalidAPIKey   = &TruAuthError{Code: "INVALID_API_KEY", Message: "Invalid API key"}
-	ErrExpiredAPIKey   = &TruAuthError{Code: "EXPIRED_API_KEY", Message: "API key has expired"}
+	ErrNetworkError  = &TruAuthError{Code: "NETWORK_ERROR", Message: "Network error while connecting to TruAuth"}
+	ErrInvalidAPIKey = &TruAuthError{Code: "INVALID_API_KEY", Message: "Invalid API key"}
+	ErrExpiredAPIKey = &TruAuthError{Code: "EXPIRED_API_KEY", Message: "API key has expired"}
 )
 
 // TruAuthError represents a TruAuth-specific error
@@ -44,8 +44,8 @@ type Client struct {
 
 // cacheEntry represents a cached validation result
 type cacheEntry struct {
-	identity   *UserIdentity
-	expiresAt  time.Time
+	identity  *UserIdentity
+	expiresAt time.Time
 }
 
 // NewClient creates a new TruAuth client
@@ -141,7 +141,11 @@ func (c *Client) validateWithTruAuth(ctx context.Context, apiKey string) (*UserI
 		log.Error().Err(err).Msg("TruAuth network error")
 		return nil, ErrNetworkError
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Error().Err(closeErr).Msg("failed to close TruAuth response body")
+		}
+	}()
 
 	switch resp.StatusCode {
 	case http.StatusOK:

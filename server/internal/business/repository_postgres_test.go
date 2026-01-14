@@ -68,15 +68,15 @@ func TestPostgresRepository_GetByTIN(t *testing.T) {
 
 	// Create test business for lookup
 	testBusiness := &Business{
-		TIN:              "1234567890",
-		RegisteredName:   "Test Business PLC",
-		TradeName:        stringPtr("Test Co"),
-		BusinessType:     PrivateLimitedCompany,
+		TIN:               "1234567890",
+		RegisteredName:    "Test Business PLC",
+		TradeName:         stringPtr("Test Co"),
+		BusinessType:      PrivateLimitedCompany,
 		OperationalStatus: Active,
-		RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-		Address:          "123 Test Street, Addis Ababa",
-		ContactPhone:     stringPtr("+251911234567"),
-		ContactEmail:     stringPtr("test@business.et"),
+		RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+		Address:           "123 Test Street, Addis Ababa",
+		ContactPhone:      stringPtr("+251911234567"),
+		ContactEmail:      stringPtr("test@business.et"),
 	}
 
 	err = repo.Create(ctx, testBusiness)
@@ -182,15 +182,15 @@ func TestPostgresRepository_Update(t *testing.T) {
 
 	// Create test business for update
 	testBusiness := &Business{
-		TIN:              "1234567890",
-		RegisteredName:   "Original Business PLC",
-		TradeName:        stringPtr("Original Co"),
-		BusinessType:     PrivateLimitedCompany,
+		TIN:               "1234567890",
+		RegisteredName:    "Original Business PLC",
+		TradeName:         stringPtr("Original Co"),
+		BusinessType:      PrivateLimitedCompany,
 		OperationalStatus: Active,
-		RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-		Address:          "123 Original Street, Addis Ababa",
-		ContactPhone:     stringPtr("+251911234567"),
-		ContactEmail:     stringPtr("original@business.et"),
+		RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+		Address:           "123 Original Street, Addis Ababa",
+		ContactPhone:      stringPtr("+251911234567"),
+		ContactEmail:      stringPtr("original@business.et"),
 	}
 
 	err = repo.Create(ctx, testBusiness)
@@ -251,14 +251,14 @@ func TestPostgresRepository_Update(t *testing.T) {
 		// Try to update a non-existent business
 		nonExistentID := uuid.New()
 		nonExistentBusiness := &Business{
-			ID:              nonExistentID,
-			TIN:              "9999999999",
-			RegisteredName:   "Non-existent Business",
-			BusinessType:     PrivateLimitedCompany,
+			ID:                nonExistentID,
+			TIN:               "9999999999",
+			RegisteredName:    "Non-existent Business",
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "Non-existent Address",
-			ContactEmail:     stringPtr("nonexistent@business.et"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "Non-existent Address",
+			ContactEmail:      stringPtr("nonexistent@business.et"),
 		}
 
 		err := repo.Update(ctx, nonExistentBusiness)
@@ -273,18 +273,18 @@ func TestPostgresRepository_Update(t *testing.T) {
 
 		// Create a modified version with outdated timestamp
 		outdatedBusiness := &Business{
-			ID:              currentBusiness.ID,
-			TIN:              currentBusiness.TIN,
-			RegisteredName:   "Outdated Update Attempt",
-			TradeName:        currentBusiness.TradeName,
-			BusinessType:     currentBusiness.BusinessType,
+			ID:                currentBusiness.ID,
+			TIN:               currentBusiness.TIN,
+			RegisteredName:    "Outdated Update Attempt",
+			TradeName:         currentBusiness.TradeName,
+			BusinessType:      currentBusiness.BusinessType,
 			OperationalStatus: currentBusiness.OperationalStatus,
-			RegistrationDate: currentBusiness.RegistrationDate,
-			Address:          currentBusiness.Address,
-			ContactPhone:     currentBusiness.ContactPhone,
-			ContactEmail:     currentBusiness.ContactEmail,
-			CreatedAt:        currentBusiness.CreatedAt,
-			UpdatedAt:        currentBusiness.UpdatedAt.Add(-1 * time.Hour), // Outdated timestamp
+			RegistrationDate:  currentBusiness.RegistrationDate,
+			Address:           currentBusiness.Address,
+			ContactPhone:      currentBusiness.ContactPhone,
+			ContactEmail:      currentBusiness.ContactEmail,
+			CreatedAt:         currentBusiness.CreatedAt,
+			UpdatedAt:         currentBusiness.UpdatedAt.Add(-1 * time.Hour), // Outdated timestamp
 		}
 
 		// First, make a legitimate update to change the timestamp in database
@@ -301,14 +301,14 @@ func TestPostgresRepository_Update(t *testing.T) {
 	t.Run("Update_ValidationErrors", func(t *testing.T) {
 		// Try to update with invalid data
 		invalidBusiness := &Business{
-			ID:              testBusiness.ID,
-			TIN:              "1234567890",
-			RegisteredName:   "", // Empty required field
-			BusinessType:     PrivateLimitedCompany,
+			ID:                testBusiness.ID,
+			TIN:               "1234567890",
+			RegisteredName:    "", // Empty required field
+			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "", // Empty required field
-			ContactEmail:     stringPtr("invalid-email"), // Invalid email
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "",                         // Empty required field
+			ContactEmail:      stringPtr("invalid-email"), // Invalid email
 		}
 
 		err := repo.Update(ctx, invalidBusiness)

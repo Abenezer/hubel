@@ -1,3 +1,4 @@
+// Package database provides helpers for running embedded database migrations.
 package database
 
 import (
@@ -17,7 +18,9 @@ func RunMigrations(pool *pgxpool.Pool) error {
 	config := pool.Config()
 	sqlDB := stdlib.OpenDB(*config.ConnConfig)
 
-	defer sqlDB.Close()
+	defer func() {
+		_ = sqlDB.Close() // best-effort close
+	}()
 
 	goose.SetBaseFS(migrations)
 

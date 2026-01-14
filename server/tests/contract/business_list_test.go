@@ -74,26 +74,26 @@ func TestListBusinesses_Contract(t *testing.T) {
 		// Create test businesses
 		businesses := []*business.Business{
 			{
-				ID:               uuid.New(),
-				TIN:              "1234567890",
-				RegisteredName:   "Test Business One PLC",
-				BusinessType:     business.PrivateLimitedCompany,
+				ID:                uuid.New(),
+				TIN:               "1234567890",
+				RegisteredName:    "Test Business One PLC",
+				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
-				RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-				Address:          "123 Test Street, Addis Ababa",
-				ContactPhone:     helpers.StringPtr("+251911234567"),
-				ContactEmail:     helpers.StringPtr("contact1@test.et"),
+				RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+				Address:           "123 Test Street, Addis Ababa",
+				ContactPhone:      helpers.StringPtr("+251911234567"),
+				ContactEmail:      helpers.StringPtr("contact1@test.et"),
 			},
 			{
-				ID:               uuid.New(),
-				TIN:              "0987654321",
-				RegisteredName:   "Test Business Two PLC",
-				BusinessType:     business.PrivateLimitedCompany,
+				ID:                uuid.New(),
+				TIN:               "0987654321",
+				RegisteredName:    "Test Business Two PLC",
+				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
-				RegistrationDate: time.Date(2020, 2, 15, 0, 0, 0, 0, time.UTC),
-				Address:          "456 Test Avenue, Addis Ababa",
-				ContactPhone:     helpers.StringPtr("+251922345678"),
-				ContactEmail:     helpers.StringPtr("contact2@test.et"),
+				RegistrationDate:  time.Date(2020, 2, 15, 0, 0, 0, 0, time.UTC),
+				Address:           "456 Test Avenue, Addis Ababa",
+				ContactPhone:      helpers.StringPtr("+251922345678"),
+				ContactEmail:      helpers.StringPtr("contact2@test.et"),
 			},
 		}
 
@@ -122,10 +122,10 @@ func TestListBusinesses_Contract(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 		var responseWrapper struct {
-			Data  []business.Business `json:"data"`
-			Total int64               `json:"total"`
-			Offset int                `json:"offset"`
-			Limit  int                `json:"limit"`
+			Data   []business.Business `json:"data"`
+			Total  int64               `json:"total"`
+			Offset int                 `json:"offset"`
+			Limit  int                 `json:"limit"`
 		}
 		err = json.NewDecoder(resp.Body).Decode(&responseWrapper)
 		require.NoError(t, err)
@@ -148,15 +148,15 @@ func TestListBusinesses_Contract(t *testing.T) {
 		// Create multiple test businesses
 		for i := 0; i < 5; i++ {
 			business := &business.Business{
-				ID:               uuid.New(),
-				TIN:              fmt.Sprintf("123456789%d", i),
-				RegisteredName:   fmt.Sprintf("Test Business %d PLC", i),
-				BusinessType:     business.PrivateLimitedCompany,
+				ID:                uuid.New(),
+				TIN:               fmt.Sprintf("123456789%d", i),
+				RegisteredName:    fmt.Sprintf("Test Business %d PLC", i),
+				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
-				RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-				Address:          fmt.Sprintf("%d Test Street, Addis Ababa", i),
-				ContactPhone:     helpers.StringPtr("+251911234567"),
-				ContactEmail:     helpers.StringPtr(fmt.Sprintf("contact%d@test.et", i)),
+				RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+				Address:           fmt.Sprintf("%d Test Street, Addis Ababa", i),
+				ContactPhone:      helpers.StringPtr("+251911234567"),
+				ContactEmail:      helpers.StringPtr(fmt.Sprintf("contact%d@test.et", i)),
 			}
 			err := repo.Create(context.Background(), business)
 			require.NoError(t, err)
@@ -182,10 +182,10 @@ func TestListBusinesses_Contract(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 		var responseWrapper struct {
-			Data  []business.Business `json:"data"`
-			Total int64               `json:"total"`
-			Offset int                `json:"offset"`
-			Limit  int                `json:"limit"`
+			Data   []business.Business `json:"data"`
+			Total  int64               `json:"total"`
+			Offset int                 `json:"offset"`
+			Limit  int                 `json:"limit"`
 		}
 		err = json.NewDecoder(resp.Body).Decode(&responseWrapper)
 		require.NoError(t, err)
@@ -207,25 +207,25 @@ func TestListBusinesses_Contract(t *testing.T) {
 
 		// Create businesses with different statuses
 		activeBusiness := &business.Business{
-			ID:               uuid.New(),
-			TIN:              "1234567890",
-			RegisteredName:   "Active Business PLC",
-			BusinessType:     business.PrivateLimitedCompany,
+			ID:                uuid.New(),
+			TIN:               "1234567890",
+			RegisteredName:    "Active Business PLC",
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "123 Test Street, Addis Ababa",
-			ContactPhone:     helpers.StringPtr("+251911234567"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "123 Test Street, Addis Ababa",
+			ContactPhone:      helpers.StringPtr("+251911234567"),
 		}
 
 		inactiveBusiness := &business.Business{
-			ID:               uuid.New(),
-			TIN:              "0987654321",
-			RegisteredName:   "Inactive Business PLC",
-			BusinessType:     business.PrivateLimitedCompany,
+			ID:                uuid.New(),
+			TIN:               "0987654321",
+			RegisteredName:    "Inactive Business PLC",
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Inactive,
-			RegistrationDate: time.Date(2020, 2, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "456 Test Avenue, Addis Ababa",
-			ContactPhone:     helpers.StringPtr("+251922345678"),
+			RegistrationDate:  time.Date(2020, 2, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "456 Test Avenue, Addis Ababa",
+			ContactPhone:      helpers.StringPtr("+251922345678"),
 		}
 
 		err := repo.Create(context.Background(), activeBusiness)

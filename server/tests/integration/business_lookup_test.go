@@ -76,15 +76,15 @@ func TestTINLookupJourney(t *testing.T) {
 
 	// Create test business for lookup
 	testBusiness := &business.Business{
-		TIN:              "1234567890",
-		RegisteredName:   "Test Business PLC",
-		TradeName:        strPtr("Test Co"),
-		BusinessType:     business.PrivateLimitedCompany,
+		TIN:               "1234567890",
+		RegisteredName:    "Test Business PLC",
+		TradeName:         strPtr("Test Co"),
+		BusinessType:      business.PrivateLimitedCompany,
 		OperationalStatus: business.Active,
-		RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-		Address:          "123 Test Street, Addis Ababa",
-		ContactPhone:     strPtr("+251911234567"),
-		ContactEmail:     strPtr("test@business.et"),
+		RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+		Address:           "123 Test Street, Addis Ababa",
+		ContactPhone:      strPtr("+251911234567"),
+		ContactEmail:      strPtr("test@business.et"),
 	}
 
 	err = repo.Create(ctx, testBusiness)

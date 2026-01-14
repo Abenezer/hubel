@@ -199,7 +199,7 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		conflictCount := 0
 		for _, code := range statusCodes {
 			switch code {
-case http.StatusOK:
+			case http.StatusOK:
 				successCount++
 			case http.StatusConflict:
 				conflictCount++
@@ -313,7 +313,7 @@ case http.StatusOK:
 		conflictCount := 0
 		for _, code := range statusCodes {
 			switch code {
-case http.StatusOK:
+			case http.StatusOK:
 				successCount++
 			case http.StatusConflict:
 				conflictCount++
@@ -458,7 +458,7 @@ case http.StatusOK:
 		conflictCount := 0
 		for _, code := range statusCodes {
 			switch code {
-case http.StatusOK:
+			case http.StatusOK:
 				successCount++
 			case http.StatusConflict:
 				conflictCount++
@@ -469,4 +469,3 @@ case http.StatusOK:
 		assert.Equal(t, 1, conflictCount, "One request should fail with conflict")
 	})
 }
-

@@ -11,21 +11,21 @@ import (
 	"hubel/server/internal/business"
 )
 
-// HealthHandler provides health check functionality
+// HealthHandler provides health check functionality.
 type HealthHandler struct {
-	dbPool         *pgxpool.Pool
+	dbPool           *pgxpool.Pool
 	businessSearcher *business.TypesenseSearcher
 }
 
-// NewHealthHandler creates a new health handler
+// HealthHandlerParams contains the dependencies required to construct a HealthHandler.
 type HealthHandlerParams struct {
-	DBPool         *pgxpool.Pool
+	DBPool           *pgxpool.Pool
 	BusinessSearcher *business.TypesenseSearcher
 }
 
 func NewHealthHandler(params HealthHandlerParams) *HealthHandler {
 	return &HealthHandler{
-		dbPool:         params.DBPool,
+		dbPool:           params.DBPool,
 		businessSearcher: params.BusinessSearcher,
 	}
 }
@@ -37,33 +37,31 @@ func (h *HealthHandler) HealthCheck(c *fiber.Ctx) error {
 	if dbErr != nil {
 		log.Error().Err(dbErr).Msg("Database health check failed")
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-			"status": "degraded",
+			"status":    "degraded",
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
-			"version": "1.0.0",
+			"version":   "1.0.0",
 			"checks": fiber.Map{
-				"database": "down",
+				"database":  "down",
 				"typesense": "unknown",
 			},
 		})
 	}
 
-	// Check Typesense health - simple ping for now
-	// TODO: Implement proper Typesense health check
-	typesenseStatus := "up"
+	// Check Typesense health - simple ping for now.
+	// TODO: Implement proper Typesense health check.
+	typesenseStatus := "unknown"
 	if h.businessSearcher != nil {
-		// In a real implementation, we would check Typesense connection
-		// For now, we'll assume it's up if we have a client
+		// In a real implementation, we would check Typesense connection.
+		// For now, we'll assume it's up if we have a client instance.
 		typesenseStatus = "up"
-	} else {
-		typesenseStatus = "unknown"
 	}
 
 	return c.JSON(fiber.Map{
-		"status": "healthy",
+		"status":    "healthy",
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
-		"version": "1.0.0",
+		"version":   "1.0.0",
 		"checks": fiber.Map{
-			"database": "up",
+			"database":  "up",
 			"typesense": typesenseStatus,
 		},
 	})

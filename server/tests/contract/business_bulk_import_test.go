@@ -106,6 +106,7 @@ func TestBulkImportContract(t *testing.T) {
 		resp, err := app.Test(req)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		defer resp.Body.Close()
 	})
 
 	t.Run("should return 400 when CSV headers are invalid", func(t *testing.T) {
@@ -116,30 +117,31 @@ func TestBulkImportContract(t *testing.T) {
 		resp, err := app.Test(req)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		defer resp.Body.Close()
 	})
 
 	t.Run("should return 200 and process valid CSV data", func(t *testing.T) {
 		// Create CSV with valid data including all required fields
 		csvData := createTestCSV(t, []business.Business{
 			{
-				RegisteredName:   "Test Business 1",
-				TIN:              "1234567890",
-				BusinessType:     "sole_proprietorship",
+				RegisteredName:    "Test Business 1",
+				TIN:               "1234567890",
+				BusinessType:      "sole_proprietorship",
 				OperationalStatus: "active",
-				RegistrationDate: time.Now(),
-				Address:          "123 Main St, Addis Ababa",
-				ContactPhone:     strPtr("+251912345678"),
-				ContactEmail:     strPtr("test1@example.com"),
+				RegistrationDate:  time.Now(),
+				Address:           "123 Main St, Addis Ababa",
+				ContactPhone:      strPtr("+251912345678"),
+				ContactEmail:      strPtr("test1@example.com"),
 			},
 			{
-				RegisteredName:   "Test Business 2",
-				TIN:              "1234567891",
-				BusinessType:     "private_limited_company",
+				RegisteredName:    "Test Business 2",
+				TIN:               "1234567891",
+				BusinessType:      "private_limited_company",
 				OperationalStatus: "active",
-				RegistrationDate: time.Now(),
-				Address:          "456 Oak Ave, Addis Ababa",
-				ContactPhone:     strPtr("+251987654321"),
-				ContactEmail:     strPtr("test2@example.com"),
+				RegistrationDate:  time.Now(),
+				Address:           "456 Oak Ave, Addis Ababa",
+				ContactPhone:      strPtr("+251987654321"),
+				ContactEmail:      strPtr("test2@example.com"),
 			},
 		})
 
@@ -222,7 +224,7 @@ func createTestCSV(t *testing.T, businesses []business.Business) []byte {
 		if b.ContactEmail != nil && *b.ContactEmail != "" {
 			email = *b.ContactEmail
 		}
-		
+
 		row := []string{
 			b.RegisteredName,
 			b.TIN,

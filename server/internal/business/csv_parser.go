@@ -25,13 +25,13 @@ func NewCSVParser() *CSVParser {
 // ParseCSVFile parses a CSV file and returns business records with validation results
 func (p *CSVParser) ParseCSVFile(ctx context.Context, reader io.Reader) ([]*Business, []*CSVParseError, error) {
 	csvReader := csv.NewReader(reader)
-	
+
 	// Read and validate header
 	header, err := csvReader.Read()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read CSV header: %w", err)
 	}
-	
+
 	if err := validateCSVHeader(header); err != nil {
 		return nil, nil, fmt.Errorf("invalid CSV header: %w", err)
 	}
@@ -192,7 +192,7 @@ func (p *CSVParser) parseCSVRow(rowNumber int, row []string) (*Business, []*CSVP
 func validateCSVHeader(header []string) error {
 	expectedHeader := []string{
 		"registered_name",
-		"tin", 
+		"tin",
 		"business_type",
 		"operational_status",
 		"registration_date",
@@ -233,9 +233,9 @@ type CSVImportSummary struct {
 
 // CSVImportResult represents the complete result of a CSV import operation
 type CSVImportResult struct {
-	Summary  CSVImportSummary  `json:"summary"`
-	Errors   []*CSVParseError  `json:"errors,omitempty"`
-	Warnings []string          `json:"warnings,omitempty"`
+	Summary  CSVImportSummary `json:"summary"`
+	Errors   []*CSVParseError `json:"errors,omitempty"`
+	Warnings []string         `json:"warnings,omitempty"`
 }
 
 // isValidBusinessType checks if a business type is valid

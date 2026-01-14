@@ -80,7 +80,7 @@ func TestSearchJourney(t *testing.T) {
 			Image:        "typesense/typesense:26.0",
 			ExposedPorts: []string{"8108/tcp"},
 			Env: map[string]string{
-				"TYPESENSE_API_KEY": "test-api-key",
+				"TYPESENSE_API_KEY":  "test-api-key",
 				"TYPESENSE_DATA_DIR": "/tmp",
 			},
 			WaitingFor: wait.ForLog("Typesense has started listening on port 8108").
@@ -144,48 +144,48 @@ func TestSearchJourney(t *testing.T) {
 	// Create test businesses for search
 	testBusinesses := []*business.Business{
 		{
-			TIN:              "1234567890",
-			RegisteredName:   "Addis Ababa Coffee Export PLC",
-			TradeName:        strPtr("AA Coffee"),
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "1234567890",
+			RegisteredName:    "Addis Ababa Coffee Export PLC",
+			TradeName:         strPtr("AA Coffee"),
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "Bole Road, Addis Ababa",
-			ContactPhone:     strPtr("+251911234567"),
-			ContactEmail:     strPtr("contact@aacoffee.et"),
+			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "Bole Road, Addis Ababa",
+			ContactPhone:      strPtr("+251911234567"),
+			ContactEmail:      strPtr("contact@aacoffee.et"),
 		},
 		{
-			TIN:              "0987654321",
-			RegisteredName:   "Ethiopian Coffee Traders Ltd",
-			TradeName:        strPtr("ECT Coffee"),
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "0987654321",
+			RegisteredName:    "Ethiopian Coffee Traders Ltd",
+			TradeName:         strPtr("ECT Coffee"), //nolint:misspell
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2019, 6, 10, 0, 0, 0, 0, time.UTC),
-			Address:          "Piassa, Addis Ababa",
-			ContactPhone:     strPtr("+251922345678"),
-			ContactEmail:     strPtr("info@ect.et"),
+			RegistrationDate:  time.Date(2019, 6, 10, 0, 0, 0, 0, time.UTC),
+			Address:           "Piassa, Addis Ababa",
+			ContactPhone:      strPtr("+251922345678"),
+			ContactEmail:      strPtr("info@ect.et"),
 		},
 		{
-			TIN:              "1111111111",
-			RegisteredName:   "Dire Dawa Textile Manufacturing Company",
-			TradeName:        strPtr("DD Textile"),
-			BusinessType:     business.PrivateLimitedCompany,
+			TIN:               "1111111111",
+			RegisteredName:    "Dire Dawa Textile Manufacturing Company",
+			TradeName:         strPtr("DD Textile"),
+			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(2018, 3, 20, 0, 0, 0, 0, time.UTC),
-			Address:          "Dire Dawa Industrial Zone",
-			ContactPhone:     strPtr("+251933456789"),
-			ContactEmail:     strPtr("contact@ddtextile.et"),
+			RegistrationDate:  time.Date(2018, 3, 20, 0, 0, 0, 0, time.UTC),
+			Address:           "Dire Dawa Industrial Zone",
+			ContactPhone:      strPtr("+251933456789"),
+			ContactEmail:      strPtr("contact@ddtextile.et"),
 		},
 		{
-			TIN:              "2222222222",
-			RegisteredName:   "Awash International Bank SC",
-			TradeName:        strPtr("Awash Bank"),
-			BusinessType:     business.Cooperative,
+			TIN:               "2222222222",
+			RegisteredName:    "Awash International Bank SC",
+			TradeName:         strPtr("Awash Bank"),
+			BusinessType:      business.Cooperative,
 			OperationalStatus: business.Active,
-			RegistrationDate: time.Date(1994, 11, 15, 0, 0, 0, 0, time.UTC),
-			Address:          "Kazanchis, Addis Ababa",
-			ContactPhone:     strPtr("+251944567890"),
-			ContactEmail:     strPtr("info@awashbank.et"),
+			RegistrationDate:  time.Date(1994, 11, 15, 0, 0, 0, 0, time.UTC),
+			Address:           "Kazanchis, Addis Ababa",
+			ContactPhone:      strPtr("+251944567890"),
+			ContactEmail:      strPtr("info@awashbank.et"),
 		},
 	}
 
@@ -352,9 +352,9 @@ func TestSearchJourney(t *testing.T) {
 	// Test Case 6: Invalid query parameters - should return 400
 	t.Run("InvalidQueryParameters", func(t *testing.T) {
 		invalidQueries := []string{
-			"",     // Empty query
-			"a",    // Too short
-			"ab",   // Still too short (minimum 3 chars)
+			"",   // Empty query
+			"a",  // Too short
+			"ab", // Still too short (minimum 3 chars)
 		}
 
 		for _, query := range invalidQueries {
