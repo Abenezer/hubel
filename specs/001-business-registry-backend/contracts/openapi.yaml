@@ -1,0 +1,829 @@
+openapi: 3.0.3
+info:
+  title: Hubel Business Registry API
+  description: |
+    Business Registry & Directory backend service providing CRUD operations, 
+    search, and bulk import capabilities for business identity data.
+    
+    **Authentication**: All write operations require a valid TruAuth API key 
+    in the `Authorization` header. Read operations are currently unauthenticated.
+  version: 1.0.0
+  contact:
+    name: Hubel API Support
+    url: https://hubel.dev/support
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local development server
+  - url: https://api.hubel.dev/v1
+    description: Production server
+
+tags:
+  - name: businesses
+    description: Business registry operations
+  - name: health
+    description: Service health and status
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      description: Returns service health status and readiness
+      operationId: healthCheck
+      tags:
+        - health
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /businesses:
+    get:
+      summary: List businesses
+      description: Retrieve paginated list of businesses with optional filtering
+      operationId: listBusinesses
+      tags:
+        - businesses
+      parameters:
+        - name: offset
+          in: query
+          description: Number of records to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          description: Maximum number of records to return
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: operational_status
+          in: query
+          description: Filter by operational status
+          schema:
+            $ref: '#/components/schemas/OperationalStatus'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessListResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      summary: Register new business
+      description: Create a new business record in the registry
+      operationId: createBusiness
+      tags:
+        - businesses
+      security:
+        - TruAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBusinessRequest'
+      responses:
+        '201':
+          description: Business created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '401':
+          description: Unauthorized - invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict - TIN already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /businesses/search:
+    get:
+      summary: Search businesses by name
+      description: |
+        Perform fuzzy name-based search for businesses. Supports partial matches 
+        and typo tolerance via Typesense.
+      operationId: searchBusinesses
+      tags:
+        - businesses
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search query (business name or partial name)
+          schema:
+            type: string
+            minLength: 2
+        - name: limit
+          in: query
+          description: Maximum number of results to return
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: Search results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessSearchResponse'
+        '400':
+          description: Invalid search parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /businesses/bulk-import:
+    post:
+      summary: Bulk import businesses
+      description: |
+        Import multiple businesses from CSV file. Processes in batches with 
+        detailed error reporting for failed rows.
+      operationId: bulkImportBusinesses
+      tags:
+        - businesses
+      security:
+        - TruAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: CSV file with business records
+              required:
+                - file
+      responses:
+        '200':
+          description: Import completed (may include partial failures)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkImportResponse'
+        '400':
+          description: Invalid file format or content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /businesses/{id}:
+    get:
+      summary: Get business by ID
+      description: Retrieve a single business record by internal UUID
+      operationId: getBusinessByID
+      tags:
+        - businesses
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Business internal UUID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Business found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessResponse'
+        '404':
+          description: Business not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    put:
+      summary: Update business
+      description: |
+        Update an existing business record. TIN is immutable and cannot be changed.
+      operationId: updateBusiness
+      tags:
+        - businesses
+      security:
+        - TruAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Business internal UUID
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBusinessRequest'
+      responses:
+        '200':
+          description: Business updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+        '401':
+          description: Unauthorized - invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Business not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Concurrent modification conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Business rule violation (e.g., attempt to change TIN)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      summary: Delete business (soft delete)
+      description: |
+        Soft delete a business record. The record is marked as deleted but 
+        retained for audit purposes.
+      operationId: deleteBusinessByID
+      tags:
+        - businesses
+      security:
+        - TruAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Business internal UUID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Business deleted successfully
+        '401':
+          description: Unauthorized - invalid or missing API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Business not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /businesses/tin/{tin}:
+    get:
+      summary: Get business by TIN
+      description: |
+        Retrieve a business by Tax Identification Number. This is the primary 
+        lookup method for authoritative business verification.
+      operationId: getBusinessByTIN
+      tags:
+        - businesses
+      parameters:
+        - name: tin
+          in: path
+          required: true
+          description: Tax Identification Number
+          schema:
+            type: string
+            pattern: '^\d{10}$'
+      responses:
+        '200':
+          description: Business found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessResponse'
+        '400':
+          description: Invalid TIN format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Business not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    TruAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API Key
+      description: |
+        TruAuth API key for write operations. Provide in Authorization header 
+        as: `Bearer your-api-key`
+
+  schemas:
+    BusinessType:
+      type: string
+      enum:
+        - sole_proprietorship
+        - partnership
+        - private_limited_company
+        - public_limited_company
+        - cooperative
+        - ngo
+        - government_entity
+      description: Legal structure of the business entity
+
+    OperationalStatus:
+      type: string
+      enum:
+        - active
+        - inactive
+        - suspended
+        - closed
+      description: Current operational state of the business
+
+    Business:
+      type: object
+      required:
+        - id
+        - tin
+        - registered_name
+        - business_type
+        - operational_status
+        - registration_date
+        - address
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Internal unique identifier
+          example: 550e8400-e29b-41d4-a716-446655440000
+        tin:
+          type: string
+          pattern: '^\d{10}$'
+          description: Tax Identification Number (immutable)
+          example: '1234567890'
+        registered_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Full official legal name
+          example: Addis Ababa Coffee Export PLC
+        trade_name:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: Alias or "doing business as" name
+          example: AA Coffee
+        business_type:
+          $ref: '#/components/schemas/BusinessType'
+        operational_status:
+          $ref: '#/components/schemas/OperationalStatus'
+        registration_date:
+          type: string
+          format: date
+          description: Official registration date (YYYY-MM-DD)
+          example: '2020-01-15'
+        address:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Official registered business address
+          example: Bole Road, Addis Ababa, Ethiopia
+        contact_phone:
+          type: string
+          nullable: true
+          maxLength: 20
+          pattern: '^\+?[\d\s\-()]+$'
+          description: Primary contact phone number
+          example: '+251911234567'
+        contact_email:
+          type: string
+          nullable: true
+          format: email
+          maxLength: 100
+          description: Primary contact email address
+          example: contact@aacoffee.et
+        created_at:
+          type: string
+          format: date-time
+          description: Record creation timestamp (ISO 8601)
+          example: '2026-01-10T12:30:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          description: Last modification timestamp (ISO 8601)
+          example: '2026-01-10T14:45:00Z'
+
+    CreateBusinessRequest:
+      type: object
+      required:
+        - tin
+        - registered_name
+        - business_type
+        - registration_date
+        - address
+      properties:
+        tin:
+          type: string
+          pattern: '^\d{10}$'
+          description: Tax Identification Number (must be unique)
+          example: '1234567890'
+        registered_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Full official legal name
+          example: Addis Ababa Coffee Export PLC
+        trade_name:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: Alias or "doing business as" name
+          example: AA Coffee
+        business_type:
+          $ref: '#/components/schemas/BusinessType'
+        operational_status:
+          $ref: '#/components/schemas/OperationalStatus'
+          description: Defaults to 'active' if not provided
+        registration_date:
+          type: string
+          format: date
+          description: Official registration date (YYYY-MM-DD)
+          example: '2020-01-15'
+        address:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Official registered business address
+          example: Bole Road, Addis Ababa, Ethiopia
+        contact_phone:
+          type: string
+          nullable: true
+          maxLength: 20
+          pattern: '^\+?[\d\s\-()]+$'
+          description: Primary contact phone number
+          example: '+251911234567'
+        contact_email:
+          type: string
+          nullable: true
+          format: email
+          maxLength: 100
+          description: Primary contact email address
+          example: contact@aacoffee.et
+      description: |
+        At least one of contact_phone or contact_email must be provided
+
+    UpdateBusinessRequest:
+      type: object
+      properties:
+        registered_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Full official legal name
+          example: Addis Ababa Coffee Export PLC
+        trade_name:
+          type: string
+          nullable: true
+          maxLength: 255
+          description: Alias or "doing business as" name
+          example: AA Coffee
+        business_type:
+          $ref: '#/components/schemas/BusinessType'
+        operational_status:
+          $ref: '#/components/schemas/OperationalStatus'
+        registration_date:
+          type: string
+          format: date
+          description: Official registration date (YYYY-MM-DD)
+          example: '2020-01-15'
+        address:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Official registered business address
+          example: Bole Road, Addis Ababa, Ethiopia
+        contact_phone:
+          type: string
+          nullable: true
+          maxLength: 20
+          pattern: '^\+?[\d\s\-()]+$'
+          description: Primary contact phone number
+          example: '+251911234567'
+        contact_email:
+          type: string
+          nullable: true
+          format: email
+          maxLength: 100
+          description: Primary contact email address
+          example: contact@aacoffee.et
+        updated_at:
+          type: string
+          format: date-time
+          description: |
+            Last known updated_at value for optimistic locking. 
+            Request will fail with 409 if value doesn't match current state.
+          example: '2026-01-10T14:45:00Z'
+      description: |
+        All fields are optional. TIN is immutable and cannot be updated.
+        At least one of contact_phone or contact_email must be provided if both are being updated.
+
+    BusinessResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Business'
+
+    BusinessListResponse:
+      type: object
+      required:
+        - data
+        - total
+        - offset
+        - limit
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Business'
+        total:
+          type: integer
+          description: Total number of businesses matching filter criteria
+          example: 1250
+        offset:
+          type: integer
+          description: Number of records skipped
+          example: 0
+        limit:
+          type: integer
+          description: Maximum number of records returned
+          example: 50
+
+    BusinessSearchResult:
+      type: object
+      required:
+        - id
+        - tin
+        - registered_name
+        - business_type
+        - operational_status
+        - score
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Internal unique identifier
+          example: 550e8400-e29b-41d4-a716-446655440000
+        tin:
+          type: string
+          description: Tax Identification Number
+          example: '1234567890'
+        registered_name:
+          type: string
+          description: Full official legal name
+          example: Addis Ababa Coffee Export PLC
+        trade_name:
+          type: string
+          nullable: true
+          description: Alias or "doing business as" name
+          example: AA Coffee
+        business_type:
+          $ref: '#/components/schemas/BusinessType'
+        operational_status:
+          $ref: '#/components/schemas/OperationalStatus'
+        score:
+          type: number
+          format: float
+          description: Relevance score from search engine (higher is better)
+          example: 0.95
+
+    BusinessSearchResponse:
+      type: object
+      required:
+        - data
+        - query
+        - count
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BusinessSearchResult'
+        query:
+          type: string
+          description: Original search query
+          example: coffee export
+        count:
+          type: integer
+          description: Number of results returned
+          example: 15
+
+    BulkImportResponse:
+      type: object
+      required:
+        - total
+        - succeeded
+        - failed
+        - duplicates
+      properties:
+        total:
+          type: integer
+          description: Total number of records in import file
+          example: 10000
+        succeeded:
+          type: integer
+          description: Number of records successfully imported
+          example: 9850
+        failed:
+          type: integer
+          description: Number of records that failed validation
+          example: 50
+        duplicates:
+          type: integer
+          description: Number of records skipped due to duplicate TIN
+          example: 100
+        errors:
+          type: array
+          description: Detailed error information for failed records
+          items:
+            type: object
+            properties:
+              row:
+                type: integer
+                description: Row number in CSV file (1-based)
+                example: 42
+              tin:
+                type: string
+                description: TIN from failed record (if parseable)
+                example: '1234567890'
+              errors:
+                type: array
+                description: Validation errors for this record
+                items:
+                  $ref: '#/components/schemas/FieldError'
+
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+            - healthy
+            - degraded
+            - unhealthy
+          example: healthy
+        timestamp:
+          type: string
+          format: date-time
+          description: Health check timestamp (ISO 8601)
+          example: '2026-01-10T15:30:00Z'
+        version:
+          type: string
+          description: API version
+          example: 1.0.0
+        checks:
+          type: object
+          description: Individual component health status
+          properties:
+            database:
+              type: string
+              enum:
+                - up
+                - down
+              example: up
+            typesense:
+              type: string
+              enum:
+                - up
+                - down
+              example: up
+
+    ErrorResponse:
+      type: object
+      required:
+        - type
+        - title
+        - status
+      properties:
+        type:
+          type: string
+          format: uri
+          description: URI reference identifying the problem type
+          example: https://hubel.dev/errors/not-found
+        title:
+          type: string
+          description: Short, human-readable summary of the problem
+          example: Business Not Found
+        status:
+          type: integer
+          description: HTTP status code
+          example: 404
+        detail:
+          type: string
+          description: Human-readable explanation specific to this occurrence
+          example: No business found with TIN 1234567890
+        instance:
+          type: string
+          format: uri
+          description: URI reference identifying the specific occurrence
+          example: /api/v1/businesses/tin/1234567890
+
+    ValidationErrorResponse:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          properties:
+            errors:
+              type: array
+              description: Field-level validation errors
+              items:
+                $ref: '#/components/schemas/FieldError'
+
+    FieldError:
+      type: object
+      required:
+        - field
+        - message
+        - code
+      properties:
+        field:
+          type: string
+          description: Name of the field with validation error
+          example: tin
+        message:
+          type: string
+          description: Human-readable error message
+          example: TIN must be exactly 10 digits
+        code:
+          type: string
+          description: Machine-readable error code
+          example: INVALID_FORMAT
