@@ -28,7 +28,7 @@ SELECT COUNT(*)
 FROM businesses
 WHERE
     ($1::boolean OR deleted_at IS NULL) AND
-    ($2::text IS NULL OR operational_status = $2)
+    ($2::text IS NULL OR $2 = '' OR operational_status = $2)
 `
 
 type CountBusinessesParams struct {
@@ -161,7 +161,7 @@ SELECT id, tin, registered_name, trade_name, business_type, operational_status, 
 FROM businesses
 WHERE
     ($3::boolean OR deleted_at IS NULL) AND
-    ($4::text IS NULL OR operational_status = $4)
+    ($4::text IS NULL OR $4 = '' OR operational_status = $4)
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2
 `

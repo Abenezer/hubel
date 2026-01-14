@@ -20,12 +20,8 @@ import (
 	"hubel/server/internal/api/handlers"
 	"hubel/server/internal/business"
 	"hubel/server/internal/database"
+	"hubel/server/tests/helpers"
 )
-
-// stringPtr is a helper function to create string pointers
-func stringPtr(s string) *string {
-	return &s
-}
 
 // TestBusinessConcurrentUpdate_Integration validates the concurrent update handling
 func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
@@ -81,7 +77,7 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 			Address:           "123 Original Street, Addis Ababa",
-			ContactEmail:      stringPtr("original@business.et"),
+			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
 
 		err = repo.Create(ctx, existingBusiness)
@@ -202,9 +198,10 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		successCount := 0
 		conflictCount := 0
 		for _, code := range statusCodes {
-			if code == http.StatusOK {
+			switch code {
+case http.StatusOK:
 				successCount++
-			} else if code == http.StatusConflict {
+			case http.StatusConflict:
 				conflictCount++
 			}
 		}
@@ -225,7 +222,7 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate:  time.Date(2021, 2, 20, 0, 0, 0, 0, time.UTC),
 			Address:           "100 Concurrent Street, Addis Ababa",
-			ContactEmail:      stringPtr("concurrent@business.et"),
+			ContactEmail:      helpers.StringPtr("concurrent@business.et"),
 		}
 
 		err = repo.Create(ctx, existingBusiness)
@@ -315,9 +312,10 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		successCount := 0
 		conflictCount := 0
 		for _, code := range statusCodes {
-			if code == http.StatusOK {
+			switch code {
+case http.StatusOK:
 				successCount++
-			} else if code == http.StatusConflict {
+			case http.StatusConflict:
 				conflictCount++
 			}
 		}
@@ -338,7 +336,7 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate:  time.Date(2022, 3, 25, 0, 0, 0, 0, time.UTC),
 			Address:           "555 Timestamp Street, Addis Ababa",
-			ContactEmail:      stringPtr("timestamp@business.et"),
+			ContactEmail:      helpers.StringPtr("timestamp@business.et"),
 		}
 
 		err = repo.Create(ctx, existingBusiness)
@@ -459,9 +457,10 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		successCount := 0
 		conflictCount := 0
 		for _, code := range statusCodes {
-			if code == http.StatusOK {
+			switch code {
+case http.StatusOK:
 				successCount++
-			} else if code == http.StatusConflict {
+			case http.StatusConflict:
 				conflictCount++
 			}
 		}

@@ -22,6 +22,7 @@ import (
 	"hubel/server/internal/api/handlers"
 	"hubel/server/internal/business"
 	"hubel/server/internal/database"
+	"hubel/server/tests/helpers"
 )
 
 // TestBulkImportIntegration tests the complete bulk import journey
@@ -95,8 +96,8 @@ func TestBulkImportIntegration(t *testing.T) {
 				OperationalStatus: "active",
 				RegistrationDate: time.Now(),
 				Address:          "123 Main St, Addis Ababa",
-				ContactPhone:     stringPtr("+251912345678"),
-				ContactEmail:     stringPtr("test1@example.com"),
+				ContactPhone:     helpers.StringPtr("+251912345678"),
+				ContactEmail:     helpers.StringPtr("test1@example.com"),
 			},
 			{
 				RegisteredName:   "Test Business 2",
@@ -105,8 +106,8 @@ func TestBulkImportIntegration(t *testing.T) {
 				OperationalStatus: "active",
 				RegistrationDate: time.Now(),
 				Address:          "456 Oak Ave, Addis Ababa",
-				ContactPhone:     stringPtr("+251987654321"),
-				ContactEmail:     stringPtr("test2@example.com"),
+				ContactPhone:     helpers.StringPtr("+251987654321"),
+				ContactEmail:     helpers.StringPtr("test2@example.com"),
 			},
 		})
 
@@ -162,8 +163,8 @@ func TestBulkImportIntegration(t *testing.T) {
 			OperationalStatus: "active",
 			RegistrationDate: time.Now(),
 			Address:          "789 Existing St, Addis Ababa",
-			ContactPhone:     stringPtr("+251912345678"),
-			ContactEmail:     stringPtr("existing@example.com"),
+			ContactPhone:     helpers.StringPtr("+251912345678"),
+			ContactEmail:     helpers.StringPtr("existing@example.com"),
 		}
 		err := repo.Create(ctx, testBusiness)
 		require.NoError(t, err, "Failed to create existing business")

@@ -17,6 +17,7 @@ import (
 	"hubel/server/internal/business"
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
+	"hubel/server/tests/helpers"
 )
 
 // mockBusinessSearcher implements business.BusinessSearcher for testing
@@ -69,25 +70,25 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 				ID:                uuid.New(),
 				TIN:               "1234567890",
 				RegisteredName:    "Addis Ababa Coffee Export PLC",
-				TradeName:         stringPtr("AA Coffee"),
+				TradeName:         helpers.StringPtr("AA Coffee"),
 				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
 				RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 				Address:           "Bole Road, Addis Ababa",
-				ContactPhone:      stringPtr("+251911234567"),
-				ContactEmail:      stringPtr("contact@aacoffee.et"),
+				ContactPhone:      helpers.StringPtr("+251911234567"),
+				ContactEmail:      helpers.StringPtr("contact@aacoffee.et"),
 			},
 			{
 				ID:                uuid.New(),
 				TIN:               "0987654321",
 				RegisteredName:    "Ethiopian Coffee Traders Ltd",
-				TradeName:         stringPtr("ECT Coffee"),
+				TradeName:         helpers.StringPtr("ECT Coffee"),
 				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
 				RegistrationDate:  time.Date(2019, 6, 10, 0, 0, 0, 0, time.UTC),
 				Address:           "Piassa, Addis Ababa",
-				ContactPhone:      stringPtr("+251922345678"),
-				ContactEmail:      stringPtr("info@ect.et"),
+				ContactPhone:      helpers.StringPtr("+251922345678"),
+				ContactEmail:      helpers.StringPtr("info@ect.et"),
 			},
 		}
 

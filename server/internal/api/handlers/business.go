@@ -366,6 +366,148 @@ func (h *BusinessHandler) SearchByName(c *fiber.Ctx) error {
 	})
 }
 
+// ListBusinesses handles GET requests for listing businesses with pagination
+// @Summary List businesses
+// @Description Retrieve paginated list of businesses with optional filtering
+// @Tags businesses
+// @Accept json
+// @Produce json
+// @Param offset query int false "Number of records to skip" default(0)
+// @Param limit query int false "Maximum number of records to return" default(50)
+// @Param operational_status query string false "Filter by operational status"
+// @Success 200 {object} BusinessListResponse
+// @Failure 400 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /businesses [get]
+func (h *BusinessHandler) ListBusinesses(c *fiber.Ctx) error {
+	// Extract query parameters
+	offsetStr := c.Query("offset", "0")
+	limitStr := c.Query("limit", "50")
+	operationalStatusStr := c.Query("operational_status")
+
+	// Log request received
+	log.Info().
+		Str("offset", offsetStr).
+		Str("limit", limitStr).
+		Str("operational_status", operationalStatusStr).
+		Str("path", c.Path()).
+		Msg("Business list request received")
+
+	// Parse and validate offset parameter
+	offset, err := strconv.Atoi(offsetStr)
+	if err != nil || offset < 0 {
+		logEvent := log.Warn().
+			Str("offset", offsetStr)
+		if err != nil {
+			logEvent = logEvent.Str("error", err.Error())
+		}
+		if offset < 0 {
+			logEvent = logEvent.Str("reason", "offset must be non-negative")
+		}
+		logEvent.Msg("Invalid offset parameter")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/validation-failed",
+			Title:    "Validation Failed",
+			Status:   http.StatusBadRequest,
+			Detail:   "Offset must be a non-negative integer",
+			Instance: c.Path(),
+		})
+	}
+
+	// Parse and validate limit parameter
+	limit, err := strconv.Atoi(limitStr)
+	if err != nil || limit < 1 || limit > 100 {
+		logEvent := log.Warn().
+			Str("limit", limitStr)
+		if err != nil {
+			logEvent = logEvent.Str("error", err.Error())
+		}
+		if limit < 1 || limit > 100 {
+			logEvent = logEvent.Str("reason", "limit must be between 1 and 100")
+		}
+		logEvent.Msg("Invalid limit parameter")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/validation-failed",
+			Title:    "Validation Failed",
+			Status:   http.StatusBadRequest,
+			Detail:   "Limit must be an integer between 1 and 100",
+			Instance: c.Path(),
+		})
+	}
+
+	// Parse and validate operational_status parameter
+	var operationalStatus *business.OperationalStatus
+	if operationalStatusStr != "" {
+		status := business.OperationalStatus(operationalStatusStr)
+		if !isValidOperationalStatus(status) {
+			log.Warn().
+				Str("operational_status", operationalStatusStr).
+				Msg("Invalid operational status parameter")
+
+			return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/validation-failed",
+				Title:    "Validation Failed",
+				Status:   http.StatusBadRequest,
+				Detail:   "Operational status must be one of: active, inactive, suspended, closed",
+				Instance: c.Path(),
+			})
+		}
+		operationalStatus = &status
+	}
+
+	log.Info().
+		Int("offset", offset).
+		Int("limit", limit).
+		Interface("operational_status", operationalStatus).
+		Msg("List parameters validated successfully")
+
+	// Create list options
+	opts := business.ListOptions{
+		Offset:           offset,
+		Limit:            limit,
+		OperationalStatus: operationalStatus,
+		IncludeDeleted:   false, // Don't include soft-deleted businesses in list
+	}
+
+	// Query database for businesses
+	log.Info().
+		Int("offset", offset).
+		Int("limit", limit).
+		Msg("Querying database for business list")
+
+	businesses, total, err := h.businessRepo.List(c.Context(), opts)
+	if err != nil {
+		log.Error().
+			Int("offset", offset).
+			Int("limit", limit).
+			Err(err).
+			Msg("Database query failed")
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to retrieve business list",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().
+		Int("result_count", len(businesses)).
+		Int64("total_count", total).
+		Msg("Business list query completed successfully")
+
+	// Return the business list wrapped in a response
+	return c.JSON(fiber.Map{
+		"data":   businesses,
+		"total":  total,
+		"offset": offset,
+		"limit":  limit,
+	})
+}
+
 // CreateBusiness handles POST requests for creating new businesses
 // @Summary Create a new business
 // @Description Register a new business with complete official information
@@ -948,6 +1090,135 @@ func (h *BusinessHandler) UpdateBusiness(c *fiber.Ctx) error {
 	})
 }
 
+// DeleteBusiness handles DELETE requests for soft deleting businesses
+// @Summary Delete business (soft delete)
+// @Description Soft delete a business record by marking it as deleted
+// @Tags businesses
+// @Accept json
+// @Produce json
+// @Param id path string true "Business UUID"
+// @Success 204 "Business deleted successfully"
+// @Failure 400 {object} ErrorResponse
+// @Failure 401 {object} ErrorResponse
+// @Failure 404 {object} ErrorResponse
+// @Failure 500 {object} ErrorResponse
+// @Router /businesses/{id} [delete]
+func (h *BusinessHandler) DeleteBusiness(c *fiber.Ctx) error {
+	// Extract business ID from URL parameter
+	businessIDStr := c.Params("id")
+
+	// Log request received
+	log.Info().
+		Str("business_id", businessIDStr).
+		Str("path", c.Path()).
+		Msg("Business delete request received")
+
+	// Parse UUID
+	businessID, err := uuid.Parse(businessIDStr)
+	if err != nil {
+		log.Warn().
+			Str("business_id", businessIDStr).
+			Str("error", err.Error()).
+			Msg("Invalid business ID format")
+
+		return c.Status(http.StatusBadRequest).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/bad-request",
+			Title:    "Invalid Business ID",
+			Status:   http.StatusBadRequest,
+			Detail:   "Business ID must be a valid UUID",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().Str("business_id", businessID.String()).Msg("Business ID format validated successfully")
+
+	// Check if business exists before deleting
+	existingBusiness, err := h.businessRepo.GetByID(c.Context(), businessID)
+	if err != nil {
+		if err == business.ErrNotFound {
+			log.Warn().Str("business_id", businessID.String()).Msg("Business not found for deletion")
+
+			return c.Status(http.StatusNotFound).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/not-found",
+				Title:    "Business Not Found",
+				Status:   http.StatusNotFound,
+				Detail:   "No business found with the provided ID",
+				Instance: c.Path(),
+			})
+		}
+
+		log.Error().
+			Str("business_id", businessID.String()).
+			Err(err).
+			Msg("Failed to check business existence")
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to verify business existence",
+			Instance: c.Path(),
+		})
+	}
+
+	// Check if business is already soft deleted
+	if existingBusiness.DeletedAt != nil {
+		log.Info().
+			Str("business_id", businessID.String()).
+			Msg("Business already soft deleted, returning 204")
+
+		// Return 204 No Content for idempotent operation
+		return c.SendStatus(http.StatusNoContent)
+	}
+
+	// Perform soft delete
+	log.Info().Str("business_id", businessID.String()).Msg("Performing soft delete")
+
+	if err := h.businessRepo.SoftDelete(c.Context(), businessID); err != nil {
+		log.Error().
+			Str("business_id", businessID.String()).
+			Err(err).
+			Msg("Soft delete failed")
+
+		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/internal-server-error",
+			Title:    "Internal Server Error",
+			Status:   http.StatusInternalServerError,
+			Detail:   "Failed to delete business",
+			Instance: c.Path(),
+		})
+	}
+
+	log.Info().
+		Str("business_id", businessID.String()).
+		Str("tin", existingBusiness.TIN).
+		Msg("Business soft deleted successfully")
+
+	// Async Typesense removal
+	if h.businessSearch != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			if err := h.businessSearch.Delete(ctx, businessID); err != nil {
+				log.Error().
+					Err(err).
+					Str("business_id", businessID.String()).
+					Str("tin", existingBusiness.TIN).
+					Msg("Failed to remove business from Typesense")
+			} else {
+				log.Info().
+					Str("business_id", businessID.String()).
+					Str("tin", existingBusiness.TIN).
+					Msg("Business removed from Typesense")
+			}
+		}()
+	}
+
+	// Return 204 No Content for successful deletion
+	return c.SendStatus(http.StatusNoContent)
+}
+
 // validateSearchQuery validates the search query parameter
 func validateSearchQuery(query string) error {
 	// Check if empty
@@ -1011,6 +1282,16 @@ func validateSearchLimit(limitStr string) (int, error) {
 	}
 
 	return limit, nil
+}
+
+// isValidOperationalStatus checks if the operational status is valid
+func isValidOperationalStatus(status business.OperationalStatus) bool {
+	switch status {
+	case business.Active, business.Inactive, business.Suspended, business.Closed:
+		return true
+	default:
+		return false
+	}
 }
 
 // validateTINFormat validates the TIN format according to Ethiopian standards

@@ -16,6 +16,7 @@ import (
 
 	"hubel/server/internal/api/handlers"
 	"hubel/server/internal/business"
+	"hubel/server/tests/helpers"
 )
 
 // TestUpdateBusiness_Contract validates the contract for PUT /businesses/{id}
@@ -38,13 +39,13 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 		existingBusiness := &business.Business{
 			TIN:              "1234567890",
 			RegisteredName:   "Original Business PLC",
-			TradeName:        stringPtr("Original Co"),
+			TradeName:        helpers.StringPtr("Original Co"),
 			BusinessType:     business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
 			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 			Address:          "123 Original Street, Addis Ababa",
-			ContactPhone:     stringPtr("+251911234567"),
-			ContactEmail:     stringPtr("original@business.et"),
+			ContactPhone:     helpers.StringPtr("+251911234567"),
+			ContactEmail:     helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -189,7 +190,7 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 			Address:          "123 Original Street, Addis Ababa",
-			ContactEmail:     stringPtr("original@business.et"),
+			ContactEmail:     helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -265,7 +266,7 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 			Address:          "123 Original Street, Addis Ababa",
-			ContactEmail:     stringPtr("original@business.et"),
+			ContactEmail:     helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
@@ -345,7 +346,7 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate: time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 			Address:          "123 Original Street, Addis Ababa",
-			ContactEmail:     stringPtr("original@business.et"),
+			ContactEmail:     helpers.StringPtr("original@business.et"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())

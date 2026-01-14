@@ -213,15 +213,15 @@ As per the Hubel Constitution and plan.md:
 
 **Purpose**: Complete remaining CRUD operations for full business management capability
 
-- [ ] T088 [P] Create contract test for GET /businesses in server/tests/contract/business_list_test.go
-- [ ] T089 [P] Create contract test for DELETE /businesses/{id} in server/tests/contract/business_delete_test.go
-- [ ] T090 Implement GET /businesses handler in server/internal/api/handlers/business.go (ListBusinesses method with pagination)
-- [ ] T091 [P] Add list route to router in server/internal/api/routes.go
-- [ ] T092 Add pagination parameter validation (offset, limit, operational_status filter)
-- [ ] T093 Implement DELETE /businesses/{id} handler in server/internal/api/handlers/business.go (soft delete)
-- [ ] T094 [P] Add delete route to router with TruAuth middleware in server/internal/api/routes.go
-- [ ] T095 Implement Typesense removal on soft delete
-- [ ] T096 [P] Create integration tests for list and delete operations in server/tests/integration/business_list_delete_test.go
+- [x] T088 [P] Create contract test for GET /businesses in server/tests/contract/business_list_test.go
+- [x] T089 [P] Create contract test for DELETE /businesses/{id} in server/tests/contract/business_delete_test.go
+- [x] T090 Implement GET /businesses handler in server/internal/api/handlers/business.go (ListBusinesses method with pagination)
+- [x] T091 [P] Add list route to router in server/internal/api/routes.go
+- [x] T092 Add pagination parameter validation (offset, limit, operational_status filter)
+- [x] T093 Implement DELETE /businesses/{id} handler in server/internal/api/handlers/business.go (soft delete)
+- [x] T094 [P] Add delete route to router with TruAuth middleware in server/internal/api/routes.go
+- [x] T095 Implement Typesense removal on soft delete
+- [x] T096 [P] Create integration tests for list and delete operations in server/tests/integration/business_list_delete_test.go
 
 ---
 

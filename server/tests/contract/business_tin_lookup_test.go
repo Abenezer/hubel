@@ -19,15 +19,11 @@ import (
 	"hubel/server/internal/business"
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
+	"hubel/server/tests/helpers"
 )
 
 // Test database URL
 const testDatabaseURL = "postgres://postgres:postgres@localhost:5432/hubel_testdb?sslmode=disable"
-
-// Helper function for string pointers
-func stringPtr(s string) *string {
-	return &s
-}
 
 // setupTestDatabase creates the test database if it doesn't exist and runs migrations
 func setupTestDatabase(t *testing.T) *pgxpool.Pool {
@@ -81,13 +77,13 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 			ID:                uuid.New(),
 			TIN:               "1234567890",
 			RegisteredName:    "Test Business",
-			TradeName:         stringPtr("Test Trade Name"),
+			TradeName:         helpers.StringPtr("Test Trade Name"),
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
 			RegistrationDate:  time.Now(),
 			Address:           "Test Address",
-			ContactPhone:      stringPtr("1234567890"),
-			ContactEmail:      stringPtr("test@example.com"),
+			ContactPhone:      helpers.StringPtr("1234567890"),
+			ContactEmail:      helpers.StringPtr("test@example.com"),
 		}
 
 		// Insert test data
@@ -243,13 +239,13 @@ func TestGetBusinessByTIN_ResponseStructure(t *testing.T) {
 			ID:                uuid.New(),
 			TIN:               "1234567890",
 			RegisteredName:    "Test Business",
-			TradeName:         stringPtr("Test Trade Name"),
+			TradeName:         helpers.StringPtr("Test Trade Name"),
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
 			RegistrationDate:  time.Now(),
 			Address:           "Test Address",
-			ContactPhone:      stringPtr("1234567890"),
-			ContactEmail:      stringPtr("test@example.com"),
+			ContactPhone:      helpers.StringPtr("1234567890"),
+			ContactEmail:      helpers.StringPtr("test@example.com"),
 		}
 
 		// Insert test data

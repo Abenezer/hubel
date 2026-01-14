@@ -41,14 +41,7 @@ func SetupRoutes(
 
 	businesses.Get("/:id", businessHandler.GetByID)
 
-	businesses.Get("/", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Business listing not yet implemented",
-		})
-	})
+	businesses.Get("/", businessHandler.ListBusinesses)
 
 	// Authenticated endpoints (require TruAuth API key)
 	authGroup := businesses.Group("")
@@ -58,14 +51,7 @@ func SetupRoutes(
 
 	authGroup.Put("/:id", businessHandler.UpdateBusiness)
 
-	authGroup.Delete("/:id", func(c *fiber.Ctx) error {
-		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-			"type":   "https://hubel.dev/errors/not-implemented",
-			"title":  "Not Implemented",
-			"status": fiber.StatusNotImplemented,
-			"detail": "Business deletion not yet implemented",
-		})
-	})
+	authGroup.Delete("/:id", businessHandler.DeleteBusiness)
 
 	authGroup.Post("/bulk-import", businessHandler.BulkImportBusinesses)
 }

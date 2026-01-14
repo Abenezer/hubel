@@ -48,7 +48,7 @@ SELECT id, tin, registered_name, trade_name, business_type, operational_status, 
 FROM businesses
 WHERE
     (@include_deleted::boolean OR deleted_at IS NULL) AND
-    (@operational_status::text IS NULL OR operational_status = @operational_status)
+    (@operational_status::text IS NULL OR @operational_status = '' OR operational_status = @operational_status)
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2;
 
@@ -57,7 +57,7 @@ SELECT COUNT(*)
 FROM businesses
 WHERE
     (@include_deleted::boolean OR deleted_at IS NULL) AND
-    (@operational_status::text IS NULL OR operational_status = @operational_status);
+    (@operational_status::text IS NULL OR @operational_status = '' OR operational_status = @operational_status);
 
 -- name: BulkCreateBusinesses :copyfrom
 INSERT INTO businesses (

@@ -18,6 +18,7 @@ import (
 	"hubel/server/internal/business"
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
+	"hubel/server/tests/helpers"
 )
 
 // TestCreateBusiness_Contract validates the contract for POST /businesses
@@ -234,7 +235,7 @@ func TestCreateBusiness_Contract(t *testing.T) {
 			OperationalStatus: business.Active,
 			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
 			Address:           "Existing Address",
-			ContactPhone:      stringPtr("+251911234567"),
+			ContactPhone:      helpers.StringPtr("+251911234567"),
 		}
 
 		repo := business.NewPostgresRepository(conn.Conn())
