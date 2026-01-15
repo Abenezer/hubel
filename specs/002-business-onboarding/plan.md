@@ -1,13 +1,22 @@
-# Implementation Plan: [FEATURE]
+# Implementation Plan: Business Onboarding (Full-stack)
 
-**Branch**: `[###-feature-name]` | **Date**: [DATE] | **Spec**: [link]
-**Input**: Feature specification from `/specs/[###-feature-name]/spec.md`
+**Branch**: `002-business-onboarding` | **Date**: 2026-01-15 | **Spec**: /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/spec.md`](specs/002-business-onboarding/spec.md)
+**Plan**: /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/plan.md`](specs/002-business-onboarding/plan.md)
+**Input**: Feature specification from /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/spec.md`](specs/002-business-onboarding/spec.md)
 
 **Note**: This template is filled in by the `/speckit.plan` command. See `.specify/templates/commands/plan.md` for the execution workflow.
 
 ## Summary
 
-[Extract from feature spec: primary requirement + technical approach from research]
+Deliver a wizard-style Business Onboarding experience where a logged-in user can:
+
+- Claim an existing registered business record (request claim → pending → admin verifies)
+- Incrementally complete a public-facing Business Profile with auto-save
+- View profile completion feedback and publish once completion is **>= 50%**
+
+Backend approach: extend existing Go/Fiber/Postgres server with **separate** Business Membership (claim/ownership) and Business Profile tables, keeping existing Business Registry (`businesses`) data as the source of registered records.
+
+Frontend approach: add a new `web/` Next.js workspace (same repository) using HeroUI + motion animations to provide an engaging, non-overwhelming onboarding wizard.
 
 ## Technical Context
 
@@ -17,15 +26,51 @@
   the iteration process.
 -->
 
-**Language/Version**: [e.g., Python 3.11, Swift 5.9, Rust 1.75 or NEEDS CLARIFICATION]  
-**Primary Dependencies**: [e.g., FastAPI, UIKit, LLVM or NEEDS CLARIFICATION]  
-**Storage**: [if applicable, e.g., PostgreSQL, CoreData, files or N/A]  
-**Testing**: [e.g., pytest, XCTest, cargo test or NEEDS CLARIFICATION]  
-**Target Platform**: [e.g., Linux server, iOS 15+, WASM or NEEDS CLARIFICATION]
-**Project Type**: [single/web/mobile - determines source structure]  
-**Performance Goals**: [domain-specific, e.g., 1000 req/s, 10k lines/sec, 60 fps or NEEDS CLARIFICATION]  
-**Constraints**: [domain-specific, e.g., <200ms p95, <100MB memory, offline-capable or NEEDS CLARIFICATION]  
-**Scale/Scope**: [domain-specific, e.g., 10k users, 1M LOC, 50 screens or NEEDS CLARIFICATION]
+**Language/Version**: Go 1.25.5 (backend), Node.js (frontend)  
+**Primary Dependencies**:
+
+- Backend: Fiber v2, `pgx` (Postgres), `goose` (migrations), `sqlc` (queries), TruAuth client for auth (see [`server/internal/api/middleware/auth.go`](server/internal/api/middleware/auth.go:1))
+- Frontend: Next.js (App Router), HeroUI, motion animation library (implementation choice to be finalized in research)
+
+**Storage**: PostgreSQL (single DB) with separate table families:
+
+- Registry (existing): `businesses`
+- Membership (new): `membership_claims`, `memberships` (claim/ownership/roles)
+- Profile (new): `profiles` (public profile draft state, completion, publish) and optional `media_assets`
+
+**Testing**:
+
+- Backend: Go `testing` + `testify`, integration/contract tests already present under [`server/tests/`](server/tests/)
+- Frontend: Playwright (e2e) + React Testing Library (component/unit)
+
+**Target Platform**: Linux server (backend), modern browsers (frontend)
+
+**Project Type**: Full-stack monorepo with `/server` and `/web` workspaces
+
+**Performance Goals**:
+
+- Wizard UI remains responsive (target 60fps interactions; avoid jank during auto-save)
+- Auto-save API calls should feel instant; aim for <200ms p95 for common write operations within LAN/dev and reasonable p95 in prod
+
+**Constraints**:
+
+- Prevent multiple users from successfully claiming the same business (server-side uniqueness + transactional locking)
+- Retain partial profile progress across sessions for up to 30 days (per FR-008)
+- Publish permitted only at completion >= 50% (per FR-009/FR-010)
+- “Not overwhelming” UX: progressive disclosure, short steps, clear progress feedback
+
+**Authentication constraints (refined)**:
+
+- **Direct API access** (other applications calling Hubel endpoints): use **API key auth** via `Authorization: Bearer <api-key>` validated through TruAuth.
+- **Hubel web app (browser)**: use **session (cookie) auth** validated by calling `GET ${AUTH_API_URL}/api/auth/get-session` and forwarding the browser `Cookie` header to TruAuth exactly as-is.
+- **Local membership linking** (session auth only): resolve identity by TruAuth user id (`truauth_user_id`) first; if missing, link by email; otherwise reject.
+
+**Auth placement recommendation**: Implement both auth modes in the Go API server as middleware (single authorization boundary). Next.js BFF remains a thin proxy and does not make security decisions.
+
+**Scale/Scope**:
+
+- Initially limited to business owners managing a small number of claimed businesses
+- Data volume dominated by registry businesses; membership/profile tables expected to be smaller but must index for owner lookups and claim-state queries
 
 ## Constitution Check
 
@@ -33,22 +78,30 @@
 
 Verify compliance with the Hubel Constitution (`.specify/memory/constitution.md`):
 
-- [ ] **Clean Code First**: Architecture promotes readable, maintainable code patterns
-- [ ] **Performance by Design**: Performance considerations identified and measured
-- [ ] **Rapid Development Flow**: Implementation enables iterative delivery (no over-engineering)
-- [ ] **Simplicity Over Complexity**: Solution is the simplest viable approach
-- [ ] **Repository Structure**: Follows `/server` (backend) and `/web` (frontend) convention
-- [ ] **Testing Standards**: Testing strategy defined (unit, integration, performance)
-- [ ] **Code Quality**: Linting, formatting, and quality gates specified
+- [x] **Clean Code First**: Separate domain modules: registry vs membership vs profile
+- [x] **Performance by Design**: Use indexed queries, avoid chatty auto-save patterns, and design concurrency-safe claim flow
+- [x] **Rapid Development Flow**: Phase delivery (claim → profile draft → completion → publish) with contract-first API
+- [x] **Simplicity Over Complexity**: Single DB, straightforward REST endpoints, avoid premature workflow engines
+- [x] **Repository Structure**: Implement frontend under `web/` per constitution; backend remains under `server/`
+- [x] **Testing Standards**: Backend contract/integration tests extended; frontend e2e smoke tests for wizard happy path
+- [x] **Code Quality**: Backend uses golangci-lint + standard formatting; frontend uses ESLint/Prettier (to be confirmed)
 
 **Complexity Justification Required**: If any gates fail, document in Complexity Tracking section below
+
+**Post-Phase 1 Re-check (Design & Contracts)**: PASS  
+Artifacts used for re-check:
+
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/research.md`](specs/002-business-onboarding/research.md)
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/data-model.md`](specs/002-business-onboarding/data-model.md)
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/contracts/openapi.yaml`](specs/002-business-onboarding/contracts/openapi.yaml)
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/quickstart.md`](specs/002-business-onboarding/quickstart.md)
 
 ## Project Structure
 
 ### Documentation (this feature)
 
 ```text
-specs/[###-feature]/
+specs/002-business-onboarding/
 ├── plan.md              # This file (/speckit.plan command output)
 ├── research.md          # Phase 0 output (/speckit.plan command)
 ├── data-model.md        # Phase 1 output (/speckit.plan command)
@@ -66,35 +119,76 @@ specs/[###-feature]/
 -->
 
 ```text
-# Hubel Repository Structure (per Constitution)
+# Hubel Repository Structure (concrete)
 
-server/                    # Backend services and APIs
-├── src/
-│   ├── models/           # Data models and entities
-│   ├── services/         # Business logic
-│   ├── api/              # API endpoints and routes
-│   └── lib/              # Shared utilities
+server/
+├── cmd/
+│   └── api/
+│       └── main.go
+├── internal/
+│   ├── api/
+│   │   ├── routes.go
+│   │   ├── handlers/
+│   │   └── middleware/
+│   ├── business/                 # Registry domain (existing)
+│   ├── membership/               # NEW: claim/ownership domain
+│   ├── profile/                  # NEW: onboarding profile domain
+│   └── database/
+│       ├── migrations/
+│       └── queries/
 └── tests/
-    ├── contract/         # API contract tests
-    ├── integration/      # Integration tests
-    └── unit/             # Unit tests
+    ├── contract/
+    ├── integration/
+    └── benchmark/
 
-web/                       # Frontend application
+web/                              # NEW: Next.js (HeroUI + motion) onboarding wizard
+├── package.json
+├── next.config.*
 ├── src/
-│   ├── components/       # UI components
-│   ├── pages/            # Page components
-│   ├── services/         # API clients and utilities
-│   └── lib/              # Shared utilities
+│   ├── app/
+│   │   └── (onboarding)/
+│   │       ├── onboarding/
+│   │       └── dashboard/
+│   ├── components/
+│   ├── lib/
+│   └── services/
 └── tests/
-    ├── integration/      # E2E and integration tests
-    └── unit/             # Component unit tests
-
-# Feature-specific additions (add as needed):
-# server/src/[feature]/  or  web/src/[feature]/
+    └── e2e/
 ```
 
-**Structure Decision**: [Document the selected structure and reference the real
-directories captured above]
+**Structure Decision**: Add a `web/` Next.js workspace (per constitution) and extend the backend under `server/internal/` with two new domains: membership and profile.
+
+## Phase 0: Outline & Research (produce research.md)
+
+Research topics required to finalize design and contracts:
+
+- Next.js version and App Router conventions suitable for this repo
+- HeroUI integration patterns with Next.js (server/client components boundaries)
+- Motion/animation library selection and best practices for wizard UX
+- Auto-save patterns (debounce/optimistic UI) and API idempotency approaches
+- Concurrency-safe claim flow in Postgres (unique constraints, transactions, locking)
+- “Profile completion” scoring model (equal-weight sections) and required vs optional fields
+- Auth model for frontend → backend (TruAuth API key vs session/JWT; how user identity is represented)
+
+Deliverable: [`specs/002-business-onboarding/research.md`](specs/002-business-onboarding/research.md)
+
+## Phase 1: Design & Contracts (produce data-model.md, contracts/, quickstart.md)
+
+Design outputs:
+
+- Data model for membership + profile stores, including retention rules (30 days) and publish gating
+- REST API contracts for claim, onboarding save, completion status, and publish
+- Quickstart for running backend + frontend locally and executing the happy path
+
+Deliverables:
+
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/data-model.md`](specs/002-business-onboarding/data-model.md)
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/contracts/`](specs/002-business-onboarding/contracts/)
+- /media/DATA/DAMA/TRUWRK/Hubel/[`specs/002-business-onboarding/quickstart.md`](specs/002-business-onboarding/quickstart.md)
+
+## Phase 2: Implementation Planning (STOP after this is planned)
+
+Phase 2 is produced by the [`speckit.tasks`](specs/002-business-onboarding/tasks.md) handoff and will decompose this design into executable work items for backend and frontend.
 
 ## Complexity Tracking
 

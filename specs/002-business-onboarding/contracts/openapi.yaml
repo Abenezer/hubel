@@ -1,0 +1,417 @@
+openapi: 3.0.3
+info:
+  title: Hubel Business Onboarding API
+  version: 0.1.0
+  description: |
+    Contracts for Business Onboarding: claim a business, manage memberships,
+    edit onboarding profile (auto-save), compute completion, and publish.
+
+servers:
+  - url: /api/v1
+
+tags:
+  - name: Businesses
+    description: Registry businesses (existing)
+  - name: Claims
+    description: Business claim requests and admin review
+  - name: Profiles
+    description: Business profile draft, completion, and publish
+
+paths:
+  /businesses/{businessId}/claim:
+    post:
+      tags: [Claims]
+      summary: Request to claim a registered business
+      description: |
+        Creates a claim request in `pending` status. The business may have only one
+        active claim at a time (pending or approved).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BusinessId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimRequest'
+      responses:
+        '201':
+          description: Claim created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '409':
+          description: Business already has an active claim or is already claimed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /claims/me:
+    get:
+      tags: [Claims]
+      summary: List my claim requests
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: List of claims for current user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Claim'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/claims/{claimId}/review:
+    post:
+      tags: [Claims]
+      summary: Admin review of a claim (approve/reject)
+      description: |
+        Transitions a claim from pending to approved or rejected.
+        When approved, a membership with role `owner` is created for the requester.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimReviewRequest'
+      responses:
+        '200':
+          description: Claim reviewed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '400':
+          description: Invalid transition or request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /businesses/{businessId}/profile:
+    get:
+      tags: [Profiles]
+      summary: Get the onboarding profile (draft/published) for a business
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BusinessId'
+      responses:
+        '200':
+          description: Current profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /businesses/{businessId}/profile:
+    patch:
+      tags: [Profiles]
+      summary: Update onboarding profile fields (auto-save)
+      description: |
+        Partial update of profile fields. Server recalculates completion and returns updated profile.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BusinessId'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfilePatch'
+      responses:
+        '200':
+          description: Updated profile
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: Version identifier for optimistic concurrency
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '409':
+          description: Version conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /businesses/{businessId}/profile/completion:
+    get:
+      tags: [Profiles]
+      summary: Get profile completion snapshot
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BusinessId'
+      responses:
+        '200':
+          description: Completion snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileCompletion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /businesses/{businessId}/profile/publish:
+    post:
+      tags: [Profiles]
+      summary: Publish a profile (requires verified ownership and >=50% completion)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BusinessId'
+      responses:
+        '200':
+          description: Profile published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          description: Publish not allowed (e.g., completion < 50)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: APIKey
+
+  parameters:
+    BusinessId:
+      name: businessId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ClaimId:
+      name: claimId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Optional ETag for optimistic concurrency.
+
+  responses:
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: Forbidden
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+
+  schemas:
+    ProblemDetails:
+      type: object
+      required: [type, title, status, detail]
+      properties:
+        type:
+          type: string
+          example: https://hubel.dev/errors/forbidden
+        title:
+          type: string
+          example: Forbidden
+        status:
+          type: integer
+          example: 403
+        detail:
+          type: string
+
+    ClaimRequest:
+      type: object
+      description: Optional metadata for a claim request (kept minimal for MVP).
+      properties:
+        note:
+          type: string
+          maxLength: 500
+
+    Claim:
+      type: object
+      required: [id, business_id, requester_user_id, status, requested_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        business_id:
+          type: string
+          format: uuid
+        requester_user_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected, revoked]
+        requested_at:
+          type: string
+          format: date-time
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+        reviewed_by_user_id:
+          type: string
+          nullable: true
+        rejection_reason:
+          type: string
+          nullable: true
+
+    ClaimReviewRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, reject]
+        rejection_reason:
+          type: string
+          maxLength: 500
+          nullable: true
+
+    Profile:
+      type: object
+      required: [business_id, publish_status, completion]
+      properties:
+        business_id:
+          type: string
+          format: uuid
+        publish_status:
+          type: string
+          enum: [draft, published]
+        published_at:
+          type: string
+          format: date-time
+          nullable: true
+        headline:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        website_url:
+          type: string
+          nullable: true
+        public_phone:
+          type: string
+          nullable: true
+        public_email:
+          type: string
+          nullable: true
+        public_address:
+          type: string
+          nullable: true
+        service_categories:
+          type: array
+          items:
+            type: string
+        opening_hours:
+          type: object
+          additionalProperties: true
+          nullable: true
+        completion:
+          $ref: '#/components/schemas/ProfileCompletion'
+
+    ProfilePatch:
+      type: object
+      description: Partial update; all fields optional.
+      properties:
+        headline:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        website_url:
+          type: string
+          nullable: true
+        public_phone:
+          type: string
+          nullable: true
+        public_email:
+          type: string
+          nullable: true
+        public_address:
+          type: string
+          nullable: true
+        service_categories:
+          type: array
+          items:
+            type: string
+        opening_hours:
+          type: object
+          additionalProperties: true
+          nullable: true
+
+    ProfileCompletion:
+      type: object
+      required: [percent, sections_completed, total_sections]
+      properties:
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        total_sections:
+          type: integer
+          minimum: 1
+        sections_completed:
+          type: array
+          items:
+            type: string
+          description: Section identifiers completed, e.g. basics/contact/location.
+
