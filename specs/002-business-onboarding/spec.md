@@ -1,6 +1,6 @@
 # Feature Specification: Business Onboarding
 
-**Feature Branch**: `001-business-onboarding`  
+**Feature Branch**: `002-business-onboarding`  
 **Created**: 2026-01-14  
 **Status**: Draft  
 **Input**: User description: "Business Onboarding allows a logged-in user to claim a registered business and set up its public profile step by step. The goal is to turn an existing business record into a trusted, owned, and discoverable business presence on Hubel, without overwhelming the user. Progress is guided, saved gradually, and clearly visible through a profile completion indicator."

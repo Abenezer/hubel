@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-01-14
-**Feature**: [specs/001-business-onboarding/spec.md](specs/001-business-onboarding/spec.md)
+**Feature**: [specs/002-business-onboarding/spec.md](specs/002-business-onboarding/spec.md)
 
 ## Content Quality
 
