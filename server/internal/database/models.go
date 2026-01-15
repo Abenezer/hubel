@@ -23,3 +23,44 @@ type Business struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
+
+type Membership struct {
+	ID         pgtype.UUID        `json:"id"`
+	BusinessID pgtype.UUID        `json:"business_id"`
+	UserID     string             `json:"user_id"`
+	Role       string             `json:"role"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type MembershipClaim struct {
+	ID               pgtype.UUID        `json:"id"`
+	BusinessID       pgtype.UUID        `json:"business_id"`
+	RequesterUserID  string             `json:"requester_user_id"`
+	Status           string             `json:"status"`
+	RequestedAt      pgtype.Timestamptz `json:"requested_at"`
+	ReviewedAt       pgtype.Timestamptz `json:"reviewed_at"`
+	ReviewedByUserID pgtype.Text        `json:"reviewed_by_user_id"`
+	RejectionReason  pgtype.Text        `json:"rejection_reason"`
+	RevokedAt        pgtype.Timestamptz `json:"revoked_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Profile struct {
+	BusinessID                  pgtype.UUID        `json:"business_id"`
+	PublishStatus               string             `json:"publish_status"`
+	PublishedAt                 pgtype.Timestamptz `json:"published_at"`
+	Headline                    pgtype.Text        `json:"headline"`
+	Description                 pgtype.Text        `json:"description"`
+	WebsiteUrl                  pgtype.Text        `json:"website_url"`
+	PublicPhone                 pgtype.Text        `json:"public_phone"`
+	PublicEmail                 pgtype.Text        `json:"public_email"`
+	PublicAddress               pgtype.Text        `json:"public_address"`
+	ServiceCategories           []string           `json:"service_categories"`
+	OpeningHours                []byte             `json:"opening_hours"`
+	CompletionPercent           int32              `json:"completion_percent"`
+	CompletionSectionsCompleted []string           `json:"completion_sections_completed"`
+	CompletionUpdatedAt         pgtype.Timestamptz `json:"completion_updated_at"`
+	CreatedAt                   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamptz `json:"updated_at"`
+}

@@ -2,13 +2,15 @@
 
 ## Overview
 
-The Hubel Business Registry API is the authoritative backend service for business identity data.
-It provides:
+The Hubel Business Registry API is the authoritative backend service for
+business identity data and onboarding flows. It provides:
 
 - Exact TIN lookup for verification
 - Fuzzy name-based search via Typesense
 - CRUD operations for business records
 - High-throughput bulk import of official business data
+- Business membership and claims (onboarding)
+- Editable public business profiles with completion + publish gating
 
 This service is implemented in Go 1.25+ and is designed as a read-heavy, low-latency registry
 backed by PostgreSQL and Typesense.
@@ -20,7 +22,7 @@ backed by PostgreSQL and Typesense.
 ### Components
 
 - **API Server**: Go + Fiber HTTP server (`/api/v1/...` routes)
-- **Database**: PostgreSQL (single `businesses` table + indexes)
+- **Database**: PostgreSQL (registry + onboarding tables)
 - **Search Index**: Typesense collection `businesses` for fuzzy name search
 - **Auth**: TruAuth service via reusable client and Fiber middleware
 - **Migrations**: Goose SQL migrations embedded and executed at startup / via CLI
@@ -61,15 +63,17 @@ server/
 │   │   └── middleware/
 │   │       ├── auth.go        # TruAuth auth middleware
 │   │       └── logging.go     # Structured logging middleware
-│   ├── business/
-│   │   ├── models.go          # Business entity + enums
-│   │   ├── repository.go      # Repository interfaces
+│   ├── business/              # Registry domain (existing)
+│   │   ├── models.go
+│   │   ├── repository.go
 │   │   ├── repository_postgres.go
-│   │   ├── search.go          # Search interface
+│   │   ├── search.go
 │   │   ├── search_typesense.go
-│   │   ├── csv_parser.go      # Bulk import CSV parsing
-│   │   ├── validation.go      # Validation rules
+│   │   ├── csv_parser.go
+│   │   ├── validation.go
 │   │   └── validation_test.go
+│   ├── membership/            # NEW: claim/ownership domain (onboarding)
+│   ├── profile/               # NEW: onboarding profile domain
 │   ├── config/
 │   │   └── config.go          # Env-based configuration loading
 │   └── database/
@@ -304,4 +308,3 @@ golangci-lint run
 
 Performance and behavior targets are defined in the feature spec under
 `specs/001-business-registry-backend/spec.md`.
-

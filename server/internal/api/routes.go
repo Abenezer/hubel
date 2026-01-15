@@ -30,6 +30,8 @@ func SetupRoutes(
 
 	// Initialize handlers
 	businessHandler := handlers.NewBusinessHandler(businessRepo, businessSearch)
+	claimsHandler := handlers.NewClaimsHandler()
+	profileHandler := handlers.NewProfileHandler()
 
 	// Business routes
 	businesses := api.Group("/businesses")
@@ -54,4 +56,24 @@ func SetupRoutes(
 	authGroup.Delete("/:id", businessHandler.DeleteBusiness)
 
 	authGroup.Post("/bulk-import", businessHandler.BulkImportBusinesses)
+
+	// Onboarding claim + profile endpoints (authenticated via dual-mode auth)
+	onboardingGroup := businesses.Group("")
+	onboardingGroup.Use(middleware.AuthMiddleware(truAuthClient))
+
+	// Claim endpoints
+	onboardingGroup.Post("/:businessId/claim", claimsHandler.RequestClaim)
+
+	// Profile endpoints
+	onboardingGroup.Get("/:businessId/profile", profileHandler.GetProfile)
+	onboardingGroup.Patch("/:businessId/profile", profileHandler.PatchProfile)
+	onboardingGroup.Get("/:businessId/profile/completion", profileHandler.GetCompletion)
+	onboardingGroup.Post("/:businessId/profile/publish", profileHandler.PublishProfile)
+
+	// Admin-only claim review endpoints
+	admin := api.Group("/admin")
+	adminClaims := admin.Group("/claims")
+	adminClaims.Use(middleware.AuthMiddleware(truAuthClient))
+	adminClaims.Use(middleware.RequireRole("admin"))
+	adminClaims.Post("/:claimId/review", claimsHandler.ReviewClaim)
 }

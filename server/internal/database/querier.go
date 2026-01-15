@@ -14,11 +14,35 @@ type Querier interface {
 	BulkCreateBusinesses(ctx context.Context, arg []BulkCreateBusinessesParams) (int64, error)
 	CountBusinesses(ctx context.Context, arg CountBusinessesParams) (int64, error)
 	CreateBusiness(ctx context.Context, arg CreateBusinessParams) (Business, error)
+	CreateMembership(ctx context.Context, arg CreateMembershipParams) (Membership, error)
+	CreateMembershipClaim(ctx context.Context, arg CreateMembershipClaimParams) (MembershipClaim, error)
+	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
+	DeleteMembership(ctx context.Context, id pgtype.UUID) error
+	DeleteMembershipClaim(ctx context.Context, id pgtype.UUID) error
+	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
+	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
 	GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business, error)
 	GetBusinessByTIN(ctx context.Context, tin string) (Business, error)
+	GetMembershipByBusinessAndUser(ctx context.Context, arg GetMembershipByBusinessAndUserParams) (Membership, error)
+	GetMembershipByID(ctx context.Context, id pgtype.UUID) (Membership, error)
+	GetMembershipClaimByBusinessID(ctx context.Context, businessID pgtype.UUID) (MembershipClaim, error)
+	GetMembershipClaimByID(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)
+	GetMembershipClaimsByRequester(ctx context.Context, requesterUserID string) ([]MembershipClaim, error)
+	GetMembershipClaimsByStatus(ctx context.Context, status string) ([]MembershipClaim, error)
+	GetMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) ([]Membership, error)
+	GetMembershipsByBusinessAndRole(ctx context.Context, arg GetMembershipsByBusinessAndRoleParams) ([]Membership, error)
+	GetMembershipsByUser(ctx context.Context, userID string) ([]Membership, error)
+	GetProfileByBusinessID(ctx context.Context, businessID pgtype.UUID) (Profile, error)
+	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
 	ListBusinesses(ctx context.Context, arg ListBusinessesParams) ([]Business, error)
+	RevokeMembershipClaim(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)
 	SoftDeleteBusiness(ctx context.Context, id pgtype.UUID) error
 	UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) (Business, error)
+	UpdateMembershipClaimStatus(ctx context.Context, arg UpdateMembershipClaimStatusParams) (MembershipClaim, error)
+	UpdateMembershipRole(ctx context.Context, arg UpdateMembershipRoleParams) (Membership, error)
+	UpdateProfileCompletion(ctx context.Context, arg UpdateProfileCompletionParams) (Profile, error)
+	UpdateProfilePublishStatus(ctx context.Context, arg UpdateProfilePublishStatusParams) (Profile, error)
+	UpsertProfile(ctx context.Context, arg UpsertProfileParams) (Profile, error)
 }
 
 var _ Querier = (*Queries)(nil)

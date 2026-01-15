@@ -18,9 +18,11 @@ type HTTPClient interface {
 
 // Error constants
 var (
-	ErrNetworkError  = &TruAuthError{Code: "NETWORK_ERROR", Message: "Network error while connecting to TruAuth"}
-	ErrInvalidAPIKey = &TruAuthError{Code: "INVALID_API_KEY", Message: "Invalid API key"}
-	ErrExpiredAPIKey = &TruAuthError{Code: "EXPIRED_API_KEY", Message: "API key has expired"}
+	ErrNetworkError    = &TruAuthError{Code: "NETWORK_ERROR", Message: "Network error while connecting to TruAuth"}
+	ErrInvalidAPIKey   = &TruAuthError{Code: "INVALID_API_KEY", Message: "Invalid API key"}
+	ErrExpiredAPIKey   = &TruAuthError{Code: "EXPIRED_API_KEY", Message: "API key has expired"}
+	ErrInvalidSession  = &TruAuthError{Code: "INVALID_SESSION", Message: "Invalid session"}
+	ErrExpiredSession  = &TruAuthError{Code: "EXPIRED_SESSION", Message: "Session has expired"}
 )
 
 // TruAuthError represents a TruAuth-specific error
@@ -167,5 +169,58 @@ func (c *Client) validateWithTruAuth(ctx context.Context, apiKey string) (*UserI
 	default:
 		log.Error().Int("status_code", resp.StatusCode).Msg("TruAuth unexpected response")
 		return nil, fmt.Errorf("TruAuth validation failed with status %d", resp.StatusCode)
+	}
+}
+
+// GetSession retrieves session information from TruAuth
+func (c *Client) GetSession(ctx context.Context, cookieHeader string) (*SessionIdentity, error) {
+	url := fmt.Sprintf("%s/api/auth/get-session", c.baseURL)
+
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Forward the Cookie header exactly as received
+	req.Header.Set("Cookie", cookieHeader)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		log.Error().Err(err).Msg("TruAuth session network error")
+		return nil, ErrNetworkError
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Error().Err(closeErr).Msg("failed to close TruAuth session response body")
+		}
+	}()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var session SessionIdentity
+		if err := json.NewDecoder(resp.Body).Decode(&session); err != nil {
+			log.Error().Err(err).Msg("Failed to decode TruAuth session response")
+			return nil, fmt.Errorf("invalid session response format: %w", err)
+		}
+		
+		// Convert session to UserIdentity format
+		return &SessionIdentity{
+			TruAuthUserID: session.TruAuthUserID,
+			Email:         session.Email,
+			Roles:         session.Roles,
+			Permissions:   session.Permissions,
+		}, nil
+
+	case http.StatusUnauthorized:
+		log.Warn().Msg("TruAuth returned 401 - invalid session")
+		return nil, ErrInvalidSession
+
+	case http.StatusForbidden:
+		log.Warn().Msg("TruAuth returned 403 - expired session")
+		return nil, ErrExpiredSession
+
+	default:
+		log.Error().Int("status_code", resp.StatusCode).Msg("TruAuth session unexpected response")
+		return nil, fmt.Errorf("TruAuth session validation failed with status %d", resp.StatusCode)
 	}
 }

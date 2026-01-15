@@ -76,6 +76,7 @@ func main() {
 		ReadTimeout:           cfg.ReadTimeout,
 		WriteTimeout:          cfg.WriteTimeout,
 		DisableStartupMessage: true,
+		ErrorHandler:          api.ErrorHandler,
 	})
 
 	// Health check handler

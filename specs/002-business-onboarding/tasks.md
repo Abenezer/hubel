@@ -40,17 +40,17 @@ Every task MUST follow:
 
 **Purpose**: Establish `/web` workspace, confirm repo tooling, and create skeleton backend domains per [`specs/002-business-onboarding/plan.md`](specs/002-business-onboarding/plan.md).
 
-- [ ] T001 Create Next.js workspace skeleton under `web/` (App Router) in `web/package.json`
-- [ ] T002 Configure TypeScript + Next.js baseline config in `web/tsconfig.json`
-- [ ] T003 [P] Add frontend lint/format tooling in `web/.eslintrc.*` and `web/.prettierrc*`
-- [ ] T004 [P] Add `web/` environment samples and local docs in `web/.env.example` and `web/README.md`
-- [ ] T005 [P] Add HeroUI dependencies and baseline provider setup in `web/src/app/layout.tsx`
-- [ ] T006 [P] Add motion/animation dependency (Framer Motion per research) in `web/package.json`
-- [ ] T007 Create onboarding route group skeleton in `web/src/app/(onboarding)/onboarding/page.tsx`
-- [ ] T008 Create dashboard route skeleton in `web/src/app/(onboarding)/dashboard/page.tsx`
+- [X] T001 Create Next.js workspace skeleton under `web/` (App Router) in `web/package.json`
+- [X] T002 Configure TypeScript + Next.js baseline config in `web/tsconfig.json`
+- [X] T003 [P] Add frontend lint/format tooling in `web/.eslintrc.*` and `web/.prettierrc*`
+- [X] T004 [P] Add `web/` environment samples and local docs in `web/.env.example` and `web/README.md`
+- [X] T005 [P] Add HeroUI dependencies and baseline provider setup in `web/src/app/layout.tsx`
+- [X] T006 [P] Add motion/animation dependency (Framer Motion per research) in `web/package.json`
+- [X] T007 Create onboarding route group skeleton in `web/src/app/(onboarding)/onboarding/page.tsx`
+- [X] T008 Create dashboard route skeleton in `web/src/app/(onboarding)/dashboard/page.tsx`
 
-- [ ] T009 Create backend domain packages for membership + profile in `server/internal/membership/doc.go` and `server/internal/profile/doc.go`
-- [ ] T010 [P] Add a backend development note for new domains in `server/README.md`
+- [X] T009 Create backend domain packages for membership + profile in `server/internal/membership/doc.go` and `server/internal/profile/doc.go`
+- [X] T010 [P] Add a backend development note for new domains in `server/README.md`
 
 ---
 
@@ -62,35 +62,35 @@ Every task MUST follow:
 
 ### Contracts & consistency gates (must be resolved before implementation)
 
-- [ ] T011 Verify contracts cover acceptance needs; document/patch gaps in `specs/002-business-onboarding/contracts/openapi.yaml`
-- [ ] T012 [P] Define canonical profile completion sections (IDs + required fields) in `server/internal/profile/completion.go`
+- [x] T011 Verify contracts cover acceptance needs; document/patch gaps in `specs/002-business-onboarding/contracts/openapi.yaml`
+- [x] T012 [P] Define canonical profile completion sections (IDs + required fields) in `server/internal/profile/completion.go`
 
 ### Database & SQLC foundations
 
-- [ ] T013 Add Postgres migrations for membership tables in `server/internal/database/migrations/002_create_membership_claims_table.sql` and `server/internal/database/migrations/003_create_memberships_table.sql`
-- [ ] T014 Add Postgres migration for profiles table in `server/internal/database/migrations/004_create_profiles_table.sql`
-- [ ] T015 [P] Add SQLC queries for claims in `server/internal/database/queries/membership_claims.sql`
-- [ ] T016 [P] Add SQLC queries for memberships in `server/internal/database/queries/memberships.sql`
-- [ ] T017 [P] Add SQLC queries for profiles in `server/internal/database/queries/profiles.sql`
-- [ ] T018 Regenerate SQLC outputs and verify compilation in generated files under `server/internal/database/*.sql.go`
-- [ ] T019 Ensure migration + sqlc commands are discoverable/consistent in `server/Makefile`
+- [x] T013 Add Postgres migrations for membership tables in `server/internal/database/migrations/002_create_membership_claims_table.sql` and `server/internal/database/migrations/003_create_memberships_table.sql`
+- [x] T014 Add Postgres migration for profiles table in `server/internal/database/migrations/004_create_profiles_table.sql`
+- [x] T015 [P] Add SQLC queries for claims in `server/internal/database/queries/membership_claims.sql`
+- [x] T016 [P] Add SQLC queries for memberships in `server/internal/database/queries/memberships.sql`
+- [x] T017 [P] Add SQLC queries for profiles in `server/internal/database/queries/profiles.sql`
+- [x] T018 Regenerate SQLC outputs and verify compilation in generated files under `server/internal/database/*.sql.go`
+- [x] T019 Ensure migration + sqlc commands are discoverable/consistent in `server/Makefile`
 
 ### Backend auth + authorization boundary (dual-mode)
 
-- [ ] T020 Implement session-cookie auth middleware (TruAuth get-session) in `server/internal/api/middleware/session_auth.go`
-- [ ] T021 Implement identity resolution/linking (truauth_user_id then email) for session auth in `server/internal/api/middleware/session_auth.go`
-- [ ] T022 Integrate dual auth modes (API key + session) into request context in [`AuthMiddleware()`](server/internal/api/middleware/auth.go:20)
-- [ ] T023 Add membership authorization helpers (isOwner / canEditProfile / canPublish) in `server/internal/membership/authorize.go`
+- [x] T020 Implement session-cookie auth middleware (TruAuth get-session) in `server/internal/api/middleware/session_auth.go`
+- [x] T021 Implement identity resolution/linking (truauth_user_id then email) for session auth in `server/internal/api/middleware/session_auth.go`
+- [x] T022 Integrate dual auth modes (API key + session) into request context in [`AuthMiddleware()`](server/internal/api/middleware/auth.go:20)
+- [x] T023 Add membership authorization helpers (isOwner / canEditProfile / canPublish) in `server/internal/membership/authorize.go`
 
 ### Shared API wiring
 
-- [ ] T024 Add route registrations for new onboarding endpoints in `server/internal/api/routes.go`
-- [ ] T025 Standardize error mapping for claim/profile domains in `server/internal/api/error_handler.go`
+	- [x] T024 Add route registrations for new onboarding endpoints in `server/internal/api/routes.go`
+	- [x] T025 Standardize error mapping for claim/profile domains in `server/internal/api/error_handler.go`
 
 ### Frontend shared foundation (thin proxy + typed client)
 
-- [ ] T026 Create backend API base client wrapper in `web/src/services/hubelClient.ts`
-- [ ] T027 [P] Add BFF proxy conventions + env wiring in `web/src/lib/env.ts`
+	- [x] T026 Create backend API base client wrapper in `web/src/services/hubelClient.ts`
+	- [x] T027 [P] Add BFF proxy conventions + env wiring in `web/src/lib/env.ts`
 
 **Checkpoint**: Foundation ready — user story implementation can now begin in parallel.
 
@@ -328,4 +328,3 @@ In parallel:
 3. Deliver US3 → validate
 4. Deliver US4 → validate
 5. Finish with Polish & cross-cutting concerns
-

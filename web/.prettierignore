@@ -1,0 +1,15 @@
+# Folders that should never be formatted
+node_modules/
+.next/
+out/
+build/
+coverage/
+
+# Lockfiles
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Vercel deployment metadata
+.vercel/
+
