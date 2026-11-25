@@ -5,6 +5,117 @@
 **Feature area:** Business Registry (backend), new `crawler` process  
 **Approach chosen:** B — survey first, then a budgeted background sweep, with cache-through on lookup misses.
 
+**Revision 2026-11-25 — shared ingestion spine.** This design now delivers etrade as one `Source` in the multi-source crawler defined by `docs/superpowers/specs/2026-11-25-addisbiz-directory-ingestion-design.md`. The shared package owns fetching, publishing, identity resolution, field authority, provenance, conflicts, and budgets. Etrade owns only its portal client, survey/ranges/probes, and mapping. Sections below are amended; where this document conflicts with §0, §0 wins.
+
+---
+
+## 0. Shared ingestion spine
+
+Hubel has more than one acquisition source. AddisBiz (a public directory) and etrade (the government registry) must land in the same canonical business rows, with provenance and a defined winner when they disagree. Etrade is source #2, not a standalone pipeline.
+
+### 0.1 One binary, many sources
+
+`server/cmd/crawler` is a source registry with a uniform command grammar:
+
+```bash
+crawler run        --source etrade [--mode survey|sweep] [--resume] [--max-requests N]
+crawler survey     --source etrade [--seed] [--samples N]
+crawler status     --source etrade [--json]
+crawler retry      --source etrade [--run <id>]
+crawler revalidate --source etrade
+crawler reindex    --source etrade
+```
+
+Advisory locks are **per source**, not one global lock. The shared request budget is per UTC day per source.
+
+### 0.2 Source boundary
+
+```go
+type Source interface {
+    Name() string
+    Run(ctx context.Context, deps Deps) error
+}
+
+type Deps struct {
+    Fetch   Fetcher
+    Publish Publisher
+    Store   Store
+    Log     zerolog.Logger
+    Config  Config
+}
+```
+
+Etrade implements `Source` directly because its work is candidate-space, not page-space: survey → ranges → TINs, with `1 + N` HTTP requests per business. It calls `deps.Fetch` (shared rate limit, retries, TLS, budget) and `deps.Publish` (shared identity/authority), and never opens its own HTTP client or writes `businesses` directly. AddisBiz uses the shared `pagecrawl` driver instead; both end at the same publisher.
+
+Package layout:
+
+```
+server/internal/ingest/
+  source.go              Source, Deps, Record, Phone
+  fetch/                 shared HTTP policy, robots, limiter, budget
+  publish/               source records, identity, field authority, conflicts, merge
+  identity/              normalization, blocking, scoring, review
+  pagecrawl/             generic page queue (AddisBiz)
+  sources/addisbiz/
+  sources/etrade/        portal client, mapper, survey, ranges, probes
+  store/                 shared queries
+```
+
+The old `server/internal/registry` package is not created; etrade code lives under `internal/ingest/sources/etrade`, and shared code under `internal/ingest`.
+
+### 0.3 Shared data model
+
+These tables are owned by the shared spine and defined in the AddisBiz design:
+
+- `source_registry(source, trust_rank, kind, enabled)` — ranks: owner 10, etrade 20, manual 30, addisbiz 40.
+- `business_sources(business_id, source, rank, link_method, confidence, ...)` — one canonical business, many contributors.
+- `business_source_records(source, kind, external_key, tin, business_id, payload, ...)` — etrade uses `source='etrade'`, `kind='registration'|'license'`, `tin` populated.
+- `business_field_provenance(business_id, field, source, ...)`.
+- `business_conflicts(...)`, `business_match_candidates(...)`, `business_merges(...)`, `businesses.merged_into`.
+- `crawl_usage(day, source, http_requests, details)` — shared day budget.
+- `business_phones(business_id, source, kind, number, ...)`, `business_categories(...)`.
+
+Etrade-specific tables are prefixed and stay source-local:
+
+- `etrade_tin_probes`
+- `etrade_crawl_ranges`
+- `etrade_tin_fetch_jobs`
+- `etrade_crawl_state`
+- `etrade_survey_samples`
+
+No shared table is duplicated in the etrade package.
+
+### 0.4 Publisher and conflicts
+
+Every etrade outcome is a `Record` handed to `deps.Publish`. The publisher:
+
+1. Upserts `business_source_records(source='etrade', kind, external_key)`.
+2. Resolves identity: exact TIN first; otherwise phone/domain/name blocking. High confidence auto-links; 0.70–0.90 creates a separate row and a review candidate.
+3. Applies fields by authority. Etrade rank 20 beats `manual` (30) and `addisbiz` (40) for legal fields; owner-verified fields (rank 10) are never overwritten.
+4. Keeps all phones/categories per source; primary phone is chosen by rank then recency.
+5. Writes provenance and conflicts for every disagreement.
+6. Indexes Typesense after commit.
+
+The old rule "never overwrite `data_source='manual'`" is replaced by this field-level matrix. A manual row can accept etrade's TIN, legal name, and licence status while keeping manual contact data. An owner-verified field is never changed automatically.
+
+Etrade's legal name handling: `registered_name` = `BusinessName`; `trade_name` = `TradeName` when present; `registered_name_am` = `BusinessNameAmh`. If the row originated from AddisBiz, the directory name is retained as `trade_name` when etrade has no trade name.
+
+### 0.5 API
+
+`GET /businesses/tin/{tin}` returns the canonical business plus its licences. It also returns `sources` (e.g. `["addisbiz","etrade"]`) and `data_source` as the **origin** (`addisbiz` is possible), not "the only source". Directory-only rows have `tin: null` and are not addressable by TIN.
+
+### 0.6 What changes in the rest of this document
+
+- §8 architecture → shared spine diagram.
+- §9.1 `businesses` → only etrade-specific columns; shared relaxations are already applied by the AddisBiz migration.
+- §9.3 `business_source_records` → shared shape with `source` and nullable `tin`.
+- §9.7 `crawl_usage` → shared table, per source.
+- §10 portal client → lives under `internal/ingest/sources/etrade` and uses the shared fetcher's TLS config.
+- §12 conflict rules → field authority from §0.4.
+- §13 API → `sources` array and origin semantics.
+- §14–15 config/ops → `CRAWLER_*` shared, `ETRADE_*` source-specific, per-source lock.
+- The plan is revised to the same shape.
+
 ---
 
 ## 1. Intent
@@ -39,6 +150,8 @@ The worker must be able to stop and restart without re-probing TINs it has alrea
 7. Keep the crawler polite: one in-flight request by default, a daily budget, backoff, and a kill switch.
 8. Keep provenance: raw official payloads, fetch time, source registration number, and a clear `data_source` on every record.
 9. Populate the existing search index and claim flow with scraped records.
+10. Publish through the shared multi-source spine, so etrade can link to AddisBiz/manual rows and both sources contribute to one canonical business.
+11. Never overwrite owner-verified fields; resolve cross-source disagreements by field authority and record them.
 
 ## 4. Non-goals
 
@@ -126,7 +239,7 @@ Walk `0000000000` → `9999999999` with a persisted cursor and a probe table, as
 
 ### B. Survey, then budgeted sweep, plus cache-through (chosen)
 
-1. **Survey:** probe a bounded sample across the space, measure hit rates and 417 behaviour, and seed `crawl_ranges` with dense blocks.
+1. **Survey:** probe a bounded sample across the space, measure hit rates and 417 behaviour, and seed `etrade_crawl_ranges` with dense blocks.
 2. **Sweep:** a background worker walks those ranges with a persisted cursor, a daily TIN budget, and a stop rule for sparse stretches.
 3. **Cache-through:** any lookup miss enqueues a priority fetch, so real demand is always served ahead of the background walk. Waiting is opt-in; existing callers keep 200/404.
 
@@ -159,16 +272,20 @@ No background sweep; fetch only when the app asks.
                     │  businesses                   │
                     │  business_licenses            │
                     │  business_source_records      │
-                    │  tin_probes                   │
-                    │  tin_fetch_jobs               │
-                    │  crawl_ranges / usage / state │
+                    │  business_sources             │
+                    │  field provenance / conflicts │
+                    │  etrade_tin_probes            │
+                    │  etrade_tin_fetch_jobs        │
+                    │  etrade_crawl_ranges / state  │
+                    │  crawl_usage (shared)         │
                     └──────────────┬───────────────┘
                                    │ read/write
                                    ▼
                     ┌──────────────────────────────┐
-                    │ crawler (separate binary)     │
-                    │  survey | run | status        │
-                    │  one in-flight request        │
+                    │ crawler (shared binary)       │
+                    │  sources: addisbiz | etrade   │
+                    │  shared Fetch + Publish       │
+                    │  per-source advisory lock     │
                     └──────────────┬───────────────┘
                                    │ HTTPS, 1 req/s
                                    ▼
@@ -180,6 +297,7 @@ No background sweep; fetch only when the app asks.
 - The API never calls the portal directly. It reads Postgres and, on a miss, inserts a job.
 - The crawler is the only portal client. It owns the rate limiter, budget, retry policy, and cursor.
 - The crawler and API share one Postgres. No second database.
+- Etrade is one `Source` in the shared crawler; AddisBiz is another. Both publish through the same identity/authority pipeline (§0).
 
 ---
 
@@ -189,24 +307,17 @@ All migrations are additive except for the `businesses` relaxations noted below.
 
 ### 9.1 `businesses` (existing, altered)
 
-Changes:
+The shared migration defined by the AddisBiz design lands first and already applies: nullable `tin`/`registration_date`, `address` default `''`, dropped `chk_contact_method`, `contact_phone VARCHAR(50)`, `registered_name`/`trade_name` widened to 512, `website`, `data_source` with `('manual','addisbiz','etrade')`, `source_synced_at`, `quality_flags`, `merged_into`, `'other'` business type, `'unknown'` status, and the three etrade legal columns below (so the shared publisher compiles before etrade lands).
 
-- `address TEXT NOT NULL DEFAULT ''` — scraped records may have no address; empty is honest.
-- Drop `chk_contact_method` — scraped records may have no phone or email. The admin create path still validates at least one contact in Go.
-- `contact_phone VARCHAR(50)` (was 20).
-- `registered_name VARCHAR(512)`, `trade_name VARCHAR(512)` (government names can be long).
-- Add `registered_name_am VARCHAR(512)`.
-- Add `data_source VARCHAR(20) NOT NULL DEFAULT 'manual' CHECK (data_source IN ('manual','etrade'))`.
-- Add `source_synced_at TIMESTAMPTZ`.
-- Add `source_reg_no VARCHAR(100)`.
-- Add `quality_flags JSONB NOT NULL DEFAULT '{}'`.
-- Add `paid_up_capital NUMERIC(18,2)` for the registration's `PaidUpCapital`.
-- Add `'other'` to `chk_business_type`.
-- Add `'unknown'` to `chk_operational_status`.
+Etrade's migration verifies/creates these with `IF NOT EXISTS`:
+
+- `registered_name_am VARCHAR(512)` — `BusinessNameAmh`.
+- `source_reg_no VARCHAR(100)` — registration number.
+- `paid_up_capital NUMERIC(18,2)` — `PaidUpCapital`.
 
 Why: a scraped record is still a first-class business that can be searched and claimed, but it may be partial. The alternative — a second canonical table — forces every lookup, claim, and search path to union two sources.
 
-Existing rows keep `data_source='manual'` and are never overwritten by the crawler.
+`data_source` is the **origin** of the canonical row, not its sole owner. A row can originate in AddisBiz and later receive etrade's TIN/legal name; `business_sources` records both. Existing manual rows are not wholesale-overwritten; field authority (§0.4) decides what etrade may update.
 
 ### 9.2 `business_licenses` (new)
 
@@ -233,25 +344,30 @@ Indexes: `business_id`, `license_number`, `renewed_to`.
 
 A row is created from the registration summary even when the detail call has not succeeded yet; `detail_fetched_at` records whether the address/phone/status fields are populated. This lets a TIN be committed productively while licence detail is retried.
 
-### 9.3 `business_source_records` (new)
+### 9.3 `business_source_records` (shared, new)
 
-Raw official payloads for provenance and remapping.
+This is the shared provenance table defined in the AddisBiz design; etrade does **not** define its own. Etrade rows use `source='etrade'`, `kind IN ('registration','license')`, `external_key` = `RegNo` or `MainGuid`/`LicenceNumber`, and a populated `tin`.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | BIGSERIAL PK | |
-| `tin` | CHAR(10) | |
-| `kind` | TEXT CHECK (`registration`,`license`) | |
-| `external_key` | TEXT | `RegNo` or `MainGuid`/`LicenceNumber` |
+| `source` | TEXT NOT NULL | `etrade` |
+| `kind` | TEXT NOT NULL | `registration`, `license` |
+| `external_key` | TEXT NOT NULL | `RegNo` or `MainGuid`/`LicenceNumber` |
+| `tin` | CHAR(10) NULL | indexed for cross-source lookup |
+| `business_id` | UUID NULL FK → `businesses.id` | set by the publisher |
+| `source_url` | TEXT NOT NULL | |
 | `payload` | JSONB NOT NULL | photos stripped |
-| `payload_hash` | TEXT | SHA-256 of canonicalized payload |
+| `payload_hash` | TEXT NOT NULL | SHA-256 of canonicalized payload |
+| `publish_status` | TEXT NOT NULL | shared enum |
 | `first_seen_at`, `last_seen_at` | TIMESTAMPTZ | |
+| `applied_at`, `indexed_at` | TIMESTAMPTZ | |
 
-Unique `(tin, kind, external_key)`. Keep the latest payload; no history in v1.
+Unique `(source, kind, external_key)`; index `(source, tin)`. Keep the latest payload; no history in v1. The shared publisher writes the canonical business, identity/provenance, and the registration source record. The etrade store writes licence and manager rows, and licence-level source records (`kind='license'`), after `Publish` returns the business ID.
 
-### 9.4 `tin_probes` (new)
+### 9.4 `etrade_tin_probes` (source-local, new)
 
-The answer to "have we tried this TIN, and what happened?"
+The answer to "have we tried this TIN, and what happened?" This is etrade state, not shared identity state.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -278,7 +394,7 @@ Rules:
 - Every committed outcome advances the range cursor, so a permanently failing TIN cannot stall the sweep.
 - `revalidate` enqueues any TIN whose `next_attempt_at <= now`, whatever its status.
 
-### 9.5 `crawl_ranges` (new)
+### 9.5 `etrade_crawl_ranges` (source-local, new)
 
 The persisted work plan and cursor.
 
@@ -294,7 +410,7 @@ The persisted work plan and cursor.
 | `probe_count`, `hit_count` | BIGINT | reporting |
 | `created_at`, `updated_at` | TIMESTAMPTZ | |
 
-### 9.6 `tin_fetch_jobs` (new)
+### 9.6 `etrade_tin_fetch_jobs` (source-local, new)
 
 Priority work from the API.
 
@@ -307,13 +423,13 @@ Priority work from the API.
 | `attempts` | INT | |
 | `last_error` | TEXT | |
 
-The worker claims the oldest queued job before touching `crawl_ranges`.
+The worker claims the oldest queued job before touching `etrade_crawl_ranges`.
 
-### 9.7 `crawl_usage`, `crawl_state`, `crawl_survey_samples` (new)
+### 9.7 Shared `crawl_usage`, source-local `etrade_crawl_state` and `etrade_survey_samples` (new)
 
-- `crawl_usage(day DATE PK, tin_lookups INT, license_lookups INT, http_requests INT)` — daily budget accounting.
-- `crawl_state(id SMALLINT PK DEFAULT 1, mode TEXT, last_seen TIMESTAMPTZ, current_tin CHAR(10), note TEXT)` — heartbeat for the status endpoint.
-- `crawl_survey_samples(block_start BIGINT, tin CHAR(10), http_status INT, hit BOOL, sampled_at TIMESTAMPTZ)` — survey evidence.
+- `crawl_usage(day DATE, source TEXT, http_requests BIGINT, details JSONB, updated_at TIMESTAMPTZ)` — shared daily budget, primary key `(day, source)`. Etrade writes `source='etrade'` and `details = {"tin_lookups":N,"license_lookups":M}`; AddisBiz writes its own row.
+- `etrade_crawl_state(id SMALLINT PK DEFAULT 1, mode TEXT, last_seen TIMESTAMPTZ, current_tin CHAR(10), note TEXT)` — heartbeat for the status endpoint.
+- `etrade_survey_samples(block_start BIGINT, tin CHAR(10), http_status INT, hit BOOL, sampled_at TIMESTAMPTZ)` — survey evidence.
 
 ### 9.8 `business_managers` (new)
 
@@ -354,7 +470,8 @@ Claim state is a relationship, not a stored category and not a partition key.
 | Concept | Lives in | Changes when |
 |---|---|---|
 | Government record | `businesses`, `business_licenses`, `business_managers` | crawler refresh |
-| Provenance | `businesses.data_source` (`manual`/`etrade`) | set once |
+| Provenance | `business_sources`, `business_field_provenance`, `business_source_records` | every link/apply |
+| Origin | `businesses.data_source` (`manual`/`addisbiz`/`etrade`) | set at creation, never changed by a later source |
 | Ownership | `memberships` (`role='owner'`) | claim approved |
 | Claim request | `membership_claims` | claim workflow |
 | Public profile | `profiles` | owner edits / publishes |
@@ -385,20 +502,20 @@ Add `idx_memberships_business_role ON memberships(business_id, role)` so the `EX
 - Do not partition `businesses` by claim state. A claim would move a row between partitions, every query would need to union partitions, and the unique TIN index would be harder to enforce.
 - Partition only on stable keys, and only after measurement:
   - `business_source_records` by `fetched_at` month (append-only, largest table), with old partitions archived.
-  - `tin_probes` by TIN prefix if it grows past ~100M rows.
+  - `tin_probes` by TIN prefix if it grows past ~100M rows. (Table is `etrade_tin_probes`.)
   - `businesses` by `HASH(id)` only if it grows past ~50M rows.
 - Revalidate claimed businesses less often (`CLAIMED_RECHECK_DAYS`, default 30) to avoid rewriting hot rows.
 
 **Search visibility:**
 
 - TIN lookup returns every registry record, claimed or not, with `claim_state`.
-- Name search includes all records by default; each result carries `claim_state`, and published/claimed results rank above unclaimed ones. Set `SEARCH_INCLUDE_UNCLAIMED=false` to hide registry-only rows from public search.
+- Name search follows the shared design: all sources are indexed and labeled by `data_source`/`sources`. Hiding registry-only rows from search is deferred until `claim_state` is part of the shared index; the API still computes `claim_state` for TIN detail responses.
 
 ---
 
 ## 10. Portal client
 
-Package: `server/internal/registry`.
+Package: `server/internal/ingest/sources/etrade`. The HTTP transport is the shared `ingest/fetch` client configured with etrade's base URL, headers, TLS roots, and rate limit. The etrade package owns payload structs, the mapper, survey/ranges, and probes; it does not own the rate limiter or the publisher.
 
 ### 10.1 Requests
 
@@ -423,12 +540,13 @@ Flow for one TIN:
 3. If `204`: mark `absent`.
 4. If `417`: back off without marking the TIN absent.
 5. If `5xx`, timeout, or invalid JSON: retry per policy, then mark `failed`.
+6. On success, map to one `ingest.Record` and call `deps.Publish`; the publisher upserts source records, resolves identity, and applies field authority. After the transaction commits, the worker indexes the canonical business through `ingest.Indexer`. Etrade never writes `businesses` directly.
 
 ### 10.2 Rate limiting
 
 - One in-flight request per process (`ETRADE_MAX_CONCURRENCY=1`).
 - Minimum interval between request starts: `ETRADE_MIN_INTERVAL=1s`.
-- A global Postgres advisory lock prevents two crawler processes from running at once. The API never calls the portal, so it does not need the lock.
+- A per-source Postgres advisory lock prevents two etrade crawler processes from running at once. AddisBiz has its own lock. The API never calls the portal, so it does not need a lock.
 
 ### 10.3 Backoff and circuit breaker
 
@@ -449,35 +567,36 @@ Flow for one TIN:
 
 ### 10.5 Response mapping
 
+Mapping produces one `ingest.Record`; the shared publisher decides which canonical fields it may set.
+
 - Trim names.
-- `registered_name` = `BusinessName`; `registered_name_am` = `BusinessNameAmh`.
-- `trade_name` = primary licence `TradeName`.
-- Address = non-empty parts of `HouseNo, Kebele, Woreda, Zone, Region` joined with `, `.
-- `contact_phone` = `AddressInfo.MobilePhone`, else `RegularPhone`, else manager phone. Store as returned; normalize whitespace only.
-- `contact_email` = null (the portal does not return one).
-- `registration_date` = parsed `RegDate` with layout `1/2/2006` (English mode). If parsing fails, do not promote the business; keep the source record and mark `skipped` with an error.
-- `operational_status` (business-level aggregation):
+- `Record.Name` = `BusinessName`; `Extras["registered_name_am"]` = `BusinessNameAmh`.
+- `Extras["trade_name"]` = primary licence `TradeName`.
+- `Record.Address` = non-empty parts of `HouseNo, Kebele, Woreda, Zone, Region` joined with `, `.
+- `Record.Phones`: `mobile` from `AddressInfo.MobilePhone`, `office` from `RegularPhone`; store as returned, normalize for matching only. `contact_email` is never set (the portal does not return one).
+- `Extras["registration_date"]` = parsed `RegDate` with layout `1/2/2006` (English mode). If parsing fails, do not promote the business; keep the source record and mark `skipped` with an error.
+- `Extras["operational_status"]` (business-level aggregation):
   - any licence has `Status == 1` and `CancellationDate == null` → `active`
   - all licences have `CancellationDate != null` → `closed`
   - other licences exist but none active → `inactive`
   - no licences at all → `unknown`
-- `business_type`:
+- `Extras["business_type"]`:
   - map `LegalCondtion` through `legal_conditions`
   - unknown code → `other`, with `quality_flags.unknown_legal_condition = true`
-- `paid_up_capital` = registration `PaidUpCapital`.
-- Managers: upsert `business_managers` from `AssociateShortInfos` (position, both name fields); never the `Photo`.
+- `Extras["paid_up_capital"]` = registration `PaidUpCapital`.
+- `Extras["managers"]`: from `AssociateShortInfos` (position, both name fields); never the `Photo`.
 - `quality_flags`:
   - `suspicious_name` when the name looks like keyboard/test data (all-consonant short tokens)
   - `missing_address`, `missing_phone`, `no_licenses`
-- Primary licence for `businesses.address` and `contact_phone`: the active licence with the latest `renewed_to`; otherwise the latest licence.
+- Primary licence for `Record.Address` and the primary phone: the active licence with the latest `renewed_to`; otherwise the latest licence.
 - Strip every `Photo` field recursively before persistence.
-- Store `PaidUpCapital` as row capital; store licence `Capital` as licence capital.
+- Store `PaidUpCapital` in `Extras`; store licence `Capital` as licence capital. The publisher writes the canonical row and `business_licenses` is written by the etrade store after `Publish` returns the business ID.
 
 ---
 
 ## 11. Survey phase
 
-Command: `crawler survey [--seed-ranges]`.
+Command: `crawler survey --source etrade [--seed]`.
 
 Purpose: choose where to spend requests instead of guessing.
 
@@ -485,9 +604,9 @@ Purpose: choose where to spend requests instead of guessing.
    `0, 1k, 10k, 100k, 1M, 2M, 5M, 10M, 20M, 50M, 100M, 200M, 500M, 1B, 2B, 5B, 9B`.
    That is ~1,700 requests (~30 minutes at 1 req/s).
 2. Find the boundary between the last dense anchor and the first sparse one with a short binary search (~20 anchors × 30 samples).
-3. Write every sample to `crawl_survey_samples`.
+3. Write every sample to `etrade_survey_samples`.
 4. Print a report: start, hit rate, and recommended range width.
-5. With `--seed-ranges`, insert `crawl_ranges` rows for blocks with a hit rate at or above `SURVEY_MIN_HIT_RATE` (default 0.20), capped at `SURVEY_MAX_RANGE_WIDTH` (default 1,000,000), ordered by estimated yield.
+5. With `--seed`, insert `etrade_crawl_ranges` rows for blocks with a hit rate at or above `SURVEY_MIN_HIT_RATE` (default 0.20), capped at `SURVEY_MAX_RANGE_WIDTH` (default 1,000,000), ordered by estimated yield.
 
 The survey is resumable and counts against the same daily budget. It is a one-off operational step, not part of the steady-state loop. The operator reviews the report before starting the sweep.
 
@@ -497,24 +616,25 @@ The survey is resumable and counts against the same daily budget. It is a one-of
 
 ## 12. Crawl worker
 
-Command: `crawler run`.
+Command: `crawler run --source etrade`.
 
 Loop:
 
-1. Acquire the Postgres advisory lock; exit if another worker holds it.
-2. Write heartbeat (`crawl_state`).
+1. Acquire the **etrade** Postgres advisory lock; exit if another etrade worker holds it. AddisBiz's lock is separate.
+2. Write heartbeat (`etrade_crawl_state`).
 3. Check `CRAWLER_ENABLED`; if false, idle with a heartbeat.
-4. Claim a `tin_fetch_jobs` row (priority work) if any.
-5. Otherwise pick the active/queued `crawl_ranges` row by priority.
+4. Claim an `etrade_tin_fetch_jobs` row (priority work) if any.
+5. Otherwise pick the active/queued `etrade_crawl_ranges` row by priority.
 6. For the next `last_tin`:
-   - If `tin_probes.next_attempt_at > now`, advance the cursor and continue.
-   - Else call the portal (registration + licences).
-   - Commit the registration and every successful licence. If a licence detail fails, keep the summary row with `detail_fetched_at = null`, mark the TIN `partial`, and set `next_attempt_at = now + 6h`.
-   - In one transaction: update `businesses`, `business_licenses`, `business_managers`, `business_source_records`, `tin_probes`, `crawl_ranges.last_tin`, `crawl_usage`, and `crawl_state.current_tin`.
-   - Advance `crawl_ranges.last_tin` for every committed outcome, including `failed` and `skipped`, so a single bad TIN cannot stall a range.
-   - Update the Typesense index after commit (log and queue a reindex on failure).
-7. Stop rule: if `consecutive_absent >= CRAWL_STOP_AFTER_ABSENT` (default 10,000), mark the range `done` and move on.
-8. Budget: count **portal HTTP requests**, not TINs. Background work stops starting new TINs at `CRAWL_DAILY_REQUEST_BUDGET` (default 30,000, roughly 10,000 TINs with licence calls). Priority jobs may use up to `CRAWL_PRIORITY_RESERVE` (default 4,000) *beyond* that cap; the hard daily total is 34,000.
+   - If `etrade_tin_probes.next_attempt_at > now`, advance the cursor and continue.
+   - Else call the portal (registration + licences) through the shared fetcher.
+   - Map the payloads to one `ingest.Record` and hand it to `deps.Publish`. The shared publisher upserts `business_source_records`, resolves identity, applies field authority, and writes licences/managers.
+   - On a licence detail failure, keep the registration record with `detail_fetched_at = null`, mark the TIN `partial`, and set `next_attempt_at = now + 6h`.
+   - In one transaction: update `business_licenses`, `business_managers`, `business_source_records`, `etrade_tin_probes`, `etrade_crawl_ranges.last_tin`, `crawl_usage`, and `etrade_crawl_state.current_tin`. The publisher owns the `businesses` write.
+   - Advance `etrade_crawl_ranges.last_tin` for every committed outcome, including `failed` and `skipped`, so a single bad TIN cannot stall a range.
+   - After commit, the worker indexes the returned business through `ingest.Indexer`; failure is logged and retried by `reindex`.
+7. Stop rule: if `consecutive_absent >= ETRADE_STOP_AFTER_ABSENT` (default 10,000), mark the range `done` and move on.
+8. Budget: count **portal HTTP requests**, not TINs. Background work stops starting new TINs at `ETRADE_DAILY_REQUEST_BUDGET` (default 30,000, an etrade override of the shared `CRAWLER_DAILY_REQUEST_BUDGET` of 100,000, stored as `crawl_usage(day, 'etrade')`). Priority jobs may use up to `ETRADE_PRIORITY_RESERVE` (default 4,000) *beyond* that cap; the hard daily total is 34,000.
 9. On `SIGINT`/`SIGTERM`: finish the current request, persist the cursor, release the lock, exit.
 
 **State machine:** every attempted TIN ends in exactly one of `fetched`, `partial`, `absent`, `failed`, or `skipped`, and every one of those advances the cursor and sets `next_attempt_at`. `failed` and `skipped` are retried only when due (via the background loop or `revalidate`), never in a tight loop. A public lookup of a `skipped` TIN returns `422` with `meta.next_attempt_at`; it does not enqueue a job that will be skipped again.
@@ -525,15 +645,17 @@ Loop:
 
 ### 12.1 Revalidation
 
-Command: `crawler revalidate` (or a nightly step in `run`).
+Command: `crawler revalidate --source etrade` (or a nightly step in `run`).
 
-- Enqueue TINs whose `next_attempt_at <= now` into `tin_fetch_jobs` with low priority.
-- Re-fetch on the next cycle. A changed payload updates `businesses`/`business_licenses` and bumps `source_synced_at`.
+- Enqueue TINs whose `next_attempt_at <= now` into `etrade_tin_fetch_jobs` with low priority.
+- Re-fetch on the next cycle. A changed payload goes through the shared publisher, which updates the canonical business, provenance, and `source_synced_at`.
 
 ### 12.2 Conflict rules
 
-- `data_source='manual'` rows are never overwritten. The crawler stores the source payload and updates `tin_probes`, but leaves the business row alone.
-- `data_source='etrade'` rows are updated from the latest payload.
+- Cross-source rules are the field matrix in §0.4. There is no row-level "never overwrite manual" rule.
+- Etrade rank 20 wins legal fields (TIN, legal name, registration date, licence status, address) over `manual` (30) and `addisbiz` (40).
+- Owner-verified fields (rank 10) are never changed automatically; the publisher records a suggestion in `business_conflicts`.
+- Contact fields keep every source's number in `business_phones`; only the primary is chosen by rank then recency.
 - User-editable profile fields live in `profiles` and are untouched.
 - If a licence disappears from the portal, mark it `cancellation_date` if provided; otherwise leave it and let `renewed_to` age it out. Do not delete rows.
 
@@ -566,6 +688,7 @@ On a cache hit:
       {"position": "Manager", "name": "አሰፋ ደምሴ", "name_en": "ASSEFA DEMISSE"}
     ],
     "data_source": "etrade",
+    "sources": ["etrade"],
     "claim_state": "unclaimed",
     "source_synced_at": "2026-11-25T12:00:00Z",
     "source_reg_no": "AA/BO/01/1/0003563/2012",
@@ -591,13 +714,14 @@ On a cache hit:
 ```
 
 - `licenses` is always included; the external app needs the full record.
+- `data_source` is the **origin** of the canonical row. `sources` lists every contributor (for example `["addisbiz","etrade"]` after a match). A TIN lookup returns the merged record.
 - Existing fields keep their names and types; this is additive.
 - Raw payload retrieval is admin-only: `GET /api/v1/admin/registry/tin/{tin}/source`.
 
 On a miss:
 
-- If `tin_probes.status='absent'` and `next_attempt_at > now` → `404` with `meta.cache="absent"` and `meta.next_attempt_at`. No job is queued.
-- Otherwise, enqueue a `tin_fetch_jobs` row (`priority=100`) unless the worker is unavailable, then choose the response mode.
+- If `etrade_tin_probes.status='absent'` and `next_attempt_at > now` → `404` with `meta.cache="absent"` and `meta.next_attempt_at`. No job is queued.
+- Otherwise, enqueue an `etrade_tin_fetch_jobs` row (`priority=100`) unless the worker is unavailable, then choose the response mode.
 
 **Default mode (no `?wait`): existing contract preserved.**
 
@@ -649,25 +773,24 @@ Add to `server/internal/config`:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CRAWLER_ENABLED` | `true` | kill switch |
+| `CRAWLER_ENABLED` | `true` | kill switch, shared |
+| `ETRADE_DAILY_REQUEST_BUDGET` | `30000` | etrade's per-UTC-day cap (shared default stays 100000), stored in `crawl_usage` |
+| `CRAWLER_CONTACT_URL` | empty | shared UA contact |
 | `ETRADE_BASE_URL` | `https://etrade.gov.et` | source |
 | `ETRADE_USER_AGENT` | `HubelBot/1.0 (+https://hubel.example/bot)` | identity |
-| `ETRADE_CONTACT_URL` | empty | appended to UA if set |
-| `ETRADE_MIN_INTERVAL` | `1s` | politeness |
+| `ETRADE_MIN_INTERVAL` | `1s` | politeness (source override) |
 | `ETRADE_MAX_CONCURRENCY` | `1` | must stay 1 until proven |
 | `ETRADE_TIMEOUT` | `30s` | request timeout |
 | `ETRADE_CA_FILE` | `deploy/certs/gsgccr3evtlsca2025.crt` | extra root/intermediate |
 | `ETRADE_INSECURE_SKIP_VERIFY` | `false` | debug only |
-| `CRAWL_DAILY_REQUEST_BUDGET` | `30000` | background portal request cap |
-| `CRAWL_PRIORITY_RESERVE` | `4000` | on-demand requests allowed above the cap |
-| `CRAWL_HEARTBEAT_TTL` | `2m` | worker liveness for the API |
-| `CRAWL_STOP_AFTER_ABSENT` | `10000` | sparse-stop rule |
-| `CRAWL_MAX_RANGE_WIDTH` | `1000000` | survey cap |
+| `ETRADE_PRIORITY_RESERVE` | `4000` | on-demand requests allowed above the cap |
+| `ETRADE_HEARTBEAT_TTL` | `2m` | worker liveness for the API |
+| `ETRADE_STOP_AFTER_ABSENT` | `10000` | sparse-stop rule |
+| `ETRADE_MAX_RANGE_WIDTH` | `1000000` | survey cap |
 | `LOOKUP_WAIT` | `3s` | wait budget, only with `?wait=true` |
 | `RECHECK_FETCHED_DAYS` | `90` | freshness |
 | `RECHECK_ABSENT_DAYS` | `180` | freshness |
 | `CLAIMED_RECHECK_DAYS` | `30` | refresh owned rows less often |
-| `SEARCH_INCLUDE_UNCLAIMED` | `true` | include registry-only rows in name search |
 
 The budget is counted in HTTP requests because that is what the portal rate-limits on. 30,000 requests/day is roughly 10,000 TINs with licence calls (~300k TINs/month at 1 req/s). It is deliberately conservative; raise it to 150,000 requests/day (~50k TINs) once the 417 rate stays near zero for a week.
 
@@ -675,14 +798,14 @@ The budget is counted in HTTP requests because that is what the portal rate-limi
 
 ## 15. Operations
 
-- **Image:** the existing Dockerfile builds both `api` and `crawler` binaries.
-- **Compose:** add a `crawler` service using the same image, command `["/crawler","run"]`, no published ports, `restart: unless-stopped`, depends on Postgres.
+- **Image:** the existing Dockerfile builds both `api` and `crawler` binaries. The crawler binary hosts every source.
+- **Compose:** add a `crawler` service using the same image, command `["/crawler","run","--source","etrade"]`, no published ports, `restart: unless-stopped`, depends on Postgres. AddisBiz uses the same binary with `--source addisbiz`.
 - **Migrations:** goose runs with a Postgres lock; both API and crawler may call `RunMigrations` safely, but the deploy should run them once and the crawler should fail fast if the schema is missing.
-- **Advisory lock:** `pg_try_advisory_lock(0x485542454C)` (ASCII "HUBEL") held on a dedicated connection.
+- **Advisory lock:** per source, e.g. `pg_try_advisory_lock(hashtext('crawler:etrade'))`, held on a dedicated connection. AddisBiz uses `crawler:addisbiz`.
 - **Kill switch:** set `CRAWLER_ENABLED=false`, or `docker compose stop crawler`. The cache keeps serving.
 - **Monitoring:** admin status endpoint, heartbeat age, 417 rate, daily budget usage, per-range hit rate, failed-job count.
 - **Backups:** source payloads and probes are in Postgres; normal database backups cover them.
-- **Retention:** source payloads are the largest table. Keep latest per `(tin, kind, external_key)`. If storage grows, add a 1-year archival policy for `business_source_records` only.
+- **Retention:** source payloads are the largest table. Keep latest per `(source, kind, external_key)`. If storage grows, add a 1-year archival policy for `business_source_records` only.
 
 ---
 
@@ -706,15 +829,16 @@ The budget is counted in HTTP requests because that is what the portal rate-limi
 - Upsert idempotency: the same TIN twice produces one business, N licences, and one probe row.
 - Cursor persistence across a simulated restart.
 - Budget accounting across a restart and across a day boundary.
-- Advisory lock prevents a second worker.
-- `data_source='manual'` is not overwritten.
+- Advisory lock prevents a second worker for the same source, not for another source.
+- A `data_source='manual'` row keeps manual contact data but accepts etrade's TIN/legal name/licence status per the field matrix; an owner-verified field is never overwritten.
+- An etrade record links to a seeded AddisBiz row by phone/name and both sources appear in `sources`.
 - API miss enqueues a job and returns `404` by default; the second lookup is a `200` hit.
 - API miss with `?wait=true` returns `200` when the worker fills it in time, `202` when it does not, and `503` when the worker is stale.
 
 ### Fixtures
 
-- 3–5 real portal responses under `server/internal/registry/testdata/`, with photos stripped.
-- A golden JSON test for the mapper.
+- 3–5 real portal responses under `server/internal/ingest/sources/etrade/testdata/`, with photos stripped.
+- A golden JSON test for the mapper and the shared `Record`.
 - A `httptest` fake that serves 200/204/417/500 sequences.
 
 ### Manual / staging
@@ -753,26 +877,27 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 | Storage growth | strip photos, keep latest payload, 1-year archive policy for source records |
 | Bad records (test/garbage) | `quality_flags`, no silent deletion; directory can filter |
 | Partial records break claims | empty address/phone allowed; profile gating tells the owner what to add |
-| Two workers | Postgres advisory lock |
-| Duplicate/repeat work | `tin_probes` + persisted `last_tin` + recheck timestamps |
+| Two workers | per-source Postgres advisory lock |
+| Duplicate/repeat work | `etrade_tin_probes` + persisted `last_tin` + recheck timestamps |
 | API latency on cold TIN | default miss returns `404` immediately and queues; `?wait=true` is bounded by 3 s; never call the portal from the API |
-| Overwriting curated data | `data_source` guard; manual rows untouched |
+| Overwriting curated data | field authority + provenance; owner rank 10 never overwritten; conflicts recorded |
+| Wrong cross-source merge | auto-link only on strong signals; middle band queues review; merges keep a redirect |
 
 ---
 
 ## 19. Decisions made in this design (review these)
 
 1. **One Postgres, no MongoDB.** JSONB + joins + transactions; no second store.
-2. **Relax `businesses`** (empty address allowed, contact constraint dropped, `other` type) instead of creating a parallel canonical table.
+2. **Etrade is a `Source` in the shared crawler**, not a standalone binary. AddisBiz and etrade share fetch, publisher, identity, provenance, and budgets.
 3. **`Lang=en` everywhere.** Gregorian dates and English addresses; no Ethiopian-calendar converter. Amharic legal name still stored.
 4. **Fetch licence detail per licence.** This is where address/phone/status live; it doubles request count but is required.
 5. **Queue-based cache-through**, not a direct portal call from the API. One writer and one rate limiter. Waiting is opt-in via `?wait=true`; the default response contract stays 200/404.
-6. **Default budget 30,000 portal requests/day**, plus a 4,000-request on-demand reserve. Raise after a clean week.
+6. **Default budget 30,000 etrade requests/day**, plus a 4,000-request on-demand reserve. Stored in shared `crawl_usage(day, 'etrade')`.
 7. **Stop rule: 10,000 consecutive `204`s** ends a range. Ranges capped at 1M wide.
 8. **Survey with 100-sample anchors** at 17 magnitudes, then a boundary search. ~2,000 requests.
 9. **Strip manager photos**, keep manager names/titles and the public business phone.
 10. **Bundle the missing GlobalSign intermediate**; TLS verification stays on by default.
-11. **`crawler` is its own binary** in the same module/image, modes `survey`, `run`, `status`, `revalidate`, `reindex`.
+11. **`crawler` is one binary with `--source`**; etrade exposes `survey`, `run`, `status`, `retry`, `revalidate`, `reindex`.
 12. **Cache-through is opt-in.** A cold miss returns `404` and queues the fetch in the background; `?wait=true` waits up to 3 s and may return `202`/`422`/`503`. Known-absent TINs return `404` immediately.
 13. **Every outcome advances the cursor**; `next_attempt_at` is the single freshness/retry clock; `partial` commits successful licences and retries missing detail.
 14. **Zero-licence TINs are `unknown`**, not falsely `active` or `inactive`.
@@ -780,20 +905,24 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 16. **`LegalCondtion` maps through a small seeded table**; unknown codes become `other` and are flagged.
 17. **Claim state is derived from `memberships`/`profiles`**, never stored as a mutable flag and never used as a partition key.
 18. **One Postgres, partitioned only on stable keys** (source records by month) and only when size demands it.
-19. **Unclaimed records stay searchable but labeled and de-ranked**, controlled by `SEARCH_INCLUDE_UNCLAIMED`.
+19. **Unclaimed records stay searchable and labeled by `data_source`/`sources`**; hiding them is deferred until `claim_state` is part of the shared index.
+20. **Cross-source conflicts use field authority**, not row ownership. Etrade rank 20 wins legal fields; owner rank 10 always wins; directory rank 40 fills what others do not.
+21. **Etrade source state is `etrade_*`**, so `tin_probes`, ranges, jobs, and survey samples cannot collide with another source.
 
 ---
 
 ## 20. Left to the builder
 
-- Exact SQL and sqlc query shape for the new tables.
+- Exact SQL and sqlc query shape for the shared and etrade-specific tables.
 - Whether to use sqlc for the crawler or hand-written pgx (sqlc is preferred for consistency).
 - Survey anchor list tuning after the first live report.
-- Typesense collection schema details for the new fields.
-- Docker/systemd specifics for the target deployment.
+- Typesense collection schema details for the new fields (`sources`, `data_source`, nullable `tin`).
+- Docker/systemd specifics for the target deployment; the compose service is `--source etrade`, with a sibling addisbiz service or manual run.
 - Whether the external app needs authenticated read access (today the endpoint is public).
 - Whether to expose Amharic trade names/addresses in v1 (currently English only, Amharic legal name stored).
 - When to flip the default from 200/404 to wait mode after the external app adopts `?wait=true`.
+- Matching thresholds and review behaviour against the first 500 etrade/AddisBiz pairs.
+- How the etrade mapper distinguishes `TradeName` vs legal name when both exist, and which one becomes `trade_name` after a merge.
 
 ---
 
