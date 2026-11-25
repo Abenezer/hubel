@@ -34,7 +34,7 @@ The worker must be able to stop and restart without re-probing TINs it has alrea
 2. Persist every TIN the worker has attempted, with outcome, attempt count, and next recheck time.
 3. Resolve a TIN end-to-end: registration record + each licence's detail (address, phone, status, validity, activity codes).
 4. Serve cached records from Hubel with no portal call on the hot path.
-5. Cache-through on a miss: enqueue a high-priority fetch, return quickly, and serve it from cache on the next request.
+5. Cache-through on a miss: enqueue a high-priority fetch, keep the default 200/404 contract, and serve it from cache on the next request. `?wait=true` opts into waiting for the fill.
 6. Survive restarts, portal downtime, `417` rate limiting, and malformed responses without losing cursor progress.
 7. Keep the crawler polite: one in-flight request by default, a daily budget, backoff, and a kill switch.
 8. Keep provenance: raw official payloads, fetch time, source registration number, and a clear `data_source` on every record.
@@ -128,7 +128,7 @@ Walk `0000000000` → `9999999999` with a persisted cursor and a probe table, as
 
 1. **Survey:** probe a bounded sample across the space, measure hit rates and 417 behaviour, and seed `crawl_ranges` with dense blocks.
 2. **Sweep:** a background worker walks those ranges with a persisted cursor, a daily TIN budget, and a stop rule for sparse stretches.
-3. **Cache-through:** any lookup miss enqueues a priority fetch, so real demand is always served ahead of the background walk.
+3. **Cache-through:** any lookup miss enqueues a priority fetch, so real demand is always served ahead of the background walk. Waiting is opt-in; existing callers keep 200/404.
 
 - **Pros:** uses the portal's actual density; reaches useful coverage in weeks, not centuries; real demand is prioritized; bounded storage and request volume; survives restarts and downtime.
 - **Cons:** partial coverage by design; ranges need a survey; still a long-running operational commitment.
@@ -549,18 +549,25 @@ On a cache hit:
 On a miss:
 
 - If `tin_probes.status='absent'` and `next_attempt_at > now` → `404` with `meta.cache="absent"` and `meta.next_attempt_at`. No job is queued.
-- Else upsert `tin_fetch_jobs` (`priority=100`), wait up to `LOOKUP_WAIT` (default 3 s) for the worker to fill the cache, then:
+- Otherwise, enqueue a `tin_fetch_jobs` row (`priority=100`) unless the worker is unavailable, then choose the response mode.
+
+**Default mode (no `?wait`): existing contract preserved.**
+
+- Always `200` on a hit, `404` on a miss. No new status codes for existing callers.
+- A miss that is not known-absent still queues the fetch, so the next request is usually a cache hit. The `404` carries `meta.cache="miss"` and `meta.fetch_queued=true`.
+- If the worker is stale or disabled, the miss is not queued; `meta.fetch_queued=false`.
+- `status='partial'` still returns `200` with `meta.cache="partial"` and `meta.missing_license_details=true`.
+
+**Opt-in wait mode (`?wait=true`): for the app that wants the record now.**
+
+- Wait up to `LOOKUP_WAIT` (default 3 s) for the worker to fill the cache, polling Postgres every 150 ms. This is not a portal call from the API.
+- Then:
   - `200` if filled;
   - `202` with `{"status":"fetching","tin":"…","retry_after_seconds":2}` if still queued/running;
-  - `503` with `Retry-After` if the last attempt failed transiently and `next_attempt_at` is known.
+  - `422` with `meta.next_attempt_at` if `status IN ('failed','skipped')`;
+  - `503` with `Retry-After` if the worker is unavailable or the last attempt failed transiently.
 
-Additional guards:
-
-- If `tin_probes.status IN ('failed','skipped')`, do not enqueue an endless loop; return `422` with `meta.next_attempt_at`.
-- If `status='partial'`, return the cached business with `meta.cache="partial"` and `meta.missing_license_details=true`; do not block.
-- If the worker heartbeat is stale (`crawl_state.last_seen` older than `CRAWL_HEARTBEAT_TTL`, default 2 minutes) or `CRAWLER_ENABLED=false`, return `503` with `Retry-After` and do not enqueue.
-
-The wait is a short poll (150 ms) against Postgres, not a portal call. It costs one job row and a handful of reads, and it lets the common case (portal healthy) return data on the first request.
+The wait costs one job row and a handful of reads. The external app can switch to `?wait=true` once it can handle `202`/`503`/`Retry-After`; after that, the default can be flipped.
 
 ### 13.2 Admin status
 
@@ -608,7 +615,7 @@ Add to `server/internal/config`:
 | `CRAWL_HEARTBEAT_TTL` | `2m` | worker liveness for the API |
 | `CRAWL_STOP_AFTER_ABSENT` | `10000` | sparse-stop rule |
 | `CRAWL_MAX_RANGE_WIDTH` | `1000000` | survey cap |
-| `LOOKUP_WAIT` | `3s` | API cache-through wait |
+| `LOOKUP_WAIT` | `3s` | wait budget, only with `?wait=true` |
 | `RECHECK_FETCHED_DAYS` | `90` | freshness |
 | `RECHECK_ABSENT_DAYS` | `180` | freshness |
 
@@ -651,7 +658,8 @@ The budget is counted in HTTP requests because that is what the portal rate-limi
 - Budget accounting across a restart and across a day boundary.
 - Advisory lock prevents a second worker.
 - `data_source='manual'` is not overwritten.
-- API miss enqueues a job; worker fills it; second lookup returns 200.
+- API miss enqueues a job and returns `404` by default; the second lookup is a `200` hit.
+- API miss with `?wait=true` returns `200` when the worker fills it in time, `202` when it does not, and `503` when the worker is stale.
 
 ### Fixtures
 
@@ -697,7 +705,7 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 | Partial records break claims | empty address/phone allowed; profile gating tells the owner what to add |
 | Two workers | Postgres advisory lock |
 | Duplicate/repeat work | `tin_probes` + persisted `last_tin` + recheck timestamps |
-| API latency on cold TIN | enqueue + 3 s wait + `202`; never call the portal from the API |
+| API latency on cold TIN | default miss returns `404` immediately and queues; `?wait=true` is bounded by 3 s; never call the portal from the API |
 | Overwriting curated data | `data_source` guard; manual rows untouched |
 
 ---
@@ -708,14 +716,14 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 2. **Relax `businesses`** (empty address allowed, contact constraint dropped, `other` type) instead of creating a parallel canonical table.
 3. **`Lang=en` everywhere.** Gregorian dates and English addresses; no Ethiopian-calendar converter. Amharic legal name still stored.
 4. **Fetch licence detail per licence.** This is where address/phone/status live; it doubles request count but is required.
-5. **Queue-based cache-through**, not a direct portal call from the API. One writer and one rate limiter.
+5. **Queue-based cache-through**, not a direct portal call from the API. One writer and one rate limiter. Waiting is opt-in via `?wait=true`; the default response contract stays 200/404.
 6. **Default budget 30,000 portal requests/day**, plus a 4,000-request on-demand reserve. Raise after a clean week.
 7. **Stop rule: 10,000 consecutive `204`s** ends a range. Ranges capped at 1M wide.
 8. **Survey with 100-sample anchors** at 17 magnitudes, then a boundary search. ~2,000 requests.
 9. **Strip manager photos**, keep manager names/titles and the public business phone.
 10. **Bundle the missing GlobalSign intermediate**; TLS verification stays on by default.
 11. **`crawler` is its own binary** in the same module/image, modes `survey`, `run`, `status`, `revalidate`, `reindex`.
-12. **`202 Accepted` on a cold miss** after a 3 s wait; the next request is a cache hit. Known-absent TINs return `404` immediately.
+12. **Cache-through is opt-in.** A cold miss returns `404` and queues the fetch in the background; `?wait=true` waits up to 3 s and may return `202`/`422`/`503`. Known-absent TINs return `404` immediately.
 13. **Every outcome advances the cursor**; `next_attempt_at` is the single freshness/retry clock; `partial` commits successful licences and retries missing detail.
 14. **Zero-licence TINs are `unknown`**, not falsely `active` or `inactive`.
 15. **Managers are stored without photos or phone numbers**; the business phone is the public contact.
@@ -732,7 +740,7 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 - Docker/systemd specifics for the target deployment.
 - Whether the external app needs authenticated read access (today the endpoint is public).
 - Whether to expose Amharic trade names/addresses in v1 (currently English only, Amharic legal name stored).
-- Whether the external consumer can accept `202`/`503`/`Retry-After`, or cache-through must be feature-flagged behind a query parameter until it can. **Pending answer from the product owner.**
+- When to flip the default from 200/404 to wait mode after the external app adopts `?wait=true`.
 
 ---
 
