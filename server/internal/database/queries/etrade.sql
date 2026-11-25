@@ -144,7 +144,7 @@ INSERT INTO business_licenses (
     @activity_groups::jsonb,
     sqlc.narg('detail_fetched_at')::timestamptz
 )
-ON CONFLICT (license_number) DO UPDATE SET
+ON CONFLICT (license_number) WHERE license_number IS NOT NULL DO UPDATE SET
     business_id = EXCLUDED.business_id,
     main_guid = COALESCE(EXCLUDED.main_guid, business_licenses.main_guid),
     trade_name = COALESCE(EXCLUDED.trade_name, business_licenses.trade_name),
@@ -222,3 +222,16 @@ FROM business_source_records
 WHERE source = 'etrade' AND business_id IS NOT NULL
 ORDER BY business_id
 LIMIT @limit_count OFFSET @offset_count;
+
+-- name: IsTINClaimed :one
+SELECT EXISTS (
+    SELECT 1
+    FROM memberships m
+    JOIN businesses b ON b.id = m.business_id
+    WHERE b.tin = @tin AND m.role = 'owner' AND b.deleted_at IS NULL
+) AS claimed;
+
+-- name: GetUsageDetails :one
+SELECT details
+FROM crawl_usage
+WHERE day = @day::date AND source = 'etrade';

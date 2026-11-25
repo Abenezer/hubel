@@ -43,6 +43,15 @@ type PortalConfig struct {
 	MaxAttempts        int
 }
 
+// LicenseURL is the canonical provenance URL for a licence detail record.
+func LicenseURL(licenseNo, tin string) string {
+	q := url.Values{}
+	q.Set("LicenseNo", licenseNo)
+	q.Set("Tin", tin)
+	q.Set("Lang", "en")
+	return defaultBaseURL + licensePath + "?" + q.Encode()
+}
+
 // RegistrationURL is the canonical provenance URL for a registration record.
 func RegistrationURL(tin string) string {
 	return defaultBaseURL + fmt.Sprintf(registrationPath, url.PathEscape(tin))

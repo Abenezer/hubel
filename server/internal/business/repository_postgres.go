@@ -510,6 +510,13 @@ func (r *PostgresRepository) fillSources(ctx context.Context, businesses []*Busi
 }
 
 // convertFromDB converts database model to domain model
+// FromDatabase converts a generated database row into the domain model. It is
+// exported for ingestion stores that read canonical rows without going through
+// the repository.
+func FromDatabase(row database.Business) (*Business, error) {
+	return convertFromDB(row)
+}
+
 func convertFromDB(dbBusiness database.Business) (*Business, error) {
 	business := &Business{
 		RegisteredName:    dbBusiness.RegisteredName,

@@ -331,6 +331,19 @@ func (q *Queries) GetProbe(ctx context.Context, tin string) (EtradeTinProbe, err
 	return i, err
 }
 
+const getUsageDetails = `-- name: GetUsageDetails :one
+SELECT details
+FROM crawl_usage
+WHERE day = $1::date AND source = 'etrade'
+`
+
+func (q *Queries) GetUsageDetails(ctx context.Context, day pgtype.Date) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getUsageDetails, day)
+	var details []byte
+	err := row.Scan(&details)
+	return details, err
+}
+
 const insertManager = `-- name: InsertManager :exec
 INSERT INTO business_managers (business_id, position, name, name_en)
 VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''))
@@ -351,6 +364,22 @@ func (q *Queries) InsertManager(ctx context.Context, arg InsertManagerParams) er
 		arg.NameEn,
 	)
 	return err
+}
+
+const isTINClaimed = `-- name: IsTINClaimed :one
+SELECT EXISTS (
+    SELECT 1
+    FROM memberships m
+    JOIN businesses b ON b.id = m.business_id
+    WHERE b.tin = $1 AND m.role = 'owner' AND b.deleted_at IS NULL
+) AS claimed
+`
+
+func (q *Queries) IsTINClaimed(ctx context.Context, tin pgtype.Text) (bool, error) {
+	row := q.db.QueryRow(ctx, isTINClaimed, tin)
+	var claimed bool
+	err := row.Scan(&claimed)
+	return claimed, err
 }
 
 const listEtradeBusinesses = `-- name: ListEtradeBusinesses :many
@@ -684,7 +713,7 @@ INSERT INTO business_licenses (
     $18::jsonb,
     $19::timestamptz
 )
-ON CONFLICT (license_number) DO UPDATE SET
+ON CONFLICT (license_number) WHERE license_number IS NOT NULL DO UPDATE SET
     business_id = EXCLUDED.business_id,
     main_guid = COALESCE(EXCLUDED.main_guid, business_licenses.main_guid),
     trade_name = COALESCE(EXCLUDED.trade_name, business_licenses.trade_name),

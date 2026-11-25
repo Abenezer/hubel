@@ -73,6 +73,7 @@ type Querier interface {
 	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
 	GetRun(ctx context.Context, id pgtype.UUID) (GetRunRow, error)
 	GetSourceRecord(ctx context.Context, arg GetSourceRecordParams) (GetSourceRecordRow, error)
+	GetUsageDetails(ctx context.Context, day pgtype.Date) ([]byte, error)
 	HasBusinessSource(ctx context.Context, arg HasBusinessSourceParams) (bool, error)
 	HasRunning(ctx context.Context, runID pgtype.UUID) (bool, error)
 	Heartbeat(ctx context.Context, id pgtype.UUID) error
@@ -84,6 +85,7 @@ type Querier interface {
 	InsertManager(ctx context.Context, arg InsertManagerParams) error
 	InsertMatchCandidate(ctx context.Context, arg InsertMatchCandidateParams) (int64, error)
 	InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) error
+	IsTINClaimed(ctx context.Context, tin pgtype.Text) (bool, error)
 	LegacyPhoneRowExists(ctx context.Context, arg LegacyPhoneRowExistsParams) (bool, error)
 	ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListBusinessSourcesRow, error)
 	ListBusinesses(ctx context.Context, arg ListBusinessesParams) ([]Business, error)
