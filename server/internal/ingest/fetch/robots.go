@@ -262,6 +262,7 @@ func (c *Client) loadRobots(ctx context.Context, target *url.URL) ([]robotsRule,
 	if err != nil {
 		return nil, fmt.Errorf("robots %s: %v: %w", robotsURL, err, ingest.ErrTransient)
 	}
+	c.applyHeaders(req)
 	req.Header.Set("User-Agent", c.cfg.UserAgent)
 	req.Header.Set("Accept-Encoding", "gzip")
 

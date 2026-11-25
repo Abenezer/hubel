@@ -3,10 +3,13 @@ package fetch
 import (
 	"compress/gzip"
 	"context"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -383,6 +386,151 @@ func TestTooManyRedirectsReturnsPermanentWithAttempts(t *testing.T) {
 	assert.Equal(t, http.StatusMovedPermanently, httpErr.Code)
 	assert.Equal(t, 10, httpErr.Attempts)
 	assert.Equal(t, int32(10), pageCalls.Load())
+}
+
+// newIsolatedClient builds a client that does not inherit an httptest server's
+// pre-trusted TLS configuration, so CAFile and InsecureSkipVerify are the only
+// things that can make a self-signed certificate acceptable.
+func newIsolatedClient(t *testing.T, mutate func(*Config)) *Client {
+	t.Helper()
+	clock := newFakeClock()
+	cfg := Config{
+		UserAgent:   testUserAgent,
+		Timeout:     5 * time.Second,
+		MaxAttempts: 1,
+		Now:         clock.Now,
+		Sleep:       clock.Sleep,
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	return New(cfg)
+}
+
+func htmlHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/robots.txt" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html")
+	_, _ = io.WriteString(w, "<html>ok</html>")
+}
+
+func TestDefaultHeadersAreApplied(t *testing.T) {
+	defaults := map[string]string{
+		"X-Clientid":      "client-42",
+		"Referer":         "https://etrade.example/",
+		"Accept-Language": "am-ET,am;q=0.9,en;q=0.8",
+	}
+	var robotsSawDefaults atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for key, want := range defaults {
+			assert.Equalf(t, want, r.Header.Get(key), "%s header on %s", key, r.URL.Path)
+		}
+		if r.URL.Path == "/robots.txt" {
+			robotsSawDefaults.Store(true)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>ok</html>")
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, func(cfg *Config) {
+		cfg.DefaultHeaders = defaults
+	})
+	resp, err := client.Get(context.Background(), srv.URL+"/page")
+	require.NoError(t, err)
+	assert.Equal(t, "<html>ok</html>", string(resp.Body))
+	assert.True(t, robotsSawDefaults.Load(), "robots.txt request must carry the default headers")
+}
+
+func TestPerRequestHeaderWinsOverDefault(t *testing.T) {
+	// A request that already carries a header keeps it.
+	client := New(Config{
+		DefaultHeaders: map[string]string{
+			"X-Clientid": "default-client",
+			"Referer":    "https://default.example/",
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
+	req.Header.Set("X-Clientid", "request-client")
+	client.applyHeaders(req)
+	assert.Equal(t, "request-client", req.Header.Get("X-Clientid"))
+	assert.Equal(t, "https://default.example/", req.Header.Get("Referer"))
+
+	// The headers the client sets for each request also beat the defaults.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		assert.Equal(t, testUserAgent, r.Header.Get("User-Agent"))
+		assert.Contains(t, r.Header.Get("Accept"), "text/html")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>ok</html>")
+	}))
+	defer srv.Close()
+
+	pageClient, _ := newTestClient(t, srv, func(cfg *Config) {
+		cfg.DefaultHeaders = map[string]string{
+			"User-Agent": "DefaultBot/1.0",
+			"Accept":     "text/plain",
+		}
+	})
+	_, err := pageClient.Get(context.Background(), srv.URL+"/page")
+	require.NoError(t, err)
+}
+
+func TestCAFileIsUsedForTLS(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(htmlHandler))
+	defer srv.Close()
+
+	caFile := filepath.Join(t.TempDir(), "roots.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caFile, certPEM, 0o600))
+
+	client := newIsolatedClient(t, func(cfg *Config) {
+		cfg.CAFile = caFile
+	})
+	resp, err := client.Get(context.Background(), srv.URL+"/page")
+	require.NoError(t, err)
+	assert.Equal(t, "<html>ok</html>", string(resp.Body))
+}
+
+func TestMissingCAFileFallsBackToSystemRoots(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(htmlHandler))
+	defer srv.Close()
+
+	client := newIsolatedClient(t, func(cfg *Config) {
+		cfg.CAFile = filepath.Join(t.TempDir(), "does-not-exist.pem")
+	})
+	resp, err := client.Get(context.Background(), srv.URL+"/page")
+	require.NoError(t, err, "a missing CA file must warn and fall back, not fail")
+	assert.Equal(t, "<html>ok</html>", string(resp.Body))
+
+	// Falling back to system roots still rejects a self-signed certificate.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(htmlHandler))
+	defer tlsSrv.Close()
+	_, err = client.Get(context.Background(), tlsSrv.URL+"/page")
+	require.Error(t, err)
+}
+
+func TestInsecureSkipVerifyIsOptIn(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(htmlHandler))
+	defer srv.Close()
+
+	strict := newIsolatedClient(t, nil)
+	_, err := strict.Get(context.Background(), srv.URL+"/page")
+	require.Error(t, err, "self-signed certificates must be rejected by default")
+
+	relaxed := newIsolatedClient(t, func(cfg *Config) {
+		cfg.InsecureSkipVerify = true
+	})
+	resp, err := relaxed.Get(context.Background(), srv.URL+"/page")
+	require.NoError(t, err)
+	assert.Equal(t, "<html>ok</html>", string(resp.Body))
 }
 
 func TestResponseCountsAttempts(t *testing.T) {

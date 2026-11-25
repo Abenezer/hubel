@@ -7,12 +7,16 @@ package fetch
 import (
 	"compress/gzip"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +55,14 @@ type Config struct {
 	Now                   func() time.Time
 	Sleep                 func(context.Context, time.Duration) error
 	HTTPClient            *http.Client
+
+	// DefaultHeaders are added to every request, robots.txt included. A header
+	// already present on the request wins.
+	DefaultHeaders map[string]string
+	// CAFile is a PEM certificate file appended to the system roots.
+	CAFile string
+	// InsecureSkipVerify disables certificate verification. Debug only.
+	InsecureSkipVerify bool
 }
 
 // Client is a single-flight polite HTTP client. Requests are serialized so a
@@ -118,6 +130,8 @@ func New(cfg Config) *Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
+	transport = configureTransport(transport, cfg.CAFile, cfg.InsecureSkipVerify)
+	httpClient.Transport = transport
 
 	return &Client{
 		cfg:        cfg,
@@ -126,6 +140,76 @@ func New(cfg Config) *Client {
 		now:        now,
 		sleep:      sleep,
 		robots:     make(map[string][]robotsRule),
+	}
+}
+
+// configureTransport applies the client-wide TLS policy without mutating the
+// caller's transport (or http.DefaultTransport).
+func configureTransport(transport http.RoundTripper, caFile string, insecureSkipVerify bool) http.RoundTripper {
+	if caFile == "" && !insecureSkipVerify {
+		return transport
+	}
+
+	base, ok := transport.(*http.Transport)
+	if !ok {
+		log.Printf("fetch: cannot apply CAFile/InsecureSkipVerify to %T; using transport unchanged", transport)
+		return transport
+	}
+
+	clone := base.Clone()
+	tlsConfig := clone.TLSClientConfig
+	if tlsConfig != nil {
+		tlsConfig = tlsConfig.Clone()
+	} else {
+		tlsConfig = &tls.Config{}
+	}
+	if insecureSkipVerify {
+		tlsConfig.InsecureSkipVerify = true //nolint:gosec // explicit debug-only opt-in
+	}
+	if caFile != "" {
+		appendCAFile(tlsConfig, caFile)
+	}
+	clone.TLSClientConfig = tlsConfig
+	return clone
+}
+
+// appendCAFile adds the PEM certificates in path to the roots the handshake
+// trusts. A missing or unusable file is a warning: the handshake keeps the
+// roots it already had, which are the system roots by default.
+func appendCAFile(tlsConfig *tls.Config, path string) {
+	pemData, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("fetch: read CA file %q: %v; falling back to system roots", path, err)
+		return
+	}
+
+	roots := tlsConfig.RootCAs
+	if roots == nil {
+		systemRoots, err := x509.SystemCertPool()
+		if err != nil || systemRoots == nil {
+			log.Printf("fetch: system cert pool unavailable; using CA file only")
+			roots = x509.NewCertPool()
+		} else {
+			roots = systemRoots
+		}
+	} else {
+		roots = roots.Clone()
+	}
+
+	if !roots.AppendCertsFromPEM(pemData) {
+		log.Printf("fetch: CA file %q contains no valid certificates; falling back to system roots", path)
+		return
+	}
+	tlsConfig.RootCAs = roots
+}
+
+// applyHeaders copies the configured default headers onto req without
+// overwriting a header the request already carries.
+func (c *Client) applyHeaders(req *http.Request) {
+	for key, value := range c.cfg.DefaultHeaders {
+		if _, ok := req.Header[http.CanonicalHeaderKey(key)]; !ok {
+			req.Header.Set(key, value)
+		}
 	}
 }
 
@@ -312,6 +396,7 @@ func (c *Client) doOnce(ctx context.Context, target *url.URL, httpCalls *int) (a
 	if err != nil {
 		return attemptResult{}, fmt.Errorf("fetch: build request: %w", ingest.ErrPermanent)
 	}
+	c.applyHeaders(req)
 	req.Header.Set("User-Agent", c.cfg.UserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Encoding", "gzip")
