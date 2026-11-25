@@ -219,6 +219,24 @@ func TestMergeHookRunsInTransactionAndRollsBack(t *testing.T) {
 		SELECT count(*) FROM business_merges WHERE from_business_id = $1`, loser2))
 }
 
+func TestMergeKeepsDistinctTINs(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+
+	survivor := insertBusinessRaw(t, "manual", "SURVIVOR", "survivor", "0011111111", "", false)
+	loser := insertBusinessRaw(t, "manual", "LOSER", "loser", "0022222222", "", false)
+
+	require.NoError(t, mergeInTx(t, p, loser, survivor, "admin", nil, "tester"))
+
+	survivorRow := mustBusiness(t, survivor)
+	require.True(t, survivorRow.Tin.Valid)
+	assert.Equal(t, "0011111111", survivorRow.Tin.String, "the survivor keeps its own TIN")
+
+	loserRow := mustBusiness(t, loser)
+	require.True(t, loserRow.Tin.Valid, "a different TIN on the loser must survive the merge")
+	assert.Equal(t, "0022222222", loserRow.Tin.String)
+	require.True(t, loserRow.MergedInto.Valid)
+}
+
 func TestRejectedCandidateIsNotReproposed(t *testing.T) {
 	p := setupPublisher(t, "addisbiz")
 	ctx := context.Background()

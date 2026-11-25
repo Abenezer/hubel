@@ -281,14 +281,14 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx 
 		return ingest.PublishResult{}, err
 	}
 	// Authority is the only writer of canonical values.
-	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID)
+	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID, true)
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}
-	// The skeleton row also carried origin metadata and the non-null directory
-	// defaults. Record their provenance only where authority did not already
-	// write a stronger value.
-	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, flags); err != nil {
+	// The skeleton row also carried origin metadata. AddisBiz's §10.8 mapping
+	// authors its directory defaults; etrade placeholders stay unattributed so
+	// a later republish can still promote the real values.
+	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, flags, p.cfg.Source == "addisbiz"); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
@@ -300,6 +300,21 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx 
 // and categories are source-owned collections, so they are replaced here, and
 // contact_phone follows the recomputed primary.
 func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, tx pgx.Tx, rec *ingest.Record, payload []byte, payloadHash string, businessID uuid.UUID, method string, confidence float64) (ingest.PublishResult, error) {
+	// Lock the target (and follow any concurrent merge redirect) before any
+	// field or child-table write. applyFields then reads a stable row, so the
+	// authority matrix holds even when two sources link the same business.
+	locked, err := p.store.lockLiveBusiness(ctx, q, businessID)
+	if err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if locked.DeletedAt.Valid {
+		if _, err := p.store.saveSourceRecord(ctx, q, rec, payload, payloadHash, locked.ID, "skipped_deleted"); err != nil {
+			return ingest.PublishResult{}, err
+		}
+		return ingest.PublishResult{BusinessID: fromPgUUID(locked.ID), Status: "skipped_deleted"}, nil
+	}
+	businessID = fromPgUUID(locked.ID)
+
 	recordID, err := p.store.saveSourceRecord(ctx, q, rec, payload, payloadHash, toPgUUID(businessID), "linked")
 	if err != nil {
 		return ingest.PublishResult{}, err
@@ -313,7 +328,7 @@ func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, tx pg
 	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID)
+	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID, false)
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}
@@ -341,7 +356,7 @@ func (p *Publisher) republish(ctx context.Context, q *database.Queries, tx pgx.T
 	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID)
+	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID, false)
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}

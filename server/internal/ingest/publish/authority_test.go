@@ -321,6 +321,110 @@ func TestDirectoryNeverSetsTIN(t *testing.T) {
 		WHERE business_id = $1 AND field = 'tin'`, res.BusinessID))
 }
 
+func TestEtradeRepublishEnrichesPlaceholderDefaults(t *testing.T) {
+	p := setupPublisher(t, "etrade")
+
+	base := etradeRecord("et-placeholder-1", "PLACEHOLDER LEGAL NAME")
+	base.TIN = "0012345678"
+	created := publishRecord(t, p, base)
+	require.True(t, created.Created)
+	assert.Equal(t, 0, created.Conflicts, "placeholder defaults are not conflicting values")
+
+	b := mustBusiness(t, created.BusinessID)
+	assert.Equal(t, "other", b.BusinessType)
+	assert.Equal(t, "unknown", b.OperationalStatus)
+	assert.Equal(t, 0, scalarInt(t, `
+		SELECT count(*) FROM business_field_provenance
+		WHERE business_id = $1 AND field IN ('business_type', 'operational_status')`, created.BusinessID),
+		"etrade placeholders the record did not supply stay unattributed")
+
+	rich := etradeRecord("et-placeholder-1", "PLACEHOLDER LEGAL NAME")
+	rich.TIN = "0012345678"
+	rich.Extras = map[string]any{
+		"business_type":      "sole_proprietorship",
+		"operational_status": "active",
+	}
+	updated := publishRecord(t, p, rich)
+	require.Equal(t, "updated", updated.Status)
+	assert.Equal(t, created.BusinessID, updated.BusinessID)
+
+	b = mustBusiness(t, created.BusinessID)
+	assert.Equal(t, "sole_proprietorship", b.BusinessType, "a later republish can still supply the real business type")
+	assert.Equal(t, "active", b.OperationalStatus)
+	assert.Equal(t, "etrade", scalarString(t, `
+		SELECT source FROM business_field_provenance
+		WHERE business_id = $1 AND field = 'business_type'`, created.BusinessID))
+	assert.Equal(t, "etrade", scalarString(t, `
+		SELECT source FROM business_field_provenance
+		WHERE business_id = $1 AND field = 'operational_status'`, created.BusinessID))
+}
+
+func TestPublishWaitsForBusinessRowLock(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+	ctx := context.Background()
+
+	a := directoryRecord("lock-a", "AARAN HOTEL")
+	a.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911234567"}}
+	a.Website = "https://aaranhotel.example"
+	first := publishRecord(t, p, a)
+	require.True(t, first.Created)
+
+	tx, err := testPool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SELECT id FROM businesses WHERE id = $1 FOR UPDATE`, first.BusinessID)
+	require.NoError(t, err)
+
+	b := directoryRecord("lock-b", "AARAN HOTEL")
+	b.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911234567"}}
+	b.Website = "https://aaranhotel.example"
+
+	type outcome struct {
+		res ingest.PublishResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		txCtx := context.Background()
+		tx2, err := testPool.Begin(txCtx)
+		if err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		res, err := p.Publish(txCtx, tx2, b)
+		if err != nil {
+			_ = tx2.Rollback(txCtx)
+			done <- outcome{err: err}
+			return
+		}
+		done <- outcome{res: res, err: tx2.Commit(txCtx)}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	waited := false
+	for time.Now().Before(deadline) {
+		var waiting int
+		require.NoError(t, testPool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting))
+		if waiting > 0 {
+			waited = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.True(t, waited, "the second publisher must wait for the business row lock")
+	require.NoError(t, tx.Commit(ctx))
+
+	select {
+	case out := <-done:
+		require.NoError(t, out.err)
+		assert.True(t, out.res.Linked)
+		assert.Equal(t, first.BusinessID, out.res.BusinessID)
+	case <-time.After(10 * time.Second):
+		t.Fatal("publisher did not resume after the business row lock was released")
+	}
+}
+
 func TestPrimaryPhoneFollowsAuthorityAndRecency(t *testing.T) {
 	pEtrade := setupPublisher(t, "etrade")
 

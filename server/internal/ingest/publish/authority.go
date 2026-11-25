@@ -48,7 +48,12 @@ type fieldCandidate struct {
 // provenance source, applies the §10.6 authority matrix, and records every
 // disagreement in business_conflicts. Owner provenance always wins, whatever
 // the matrix says. It returns the number of conflicts written.
-func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, rec *ingest.Record, recordID int64) (int, error) {
+//
+// freshRow means the caller just inserted a skeleton row owned by this
+// transaction. Its non-null placeholders are not authoritative values, so the
+// record's provided fields are written directly without conflict comparison
+// and without attributing any placeholder the record did not supply.
+func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, rec *ingest.Record, recordID int64, freshRow bool) (int, error) {
 	current, err := loadCurrentFields(ctx, tx, businessID)
 	if err != nil {
 		return 0, err
@@ -73,6 +78,13 @@ func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.
 		if !ok {
 			// This source may not write this field (a directory never sets a
 			// TIN, for example).
+			continue
+		}
+
+		if freshRow {
+			if err := p.applyFieldValue(ctx, q, tx, businessID, candidate, recordID, value); err != nil {
+				return 0, err
+			}
 			continue
 		}
 

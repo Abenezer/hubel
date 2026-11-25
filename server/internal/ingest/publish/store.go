@@ -135,15 +135,19 @@ func (s store) insertBusinessSeed(ctx context.Context, q *database.Queries, data
 	return fromPgUUID(id), nil
 }
 
-// writeSeedProvenance records the origin and directory-default fields the
-// skeleton row supplied. It runs after applyFields and never overwrites a row
-// authority already wrote.
-func (s store) writeSeedProvenance(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, recordID int64, source string, qualityFlags []byte) error {
+// writeSeedProvenance records the origin metadata the skeleton row supplied.
+// seedDirectoryDefaults is set only for AddisBiz, whose §10.8 mapping authors
+// `business_type='other'` and `operational_status='unknown'` as directory
+// values. Etrade placeholders stay unattributed, so a later republish can apply
+// the real values without hitting an equal-rank dead end.
+func (s store) writeSeedProvenance(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, recordID int64, source string, qualityFlags []byte, seedDirectoryDefaults bool) error {
 	values := map[string]any{
-		"data_source":        source,
-		"quality_flags":      json.RawMessage(qualityFlags),
-		"business_type":      "other",
-		"operational_status": "unknown",
+		"data_source":   source,
+		"quality_flags": json.RawMessage(qualityFlags),
+	}
+	if seedDirectoryDefaults {
+		values["business_type"] = "other"
+		values["operational_status"] = "unknown"
 	}
 	for field, value := range values {
 		hash, err := canonicalHash(value)

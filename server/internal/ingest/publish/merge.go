@@ -33,7 +33,7 @@ func (p *Publisher) Merge(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UU
 		return errors.New("publish: cannot merge a business into itself")
 	}
 
-	from, err := lockBusinessForMerge(ctx, tx, fromID)
+	from, into, err := lockMergePair(ctx, tx, fromID, intoID)
 	if err != nil {
 		return err
 	}
@@ -41,10 +41,6 @@ func (p *Publisher) Merge(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UU
 		return fmt.Errorf("publish: business %s is already merged", fromID)
 	}
 
-	into, err := lockBusinessForMerge(ctx, tx, intoID)
-	if err != nil {
-		return err
-	}
 	for hops := 0; into.mergedInto.Valid; hops++ {
 		if hops >= 5 {
 			return fmt.Errorf("publish: merge chain too deep starting at business %s", intoID)
@@ -201,6 +197,29 @@ func (p *Publisher) RejectCandidate(ctx context.Context, candidateID int64, acto
 	return nil
 }
 
+// lockMergePair locks both rows in UUID order so opposite-direction merges
+// cannot deadlock. Single-row publishers take one lock at a time, so this
+// ordering is compatible with Publish.
+func lockMergePair(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UUID) (mergeBusiness, mergeBusiness, error) {
+	firstID, secondID := fromID, intoID
+	if firstID.String() > secondID.String() {
+		firstID, secondID = secondID, firstID
+	}
+
+	first, err := lockBusinessForMerge(ctx, tx, firstID)
+	if err != nil {
+		return mergeBusiness{}, mergeBusiness{}, err
+	}
+	second, err := lockBusinessForMerge(ctx, tx, secondID)
+	if err != nil {
+		return mergeBusiness{}, mergeBusiness{}, err
+	}
+	if firstID == fromID {
+		return first, second, nil
+	}
+	return second, first, nil
+}
+
 func lockBusinessForMerge(ctx context.Context, tx pgx.Tx, id uuid.UUID) (mergeBusiness, error) {
 	var tin string
 	var mergedInto pgtype.UUID
@@ -222,16 +241,26 @@ func mergeTIN(ctx context.Context, tx pgx.Tx, from, into mergeBusiness) error {
 	if from.tin == "" {
 		return nil
 	}
-	// The unique TIN index covers live rows, and the loser stays live as a
-	// redirect. Clear its TIN first; the survivor inherits it when it has none.
-	if _, err := tx.Exec(ctx, `UPDATE businesses SET tin = NULL WHERE id = $1`, toPgUUID(from.id)); err != nil {
-		return fmt.Errorf("publish: clear merged TIN on %s: %w", from.id, err)
-	}
-	if into.tin == "" {
+
+	switch {
+	case into.tin == "":
+		// Move the only TIN: clear the loser first, then assign the survivor,
+		// so the unique live-TIN index never sees two copies.
+		if _, err := tx.Exec(ctx, `UPDATE businesses SET tin = NULL WHERE id = $1`, toPgUUID(from.id)); err != nil {
+			return fmt.Errorf("publish: clear merged TIN on %s: %w", from.id, err)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE businesses SET tin = $2 WHERE id = $1`,
 			toPgUUID(into.id), from.tin); err != nil {
 			return fmt.Errorf("publish: move TIN to %s: %w", into.id, err)
 		}
+	case from.tin == into.tin:
+		// Duplicate TIN: the survivor keeps it, the redirect releases it.
+		if _, err := tx.Exec(ctx, `UPDATE businesses SET tin = NULL WHERE id = $1`, toPgUUID(from.id)); err != nil {
+			return fmt.Errorf("publish: clear duplicate merged TIN on %s: %w", from.id, err)
+		}
+	default:
+		// Different TINs are both real values; the merge must not destroy the
+		// loser's TIN.
 	}
 	return nil
 }
