@@ -200,7 +200,9 @@ Changes:
 - Add `source_synced_at TIMESTAMPTZ`.
 - Add `source_reg_no VARCHAR(100)`.
 - Add `quality_flags JSONB NOT NULL DEFAULT '{}'`.
+- Add `paid_up_capital NUMERIC(18,2)` for the registration's `PaidUpCapital`.
 - Add `'other'` to `chk_business_type`.
+- Add `'unknown'` to `chk_operational_status`.
 
 Why: a scraped record is still a first-class business that can be searched and claimed, but it may be partial. The alternative — a second canonical table — forces every lookup, claim, and search path to union two sources.
 
@@ -224,9 +226,12 @@ One row per government licence. A TIN can have many.
 | `mobile_phone`, `regular_phone` | VARCHAR(50) | |
 | `renewed_from`, `renewed_to`, `cancellation_date` | DATE | `renewed_to` from ISO field |
 | `activity_groups` | JSONB | `SubGroups[]` |
+| `detail_fetched_at` | TIMESTAMPTZ | null when only the registration summary is known |
 | `created_at`, `updated_at` | TIMESTAMPTZ | |
 
 Indexes: `business_id`, `license_number`, `renewed_to`.
+
+A row is created from the registration summary even when the detail call has not succeeded yet; `detail_fetched_at` records whether the address/phone/status fields are populated. This lets a TIN be committed productively while licence detail is retried.
 
 ### 9.3 `business_source_records` (new)
 
@@ -251,22 +256,27 @@ The answer to "have we tried this TIN, and what happened?"
 | Column | Type | Notes |
 |---|---|---|
 | `tin` | CHAR(10) PK | check `^[0-9]{10}$` |
-| `status` | TEXT | `fetched`, `absent`, `failed`, `skipped` |
+| `status` | TEXT | `fetched`, `partial`, `absent`, `failed`, `skipped` |
 | `attempts` | INT | |
 | `last_http_status` | INT | |
 | `last_error` | TEXT | |
 | `first_attempt_at`, `last_attempt_at` | TIMESTAMPTZ | |
-| `next_retry_at` | TIMESTAMPTZ | for `failed` |
-| `fetched_at` | TIMESTAMPTZ | for `fetched` |
-| `recheck_after` | TIMESTAMPTZ | freshness policy |
+| `next_attempt_at` | TIMESTAMPTZ | when this TIN may be tried again |
+| `fetched_at` | TIMESTAMPTZ | last successful commit |
 | `quality_flags` | JSONB | |
+
+One timestamp, `next_attempt_at`, drives both freshness and retries; there is no separate `recheck_after`/`next_retry_at` pair to get out of sync.
 
 Rules:
 
-- `fetched` → `recheck_after = now + 90 days`.
-- `absent` → `recheck_after = now + 180 days`.
-- `failed` → `next_retry_at` set by backoff.
-- The crawler never re-probes a TIN whose `recheck_after` is in the future.
+- `fetched` → `next_attempt_at = now + RECHECK_FETCHED_DAYS`.
+- `partial` → `next_attempt_at = now + 6h` (retry missing licence details).
+- `absent` → `next_attempt_at = now + RECHECK_ABSENT_DAYS`.
+- `failed` → `next_attempt_at` from backoff; after the final attempt, `now + 6h`.
+- `skipped` → `next_attempt_at = now + 30 days` (e.g. unparseable date or empty legal name).
+- The crawler never re-probes a TIN whose `next_attempt_at` is in the future.
+- Every committed outcome advances the range cursor, so a permanently failing TIN cannot stall the sweep.
+- `revalidate` enqueues any TIN whose `next_attempt_at <= now`, whatever its status.
 
 ### 9.5 `crawl_ranges` (new)
 
@@ -305,7 +315,35 @@ The worker claims the oldest queued job before touching `crawl_ranges`.
 - `crawl_state(id SMALLINT PK DEFAULT 1, mode TEXT, last_seen TIMESTAMPTZ, current_tin CHAR(10), note TEXT)` — heartbeat for the status endpoint.
 - `crawl_survey_samples(block_start BIGINT, tin CHAR(10), http_status INT, hit BOOL, sampled_at TIMESTAMPTZ)` — survey evidence.
 
-### 9.8 Not adding
+### 9.8 `business_managers` (new)
+
+Public manager/owner names from the registration and licence payloads.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `business_id` | UUID FK | |
+| `position` | TEXT | e.g. "Manager" |
+| `name` | TEXT | Amharic `ManagerName` |
+| `name_en` | TEXT | `ManagerNameEng` |
+| `created_at`, `updated_at` | TIMESTAMPTZ | |
+
+No photo. No manager phone in this table in v1; the public business phone lives on `businesses`/`business_licenses`. The raw payload keeps whatever the portal published.
+
+### 9.9 `legal_conditions` (new)
+
+Small lookup table used to map `LegalCondtion` codes.
+
+| Column | Type | Notes |
+|---|---|---|
+| `code` | TEXT PK | portal `LegalCondtion` |
+| `business_type` | TEXT | one of the `business_type` values |
+| `description` | TEXT | |
+| `updated_at` | TIMESTAMPTZ | |
+
+Seeded with `1 → sole_proprietorship` (observed for an individual/sole trader). The survey attempts `GET /api/LegalStatus`; if it is unavailable, unknown codes map to `other` and are flagged for review. The mapper never guesses silently.
+
+### 9.10 Not adding
 
 No MongoDB. Postgres JSONB covers the raw payload, and keeping one store preserves joins, transactions, and the existing claim/search paths.
 
@@ -351,7 +389,7 @@ Flow for one TIN:
 |---|---|
 | `417` | wait `max(30s, Retry-After)`; exponential ×2 up to 30 min |
 | 5 consecutive `417`s | pause 6 h, set heartbeat note `paused_waf`, log warn |
-| `5xx` / timeout | retry 3× (30 s, 2 min, 10 min), then `failed` with `next_retry_at = now + 6h` |
+| `5xx` / timeout | retry 3× (30 s, 2 min, 10 min), then `failed` with `next_attempt_at = now + 6h` |
 | malformed `200` | treat as transient, retry, then `failed` |
 | `>50%` errors in a 100-request window | pause 1 h and alert |
 | TLS verification failure | pause, do not bypass automatically |
@@ -371,13 +409,16 @@ Flow for one TIN:
 - `contact_phone` = `AddressInfo.MobilePhone`, else `RegularPhone`, else manager phone. Store as returned; normalize whitespace only.
 - `contact_email` = null (the portal does not return one).
 - `registration_date` = parsed `RegDate` with layout `1/2/2006` (English mode). If parsing fails, do not promote the business; keep the source record and mark `skipped` with an error.
-- `operational_status`:
-  - `CancellationDate != null` → `closed`
-  - otherwise `Status == 1` → `active`
-  - otherwise → `inactive`
+- `operational_status` (business-level aggregation):
+  - any licence has `Status == 1` and `CancellationDate == null` → `active`
+  - all licences have `CancellationDate != null` → `closed`
+  - other licences exist but none active → `inactive`
+  - no licences at all → `unknown`
 - `business_type`:
-  - map `LegalCondtion` through `legal_conditions` (seeded during survey from `api/LegalStatus` if available)
-  - unknown → `other`
+  - map `LegalCondtion` through `legal_conditions`
+  - unknown code → `other`, with `quality_flags.unknown_legal_condition = true`
+- `paid_up_capital` = registration `PaidUpCapital`.
+- Managers: upsert `business_managers` from `AssociateShortInfos` (position, both name fields); never the `Photo`.
 - `quality_flags`:
   - `suspicious_name` when the name looks like keyboard/test data (all-consonant short tokens)
   - `missing_address`, `missing_phone`, `no_licenses`
@@ -419,13 +460,17 @@ Loop:
 4. Claim a `tin_fetch_jobs` row (priority work) if any.
 5. Otherwise pick the active/queued `crawl_ranges` row by priority.
 6. For the next `last_tin`:
-   - If `tin_probes` says `fetched`/`absent` and `recheck_after > now`, advance and continue.
+   - If `tin_probes.next_attempt_at > now`, advance the cursor and continue.
    - Else call the portal (registration + licences).
-   - In one transaction: update `businesses`, `business_licenses`, `business_source_records`, `tin_probes`, `crawl_ranges.last_tin`, `crawl_usage`, and `crawl_state.current_tin`.
+   - Commit the registration and every successful licence. If a licence detail fails, keep the summary row with `detail_fetched_at = null`, mark the TIN `partial`, and set `next_attempt_at = now + 6h`.
+   - In one transaction: update `businesses`, `business_licenses`, `business_managers`, `business_source_records`, `tin_probes`, `crawl_ranges.last_tin`, `crawl_usage`, and `crawl_state.current_tin`.
+   - Advance `crawl_ranges.last_tin` for every committed outcome, including `failed` and `skipped`, so a single bad TIN cannot stall a range.
    - Update the Typesense index after commit (log and queue a reindex on failure).
 7. Stop rule: if `consecutive_absent >= CRAWL_STOP_AFTER_ABSENT` (default 10,000), mark the range `done` and move on.
-8. Budget: stop starting new TINs when `tin_lookups >= CRAWL_DAILY_TIN_BUDGET` (default 10,000). Priority jobs may use a reserve of `CRAWL_PRIORITY_RESERVE` (default 2,000) so a user-facing lookup still works.
+8. Budget: count **portal HTTP requests**, not TINs. Background work stops starting new TINs at `CRAWL_DAILY_REQUEST_BUDGET` (default 30,000, roughly 10,000 TINs with licence calls). Priority jobs may use up to `CRAWL_PRIORITY_RESERVE` (default 4,000) *beyond* that cap; the hard daily total is 34,000.
 9. On `SIGINT`/`SIGTERM`: finish the current request, persist the cursor, release the lock, exit.
+
+**State machine:** every attempted TIN ends in exactly one of `fetched`, `partial`, `absent`, `failed`, or `skipped`, and every one of those advances the cursor and sets `next_attempt_at`. `failed` and `skipped` are retried only when due (via the background loop or `revalidate`), never in a tight loop. A public lookup of a `skipped` TIN returns `422` with `meta.next_attempt_at`; it does not enqueue a job that will be skipped again.
 
 **Idempotency:** a crash between the portal call and the transaction can re-fetch one TIN. The upserts are idempotent, so this is acceptable at-least-once behaviour.
 
@@ -435,7 +480,7 @@ Loop:
 
 Command: `crawler revalidate` (or a nightly step in `run`).
 
-- Enqueue TINs whose `recheck_after <= now` into `tin_fetch_jobs` with low priority.
+- Enqueue TINs whose `next_attempt_at <= now` into `tin_fetch_jobs` with low priority.
 - Re-fetch on the next cycle. A changed payload updates `businesses`/`business_licenses` and bumps `source_synced_at`.
 
 ### 12.2 Conflict rules
@@ -469,6 +514,10 @@ On a cache hit:
     "address": "1440, 01, Bole, Addis Ababa, Addis Ababa",
     "contact_phone": "0913566550",
     "contact_email": null,
+    "paid_up_capital": 80000,
+    "managers": [
+      {"position": "Manager", "name": "አሰፋ ደምሴ", "name_en": "ASSEFA DEMISSE"}
+    ],
     "data_source": "etrade",
     "source_synced_at": "2026-11-25T12:00:00Z",
     "source_reg_no": "AA/BO/01/1/0003563/2012",
@@ -499,11 +548,17 @@ On a cache hit:
 
 On a miss:
 
-- If `tin_probes.status='absent'` and `recheck_after > now` → `404` with `meta.cache="absent"` and `meta.recheck_after`. No job is queued.
+- If `tin_probes.status='absent'` and `next_attempt_at > now` → `404` with `meta.cache="absent"` and `meta.next_attempt_at`. No job is queued.
 - Else upsert `tin_fetch_jobs` (`priority=100`), wait up to `LOOKUP_WAIT` (default 3 s) for the worker to fill the cache, then:
   - `200` if filled;
   - `202` with `{"status":"fetching","tin":"…","retry_after_seconds":2}` if still queued/running;
-  - `503` with `Retry-After` if the last attempt failed transiently and `next_retry_at` is known.
+  - `503` with `Retry-After` if the last attempt failed transiently and `next_attempt_at` is known.
+
+Additional guards:
+
+- If `tin_probes.status IN ('failed','skipped')`, do not enqueue an endless loop; return `422` with `meta.next_attempt_at`.
+- If `status='partial'`, return the cached business with `meta.cache="partial"` and `meta.missing_license_details=true`; do not block.
+- If the worker heartbeat is stale (`crawl_state.last_seen` older than `CRAWL_HEARTBEAT_TTL`, default 2 minutes) or `CRAWLER_ENABLED=false`, return `503` with `Retry-After` and do not enqueue.
 
 The wait is a short poll (150 ms) against Postgres, not a portal call. It costs one job row and a handful of reads, and it lets the common case (portal healthy) return data on the first request.
 
@@ -548,15 +603,16 @@ Add to `server/internal/config`:
 | `ETRADE_TIMEOUT` | `30s` | request timeout |
 | `ETRADE_CA_FILE` | `deploy/certs/gsgccr3evtlsca2025.crt` | extra root/intermediate |
 | `ETRADE_INSECURE_SKIP_VERIFY` | `false` | debug only |
-| `CRAWL_DAILY_TIN_BUDGET` | `10000` | background budget |
-| `CRAWL_PRIORITY_RESERVE` | `2000` | on-demand reserve |
+| `CRAWL_DAILY_REQUEST_BUDGET` | `30000` | background portal request cap |
+| `CRAWL_PRIORITY_RESERVE` | `4000` | on-demand requests allowed above the cap |
+| `CRAWL_HEARTBEAT_TTL` | `2m` | worker liveness for the API |
 | `CRAWL_STOP_AFTER_ABSENT` | `10000` | sparse-stop rule |
 | `CRAWL_MAX_RANGE_WIDTH` | `1000000` | survey cap |
 | `LOOKUP_WAIT` | `3s` | API cache-through wait |
 | `RECHECK_FETCHED_DAYS` | `90` | freshness |
 | `RECHECK_ABSENT_DAYS` | `180` | freshness |
 
-The budget default is 10,000 TINs/day (~300k TINs/month at 1 req/s, counting licence calls). It is deliberately conservative; raise it to 50,000 once the 417 rate stays near zero for a week.
+The budget is counted in HTTP requests because that is what the portal rate-limits on. 30,000 requests/day is roughly 10,000 TINs with licence calls (~300k TINs/month at 1 req/s). It is deliberately conservative; raise it to 150,000 requests/day (~50k TINs) once the 417 rate stays near zero for a week.
 
 ---
 
@@ -653,13 +709,17 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 3. **`Lang=en` everywhere.** Gregorian dates and English addresses; no Ethiopian-calendar converter. Amharic legal name still stored.
 4. **Fetch licence detail per licence.** This is where address/phone/status live; it doubles request count but is required.
 5. **Queue-based cache-through**, not a direct portal call from the API. One writer and one rate limiter.
-6. **Default budget 10,000 TINs/day**, reserve 2,000 for on-demand jobs. Raise to 50,000 after a clean week.
+6. **Default budget 30,000 portal requests/day**, plus a 4,000-request on-demand reserve. Raise after a clean week.
 7. **Stop rule: 10,000 consecutive `204`s** ends a range. Ranges capped at 1M wide.
 8. **Survey with 100-sample anchors** at 17 magnitudes, then a boundary search. ~2,000 requests.
 9. **Strip manager photos**, keep manager names/titles and the public business phone.
 10. **Bundle the missing GlobalSign intermediate**; TLS verification stays on by default.
 11. **`crawler` is its own binary** in the same module/image, modes `survey`, `run`, `status`, `revalidate`, `reindex`.
 12. **`202 Accepted` on a cold miss** after a 3 s wait; the next request is a cache hit. Known-absent TINs return `404` immediately.
+13. **Every outcome advances the cursor**; `next_attempt_at` is the single freshness/retry clock; `partial` commits successful licences and retries missing detail.
+14. **Zero-licence TINs are `unknown`**, not falsely `active` or `inactive`.
+15. **Managers are stored without photos or phone numbers**; the business phone is the public contact.
+16. **`LegalCondtion` maps through a small seeded table**; unknown codes become `other` and are flagged.
 
 ---
 
@@ -672,6 +732,7 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 - Docker/systemd specifics for the target deployment.
 - Whether the external app needs authenticated read access (today the endpoint is public).
 - Whether to expose Amharic trade names/addresses in v1 (currently English only, Amharic legal name stored).
+- Whether the external consumer can accept `202`/`503`/`Retry-After`, or cache-through must be feature-flagged behind a query parameter until it can. **Pending answer from the product owner.**
 
 ---
 
