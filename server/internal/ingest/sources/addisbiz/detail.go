@@ -58,7 +58,7 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 		rec.Name = publishedText(firstText(jsonld["name"]))
 	}
 	if rec.Name == "" {
-		rec.Name = publishedText(doc.Find("h1").First().Text())
+		rec.Name = collapseWhitespace(doc.Find("h1").First().Text())
 	}
 
 	phones := make([]ingest.Phone, 0, 6)
@@ -305,7 +305,7 @@ func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath, name str
 
 	items := make([]breadcrumbItem, 0, entries.Length())
 	entries.Each(func(_ int, s *goquery.Selection) {
-		label := publishedText(s.Text())
+		label := collapseWhitespace(s.Text())
 		if label == "" {
 			return
 		}
@@ -472,7 +472,7 @@ func breadcrumbLabels(crumbs []breadcrumbItem) []string {
 func extractWebsite(doc *goquery.Document) string {
 	var website string
 	doc.Find("a[href]").EachWithBreak(func(_ int, anchor *goquery.Selection) bool {
-		if !strings.EqualFold(publishedText(anchor.Text()), "website") {
+		if !strings.EqualFold(collapseWhitespace(anchor.Text()), "website") {
 			return true
 		}
 		href, _ := anchor.Attr("href")

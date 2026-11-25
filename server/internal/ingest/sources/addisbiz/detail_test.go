@@ -263,6 +263,17 @@ func TestDetailDecodesDoubleEscapedNameOnce(t *testing.T) {
 		"only one entity layer is decoded")
 }
 
+func TestDetailDoesNotDoubleDecodeDOMText(t *testing.T) {
+	body := []byte(`<!DOCTYPE html>
+<html><body><h1>Meric &amp;amp; Digitals</h1></body></html>`)
+
+	res, err := New().Parse(detailWork(), body)
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+	assert.Equal(t, "Meric &amp; Digitals", res.Record.Name,
+		"DOM text is already decoded by the HTML parser, so it is not unescaped again")
+}
+
 func TestDetailWithNoNameIsInvalid(t *testing.T) {
 	a := New()
 	res := parseFixture(t, a, detailWork(), "detail_malformed.html")

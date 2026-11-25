@@ -64,9 +64,10 @@ func cleanPhoneNumber(raw string) (number, last9 string, ok bool) {
 }
 
 // splitPhoneValues expands values that publish several numbers in one field.
-// AddisBiz sometimes joins them with semicolons, commas, newlines, or " / ".
-// Each complete number becomes its own Phone; callers still validate each one.
-var phoneValueSeparators = strings.NewReplacer(" / ", "\n")
+// AddisBiz sometimes joins them with semicolons, commas, newlines, slashes, or
+// " / ". Each complete number becomes its own Phone; callers still validate
+// each one, so a stray fragment is dropped rather than published.
+var phoneValueSeparators = strings.NewReplacer(" / ", "\n", "/", "\n")
 
 func splitPhoneValues(values []string) []string {
 	out := make([]string, 0, len(values))
