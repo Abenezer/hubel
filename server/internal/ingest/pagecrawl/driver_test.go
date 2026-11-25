@@ -396,6 +396,28 @@ func setRunStatus(t *testing.T, runID uuid.UUID, status string) {
 	require.NoError(t, ingeststore.New(testPool).MarkRun(context.Background(), runID, status))
 }
 
+type sleepRecorder struct {
+	mu      sync.Mutex
+	calls   []time.Duration
+	onSleep func(context.Context, time.Duration)
+}
+
+func (s *sleepRecorder) sleep(ctx context.Context, duration time.Duration) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, duration)
+	s.mu.Unlock()
+	if s.onSleep != nil {
+		s.onSleep(ctx, duration)
+	}
+	return ctx.Err()
+}
+
+func (s *sleepRecorder) durations() []time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]time.Duration(nil), s.calls...)
+}
+
 type workState struct {
 	Status        string
 	Attempts      int
@@ -533,7 +555,7 @@ func TestPermanent404SkipsAndContinues(t *testing.T) {
 	assert.Equal(t, 1, pub.callCount())
 }
 
-func TestRetryableErrorRequeuesThenFailsAtMaxAttempts(t *testing.T) {
+func TestRetryableErrorRequeuesThenFailsAtExactlyMaxAttempts(t *testing.T) {
 	st := setupTest(t)
 	pages := map[string]*sitePage{
 		"/": {status: http.StatusInternalServerError},
@@ -542,42 +564,36 @@ func TestRetryableErrorRequeuesThenFailsAtMaxAttempts(t *testing.T) {
 	src := newFakeSource(server.URL, pages)
 	pub := &fakePublisher{}
 	cfg := testConfig()
-	cfg.MaxAttempts = 2
+	cfg.MaxAttempts = 3
 	deps := testDeps(st, pub, nil, cfg)
 
-	require.NoError(t, drive(context.Background(), t, src, st, deps, Options{Mode: "new"}, nil))
+	var backoffs []time.Duration
+	sleeper := &sleepRecorder{onSleep: func(ctx context.Context, _ time.Duration) {
+		var next time.Time
+		require.NoError(t, testPool.QueryRow(ctx,
+			`SELECT MIN(next_attempt_at) FROM crawl_work WHERE status = 'queued'`).Scan(&next))
+		backoffs = append(backoffs, next.Sub(testNow()))
+		_, err := testPool.Exec(ctx,
+			`UPDATE crawl_work SET next_attempt_at = now() WHERE status = 'queued'`)
+		require.NoError(t, err)
+	}}
+
+	require.NoError(t, drive(context.Background(), t, src, st, deps,
+		Options{Mode: "new", Sleep: sleeper.sleep}, nil))
+
 	runID, status := latestRun(t)
-	assert.Equal(t, "paused", status, "a scheduled retry pauses the run instead of completing it")
+	assert.Equal(t, "completed", status)
+	assert.Equal(t, []time.Duration{time.Minute, 10 * time.Minute}, backoffs)
+	assert.Equal(t, []time.Duration{time.Minute, retryWakeCap}, sleeper.durations())
 
 	state := workByKey(t, runID, "index", "root")
-	assert.Equal(t, "queued", state.Status)
-	assert.Equal(t, 1, state.Attempts)
-	assert.WithinDuration(t, testNow().Add(time.Minute), state.NextAttemptAt, time.Second)
-	assert.Equal(t, int64(1), countRows(t, `SELECT http_requests FROM crawl_usage WHERE source = 'addisbiz'`))
-
-	forceDue(t, runID)
-	require.NoError(t, drive(context.Background(), t, src, st, deps,
-		Options{Mode: "resume", RunID: runID}, nil))
-	_, status = latestRun(t)
-	assert.Equal(t, "paused", status)
-
-	state = workByKey(t, runID, "index", "root")
-	assert.Equal(t, "queued", state.Status)
-	assert.Equal(t, 2, state.Attempts)
-	assert.WithinDuration(t, testNow().Add(10*time.Minute), state.NextAttemptAt, time.Second)
-
-	forceDue(t, runID)
-	require.NoError(t, drive(context.Background(), t, src, st, deps,
-		Options{Mode: "resume", RunID: runID}, nil))
-	_, status = latestRun(t)
-	assert.Equal(t, "completed", status)
-
-	state = workByKey(t, runID, "index", "root")
 	assert.Equal(t, "failed", state.Status)
-	assert.Equal(t, 3, state.Attempts)
+	assert.Equal(t, 3, state.Attempts, "MaxAttempts is the total number of work attempts")
 	require.NotNil(t, state.LastError)
 	assert.Contains(t, *state.LastError, "500")
 	assert.Equal(t, 3, requestCount(t, server, "/"))
+	assert.Equal(t, int64(3), countRows(t,
+		`SELECT http_requests FROM crawl_usage WHERE source = 'addisbiz'`))
 }
 
 func TestRestartReclaimsStaleRunningItem(t *testing.T) {
@@ -620,6 +636,112 @@ func TestRestartReclaimsStaleRunningItem(t *testing.T) {
 	_, status := latestRun(t)
 	assert.Equal(t, "completed", status)
 	assert.Equal(t, "done", workByKey(t, run.ID, "detail", "stale").Status)
+	assert.Equal(t, 1, pub.callCount())
+}
+
+func TestUnexpiredLeaseIsReclaimedWhileWaiting(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.SeedWork(ctx, run.ID, []ingest.WorkItem{{
+		Kind: "detail", URL: "", Key: "slow", Depth: 1, Priority: 10,
+	}}))
+
+	pages := map[string]*sitePage{
+		"/slow": {record: &ingest.Record{SourceKey: "slow", Name: "SLOW BUSINESS"}},
+	}
+	server := newTestSite(t, "", pages)
+	src := newFakeSource(server.URL, pages)
+	src.seeds = nil
+
+	_, err = testPool.Exec(ctx, `
+		UPDATE crawl_work SET url = $1 WHERE run_id = $2 AND external_key = 'slow'
+	`, server.URL+"/slow", run.ID)
+	require.NoError(t, err)
+
+	claimed, err := st.ClaimWork(ctx, run.ID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+
+	// The row is still inside its lease, so the resume's initial reclaim does
+	// nothing. The idle branch must reclaim it once it expires; the injected
+	// sleep simulates that passage of time without waiting 15 minutes.
+	sleeper := &sleepRecorder{onSleep: func(ctx context.Context, _ time.Duration) {
+		_, err := testPool.Exec(ctx, `
+			UPDATE crawl_work SET started_at = now() - interval '1 hour' WHERE id = $1
+		`, claimed.ID)
+		require.NoError(t, err)
+	}}
+
+	pub := &fakePublisher{}
+	deps := testDeps(st, pub, nil, testConfig())
+
+	require.NoError(t, drive(ctx, t, src, st, deps,
+		Options{Mode: "resume", RunID: run.ID, Sleep: sleeper.sleep}, nil))
+
+	_, status := latestRun(t)
+	assert.Equal(t, "completed", status)
+	assert.Equal(t, "done", workByKey(t, run.ID, "detail", "slow").Status)
+	assert.Equal(t, 1, pub.callCount())
+	assert.Equal(t, []time.Duration{idlePoll}, sleeper.durations())
+}
+
+func TestFutureRetryIsNotCompletedAcrossInvocations(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.SeedWork(ctx, run.ID, []ingest.WorkItem{{
+		Kind: "detail", URL: "", Key: "retry", Depth: 1, Priority: 10,
+	}}))
+
+	pages := map[string]*sitePage{
+		"/retry": {record: &ingest.Record{SourceKey: "retry", Name: "RETRY BUSINESS"}},
+	}
+	server := newTestSite(t, "", pages)
+	src := newFakeSource(server.URL, pages)
+	src.seeds = nil
+
+	// A queued retry from an earlier invocation: no in-memory state knows
+	// about it, and it is not due yet.
+	future := testNow().Add(time.Hour)
+	_, err = testPool.Exec(ctx, `
+		UPDATE crawl_work
+		SET url = $1, attempts = 1, next_attempt_at = $2
+		WHERE run_id = $3 AND external_key = 'retry'
+	`, server.URL+"/retry", future, run.ID)
+	require.NoError(t, err)
+
+	var (
+		observedStatus string
+		observedDelay  time.Duration
+	)
+	sleeper := &sleepRecorder{onSleep: func(ctx context.Context, delay time.Duration) {
+		observedDelay = delay
+		require.NoError(t, testPool.QueryRow(ctx,
+			`SELECT status FROM crawl_runs WHERE id = $1`, run.ID).Scan(&observedStatus))
+		// Advance the queue past the backoff without waiting an hour.
+		_, err := testPool.Exec(ctx,
+			`UPDATE crawl_work SET next_attempt_at = now() WHERE run_id = $1`, run.ID)
+		require.NoError(t, err)
+	}}
+
+	pub := &fakePublisher{}
+	deps := testDeps(st, pub, nil, testConfig())
+
+	require.NoError(t, drive(ctx, t, src, st, deps,
+		Options{Mode: "resume", RunID: run.ID, Sleep: sleeper.sleep}, nil))
+
+	assert.Equal(t, "running", observedStatus, "the run must not complete while a retry is queued")
+	assert.Equal(t, retryWakeCap, observedDelay, "a long retry wait is capped")
+	assert.Equal(t, []time.Duration{retryWakeCap}, sleeper.durations())
+
+	_, status := latestRun(t)
+	assert.Equal(t, "completed", status)
+	assert.Equal(t, "done", workByKey(t, run.ID, "detail", "retry").Status)
 	assert.Equal(t, 1, pub.callCount())
 }
 

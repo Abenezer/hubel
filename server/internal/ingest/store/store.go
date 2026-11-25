@@ -313,6 +313,40 @@ func (s *Postgres) HasRunning(ctx context.Context, runID uuid.UUID) (bool, error
 	return hasRunning, nil
 }
 
+// HasPending reports whether the run still has queued or running work.
+func (s *Postgres) HasPending(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var pending bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM crawl_work
+			WHERE run_id = $1 AND status IN ('queued', 'running')
+		)
+	`, toUUID(runID)).Scan(&pending)
+	if err != nil {
+		return false, fmt.Errorf("check pending work for run %s: %w", runID, err)
+	}
+	return pending, nil
+}
+
+// NextQueuedAt returns the earliest queued next_attempt_at, or nil when no
+// queued work remains.
+func (s *Postgres) NextQueuedAt(ctx context.Context, runID uuid.UUID) (*time.Time, error) {
+	var next pgtype.Timestamptz
+	err := s.pool.QueryRow(ctx, `
+		SELECT MIN(next_attempt_at)
+		FROM crawl_work
+		WHERE run_id = $1 AND status = 'queued'
+	`, toUUID(runID)).Scan(&next)
+	if err != nil {
+		return nil, fmt.Errorf("next queued work for run %s: %w", runID, err)
+	}
+	if !next.Valid {
+		return nil, nil
+	}
+	at := next.Time
+	return &at, nil
+}
+
 // MarkRun moves the run to a status and stamps finished_at for terminal states.
 func (s *Postgres) MarkRun(ctx context.Context, runID uuid.UUID, status string) error {
 	err := s.queries.MarkRun(ctx, database.MarkRunParams{

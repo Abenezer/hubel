@@ -33,6 +33,9 @@ const (
 	heartbeatItems = 100
 
 	rateLimitBackoff = time.Hour
+	// A queued retry can be hours away; wake at least this often so the run
+	// stays alive and can react to cancellation.
+	retryWakeCap = 5 * time.Minute
 )
 
 var retryDelays = []time.Duration{time.Minute, 10 * time.Minute, time.Hour}
@@ -45,6 +48,9 @@ type Options struct {
 	MaxDetails  int
 	MaxRequests int
 	Now         func() time.Time
+	// Sleep waits for d or the context, whichever comes first. Tests inject it
+	// to avoid real backoff delays; nil uses a context-aware timer.
+	Sleep func(context.Context, time.Duration) error
 }
 
 // Store is the run/work half of the shared ingestion store. The registry,
@@ -59,6 +65,8 @@ type Store interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 	CompleteWork(ctx context.Context, tx pgx.Tx, runID uuid.UUID, workID int64, out ingest.WorkOutcome) error
 	HasRunning(ctx context.Context, runID uuid.UUID) (bool, error)
+	HasPending(ctx context.Context, runID uuid.UUID) (bool, error)
+	NextQueuedAt(ctx context.Context, runID uuid.UUID) (*time.Time, error)
 	MarkRun(ctx context.Context, runID uuid.UUID, status string) error
 	Heartbeat(ctx context.Context, runID uuid.UUID) error
 	Counters(ctx context.Context, runID uuid.UUID) (ingest.RunCounters, error)
@@ -85,12 +93,16 @@ func newDriver(ps ingest.PageSource, st Store, opts Options, out io.Writer) *dri
 	if out == nil {
 		out = os.Stdout
 	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
 	return &driver{
 		ps:    ps,
 		st:    st,
 		opts:  opts,
 		out:   out,
-		sleep: sleepContext,
+		sleep: sleep,
 	}
 }
 
@@ -166,7 +178,6 @@ func (d *driver) Run(ctx context.Context, deps ingest.Deps) error {
 		source:        source,
 		run:           run,
 		log:           log,
-		pending:       make(map[int64]bool),
 		lastHeartbeat: d.now(),
 	}
 
@@ -269,7 +280,6 @@ type crawler struct {
 	log            zerolog.Logger
 	details        int
 	requests       int
-	pending        map[int64]bool
 	lastHeartbeat  time.Time
 	sinceHeartbeat int
 }
@@ -321,6 +331,20 @@ func (c *crawler) step(ctx context.Context) (bool, error) {
 			return true, c.storeError(ctx, err)
 		}
 		if running {
+			// A cancelled or crashed process can leave a running row whose
+			// lease has not expired yet. Reclaim on every idle tick instead of
+			// sleeping forever while holding the source lock.
+			reclaimed, err := c.driver.st.ReclaimStale(
+				ctx, c.run.ID, c.driver.leaseTimeout(c.deps.Config),
+			)
+			if err != nil {
+				return true, c.storeError(ctx, err)
+			}
+			if reclaimed > 0 {
+				c.log.Info().Int64("reclaimed", reclaimed).Msg("reclaimed stale work while waiting")
+				return false, nil
+			}
+			c.heartbeat(ctx)
 			if err := c.driver.sleep(ctx, idlePoll); err != nil {
 				if ctx.Err() != nil {
 					return true, c.pause(ctx)
@@ -329,12 +353,44 @@ func (c *crawler) step(ctx context.Context) (bool, error) {
 			}
 			return false, nil
 		}
-		if len(c.pending) > 0 {
-			c.log.Info().
-				Int("pending_retries", len(c.pending)).
-				Msg("crawl paused with retries scheduled")
-			return true, c.pause(ctx)
+
+		// Completion depends on the whole queue, not just work this process
+		// scheduled: a future retry from an earlier invocation still counts.
+		pending, err := c.driver.st.HasPending(ctx, c.run.ID)
+		if err != nil {
+			return true, c.storeError(ctx, err)
 		}
+		if pending {
+			nextAt, err := c.driver.st.NextQueuedAt(ctx, c.run.ID)
+			if err != nil {
+				return true, c.storeError(ctx, err)
+			}
+			delay := idlePoll
+			if nextAt != nil {
+				delay = nextAt.Sub(c.driver.now())
+				if delay <= 0 {
+					delay = idlePoll
+				} else if delay > retryWakeCap {
+					delay = retryWakeCap
+				}
+				c.log.Info().
+					Time("next_attempt_at", *nextAt).
+					Dur("wait", delay).
+					Msg("waiting for queued retry")
+			} else {
+				c.log.Info().Msg("queued work is not claimable yet; polling")
+			}
+			c.heartbeat(ctx)
+			if err := c.driver.sleep(ctx, delay); err != nil {
+				if ctx.Err() != nil {
+					return true, c.pause(ctx)
+				}
+				return true, err
+			}
+			c.heartbeat(ctx)
+			return false, nil
+		}
+
 		if err := c.driver.st.MarkRun(ctx, c.run.ID, "completed"); err != nil {
 			return true, err
 		}
@@ -342,7 +398,6 @@ func (c *crawler) step(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
-	delete(c.pending, work.ID)
 	return c.process(ctx, work)
 }
 
@@ -386,7 +441,6 @@ func (c *crawler) process(ctx context.Context, work *ingest.Work) (bool, error) 
 		if work.Attempts <= 1 {
 			outcome.Status = "queued"
 			outcome.NextAttemptAt = now.Add(retryDelays[0])
-			c.pending[work.ID] = true
 		}
 		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
 			return true, c.storeError(ctx, err)
@@ -516,10 +570,9 @@ func (c *crawler) fetchFailed(
 			ErrText:    fetchErr.Error(),
 			Requests:   attempts,
 		}
-		if work.Attempts <= c.driver.maxAttempts(c.deps.Config) {
+		if work.Attempts < c.driver.maxAttempts(c.deps.Config) {
 			outcome.Status = "queued"
 			outcome.NextAttemptAt = now.Add(retryDelay(work.Attempts))
-			c.pending[work.ID] = true
 		} else {
 			outcome.Status = "failed"
 		}
