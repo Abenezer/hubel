@@ -230,8 +230,14 @@ export TYPESENSE_URL="http://localhost:8108"
 export TYPESENSE_API_KEY="dev-xyz123"
 export CRAWLER_CONTACT_URL="https://hubel.example/bot"   # your real contact page or address
 
-# Required once before the first limited run: refreshes the collection so
-# nullable tin, data_source, and sources are supported.
+# Migrations must run before typesense-init: the tool reads business tables.
+# The crawler also applies migrations during run/reindex, but a brand-new
+# database needs this explicit step first.
+make migrate-up
+
+# Required once before the first limited run. Recreates the "businesses"
+# collection so nullable tin, data_source, and sources are supported, then
+# indexes existing business rows.
 make typesense-init
 ```
 
@@ -272,17 +278,21 @@ go run ./cmd/crawler status --source addisbiz --json
 
 ### Pause and resume
 
-Send `SIGINT` or `SIGTERM` (`Ctrl-C`, `docker stop`). The crawler finishes the
-current item, marks the run `paused`, releases the advisory lock, and exits 0.
+Send `SIGINT` or `SIGTERM` (`Ctrl-C`, `docker stop`). The crawler stops before
+committing the in-flight item, marks the run `paused`, releases the advisory lock,
+and exits 0. The in-flight item stays `running` until `CRAWLER_LEASE_TIMEOUT`
+expires and a later `run` or `--resume` reclaims it.
+
 Find the run id in `status` output, then resume:
 
 ```bash
 go run ./cmd/crawler run --source addisbiz --resume <run-id>
 ```
 
-A source may have only one incomplete (`running` or `paused`) run. If `run`
-reports an incomplete run, resume that id instead of starting another; start a
-fresh run only when no run for the source is running or paused.
+`--new` abandons the incomplete run (marking it `cancelled`) and starts over;
+queued work in the old run is not continued. A source may have only one
+incomplete (`running` or `paused`) run. If `run` reports an incomplete run,
+either resume it with `--resume <run-id>` or explicitly abandon it with `--new`.
 
 ### Retry failed items
 
@@ -291,8 +301,9 @@ go run ./cmd/crawler retry --source addisbiz              # latest run
 go run ./cmd/crawler retry --source addisbiz --run <id>   # specific run
 ```
 
-`retry` resets the run's `failed` work items back to `queued`. Resume the run to
-process them.
+`retry` resets only the run's `failed` work items back to `queued`; it does not
+change the run's status. Use it on a `paused` run and then `--resume` that run.
+It cannot reopen a `completed` run: for a completed run, start a new run instead.
 
 ### Reindex
 
@@ -301,18 +312,26 @@ go run ./cmd/crawler reindex --source addisbiz
 go run ./cmd/crawler reindex --source addisbiz --limit 1000
 ```
 
-`reindex` rebuilds Typesense documents from Postgres source records. Use it after
-Typesense errors or drift; it does not fetch AddisBiz.
+`reindex` repairs stale search records only: rows that were never indexed or whose
+source data was applied after their last index. It is not a full rebuild and cannot
+refresh an already-indexed document or recreate a wiped collection. To recreate the
+collection and index existing business rows, run `make typesense-init` after
+migrations. Neither command fetches AddisBiz.
 
 ### Daily request budget
 
 `CRAWLER_DAILY_REQUEST_BUDGET` defaults to **100,000 requests per UTC calendar
-day**. Every HTTP attempt counts, including retries, and the count is tracked in
-`crawl_usage`, so a resumed run continues the same day's total. When the cap is
-reached the run pauses cleanly and can continue after the next UTC day starts.
+day**. Every attempt recorded by a completed work item counts, including retries,
+and the count is tracked in `crawl_usage`, so a resumed run continues the same
+day's total. Robots fetches, dry-run traffic, and attempts from interrupted items
+are not recorded, so treat the budget as a lower bound on outbound traffic. When
+the cap is reached the run pauses cleanly; `--resume` it after the next UTC day
+starts.
 
 `CRAWLER_ENABLED=false` is the kill switch: `run` marks the run `paused` and exits
-without fetching.
+without fetching. Starting a default/new run while disabled still creates a run
+and leaves it paused; while that paused run exists, a normal run is refused.
+Re-enable the crawler and `--resume` that run, or abandon it with `--new`.
 
 ### Robots, rate, and terms
 
@@ -321,25 +340,30 @@ without fetching.
 - **Rate:** one in-flight request per process, with a minimum start interval of
   `CRAWLER_MIN_INTERVAL` (default `1s`). Default concurrency is 1; do not raise it
   without a clean full run.
-- **Robots:** fetch and cache `robots.txt` at startup, skip paths disallowed for
-  our user agent, and stop the run if the whole site becomes disallowed.
+- **Robots:** fetch and cache `robots.txt` lazily on the first request to each
+  host, skip paths disallowed for our user agent, and stop the run if the whole
+  site becomes disallowed.
 - **AI-training agents:** AddisBiz robots allows `*` for search/reference
   (`search=yes, ai-train=no, use=reference`) and disallows AI-training crawlers by
   name (for example `ClaudeBot`, `GPTBot`, `anthropic-ai`, `Claude-Web`). Use the
   `HubelBot` identity only; never send an AI-training user agent.
 - **Terms:** read public pages only. If the site operator objects, stop the run.
-- **Failures:** 404/410 items are skipped. 401/403 and repeated 403/429 responses
-  count as blocked; five consecutive blocked responses, or more than 50% errors in
-  the last 50 requests, pause outbound requests for an hour by default. Wait rather
-  than lowering the interval and retrying immediately.
+- **Failures:** 404/410 items are skipped. The blocked set is `401/403/417/429`;
+  five consecutive blocked responses, or more than 50% errors in the last 50
+  requests, pause outbound requests for an hour by default. A rate-limited fetch
+  queues the item for a backoff, marks the run `paused`, and exits, so the operator
+  must `--resume` it later. Wait rather than lowering the interval and retrying
+  immediately.
 
 ### Crash recovery and leases
 
-A `SIGKILL`, OOM, or reboot can leave work items `running`. On every `run` or
-`--resume` startup the crawler resets `running` items older than
-`CRAWLER_LEASE_TIMEOUT` (default `15m`) back to `queued`. A live worker heartbeats,
-so its item is not stolen. The advisory lock is released when the process dies.
-No manual cleanup is needed: just resume the run.
+A `SIGKILL`, OOM, or reboot can leave a claimed work item `running`. On every
+`run` or `--resume` startup, and while idle, the crawler resets `running` items
+whose `crawl_work.started_at` is older than `CRAWLER_LEASE_TIMEOUT` (default
+`15m`) back to `queued`. Reclaim is keyed to the work item's own start time, not
+the run heartbeat; safety comes from the one-process-per-source advisory lock,
+which prevents a second process from racing a live crawler. That lock is released
+when the process dies, so no manual cleanup is needed: just resume the run.
 
 ### Running in Docker
 
@@ -350,14 +374,24 @@ plain `docker compose up`:
 docker compose --profile crawler up crawler
 ```
 
-The service runs `run --source addisbiz` and already sets `DATABASE_URL`,
-`TYPESENSE_URL`, `TYPESENSE_API_KEY`, `CRAWLER_CONTACT_URL`,
+The service runs `/crawler` with `run --source addisbiz` and already sets
+`DATABASE_URL`, `TYPESENSE_URL`, `TYPESENSE_API_KEY`, `CRAWLER_CONTACT_URL`,
 `CRAWLER_ENABLED`, and `CRAWLER_DAILY_REQUEST_BUDGET` for local development.
-Replace the placeholder contact URL before a real crawl. Because there is one
-crawler process per source, use a separate service (or one-off container) per
-source, and use `docker compose --profile crawler run --rm crawler /crawler ...`
-for status, retry, or reindex. There is no cron in v1; systemd or a one-off
-container is enough.
+Replace the placeholder contact URL before a real crawl. There is no restart
+policy: a clean exit or pause is final, and reruns are manual.
+
+Because there is one crawler process per source, use a separate service (or
+one-off container) per source. Use one-off containers for the other commands;
+arguments after the service name replace the default `command` and are passed to
+the `/crawler` entrypoint:
+
+```bash
+docker compose --profile crawler run --rm crawler status --source addisbiz
+docker compose --profile crawler run --rm crawler retry --source addisbiz
+docker compose --profile crawler run --rm crawler reindex --source addisbiz
+```
+
+There is no cron in v1; systemd or a one-off container is enough.
 
 ### Monthly rerun
 

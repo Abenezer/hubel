@@ -60,7 +60,8 @@ services:
 
   crawler:
     build: .
-    command: ["/crawler", "run", "--source", "addisbiz"]
+    entrypoint: ["/crawler"]
+    command: ["run", "--source", "addisbiz"]
     profiles: ["crawler"]
     environment:
       DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
@@ -74,7 +75,6 @@ services:
         condition: service_healthy
       typesense:
         condition: service_healthy
-    restart: unless-stopped
 
 volumes:
   postgres-data:
