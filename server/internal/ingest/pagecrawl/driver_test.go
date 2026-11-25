@@ -980,7 +980,7 @@ func TestRootRobotsDisallowedFailsRun(t *testing.T) {
 	assert.Equal(t, 0, requestCount(t, server, "/"))
 }
 
-func TestNewRefusesIncompleteRun(t *testing.T) {
+func TestDefaultModeRefusesIncompleteRun(t *testing.T) {
 	st := setupTest(t)
 	ctx := context.Background()
 	run, err := st.CreateRun(ctx, "addisbiz", nil)
@@ -991,10 +991,71 @@ func TestNewRefusesIncompleteRun(t *testing.T) {
 	src := newFakeSource(server.URL, pages)
 	deps := testDeps(st, &fakePublisher{}, nil, testConfig())
 
-	err = drive(ctx, t, src, st, deps, Options{Mode: "new"}, nil)
+	err = drive(ctx, t, src, st, deps, Options{}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), run.ID.String())
 	assert.Equal(t, int64(0), countRows(t, `SELECT count(*) FROM crawl_work`))
+
+	var status string
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT status FROM crawl_runs WHERE id = $1`, run.ID).Scan(&status))
+	assert.Equal(t, "running", status, "default mode must not cancel the incomplete run")
+}
+
+func TestNewModeCancelsIncompleteRun(t *testing.T) {
+	for _, priorStatus := range []string{"running", "paused"} {
+		t.Run(priorStatus, func(t *testing.T) {
+			st := setupTest(t)
+			ctx := context.Background()
+
+			old, err := st.CreateRun(ctx, "addisbiz", nil)
+			require.NoError(t, err)
+			if priorStatus != "running" {
+				require.NoError(t, st.MarkRun(ctx, old.ID, priorStatus))
+			}
+
+			d := newDriver(newFakeSource("", nil), st, Options{Mode: modeNew}, io.Discard)
+			fresh, err := d.prepareRun(ctx, ingest.Deps{}, "addisbiz")
+			require.NoError(t, err)
+			assert.NotEqual(t, old.ID, fresh.ID)
+			assert.Equal(t, "addisbiz", fresh.Source)
+			assert.Equal(t, "running", fresh.Status, "--new creates a fresh running run")
+
+			var oldStatus string
+			var finishedAt *time.Time
+			require.NoError(t, testPool.QueryRow(ctx,
+				`SELECT status, finished_at FROM crawl_runs WHERE id = $1`, old.ID,
+			).Scan(&oldStatus, &finishedAt))
+			assert.Equal(t, "cancelled", oldStatus)
+			require.NotNil(t, finishedAt, "cancelling stamps finished_at")
+
+			incomplete, err := st.IncompleteRun(ctx, "addisbiz")
+			require.NoError(t, err)
+			require.NotNil(t, incomplete)
+			assert.Equal(t, fresh.ID, incomplete.ID, "the fresh run is the only incomplete run")
+		})
+	}
+}
+
+func TestResumeCancelledRunRejected(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.CancelRun(ctx, run.ID))
+
+	d := newDriver(newFakeSource("", nil), st, Options{Mode: modeResume, RunID: run.ID}, io.Discard)
+	_, err = d.prepareRun(ctx, ingest.Deps{}, "addisbiz")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not resumable")
+
+	// Cancelling an already terminal run is a no-op.
+	require.NoError(t, st.CancelRun(ctx, run.ID))
+	var status string
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT status FROM crawl_runs WHERE id = $1`, run.ID).Scan(&status))
+	assert.Equal(t, "cancelled", status)
 }
 
 func TestLockedSourceRefusesRun(t *testing.T) {

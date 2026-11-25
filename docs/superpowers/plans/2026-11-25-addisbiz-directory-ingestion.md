@@ -1164,7 +1164,9 @@ type Options struct {
 type Store interface {
     CreateRun(ctx context.Context, source string, cfg map[string]any) (ingest.Run, error)
     IncompleteRun(ctx context.Context, source string) (*ingest.Run, error)
+    GetRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
     ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
+    CancelRun(ctx context.Context, runID uuid.UUID) error
     SeedWork(ctx context.Context, runID uuid.UUID, items []ingest.WorkItem) error
     ReclaimStale(ctx context.Context, runID uuid.UUID, lease time.Duration) (int64, error)
     ClaimWork(ctx context.Context, runID uuid.UUID) (*ingest.Work, error)
@@ -1214,7 +1216,7 @@ Follow design §10.1:
 
 1. Resolve the source via `deps.Store.ResolveSource`; missing/disabled is fatal.
 2. Acquire the per-source lock; if not acquired, return an error naming the source.
-3. If `Mode=="resume"`, load that run; otherwise if `IncompleteRun` exists, return an error containing the run ID; otherwise `CreateRun` with `config = {min_interval, max_concurrency, max_depth, daily_request_budget, user_agent}`.
+3. If `Mode=="resume"`, load that run; cancelled/terminal runs are rejected. Otherwise, if `IncompleteRun` exists: in `Mode=="new"` cancel it with `CancelRun` (`status='cancelled'`, `finished_at=now()`) and create a fresh run; in default/empty mode return an error containing the run ID. With no incomplete run, `CreateRun` with `config = {min_interval, max_concurrency, max_depth, daily_request_budget, user_agent}`.
 4. If `!Config.Enabled`, `MarkRun(run.ID, "paused")`, log, release the lock, and return nil.
 5. `ReclaimStale` before seeding; then `SeedWork(ps.Seeds())`.
 6. Loop until ctx cancelled:

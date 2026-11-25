@@ -192,7 +192,7 @@ func TestRunRefusesIncompleteRunWithoutResumeOrNew(t *testing.T) {
 	src := &fakeSource{
 		name: "addisbiz",
 		runErr: fmt.Errorf(
-			"pagecrawl: source %q already has incomplete run %s; resume it instead of starting a new run",
+			"pagecrawl: source %q already has incomplete run %s; resume it with --resume or start a fresh run with --new",
 			"addisbiz", runID,
 		),
 	}

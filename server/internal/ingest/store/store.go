@@ -190,6 +190,21 @@ func (s *Postgres) ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, 
 	return runFromRow(row.ID, row.Source, row.Status), nil
 }
 
+// CancelRun abandons an incomplete run so a fresh one can start. It is a no-op
+// for a run that is already terminal.
+func (s *Postgres) CancelRun(ctx context.Context, runID uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE crawl_runs
+		SET status = 'cancelled',
+		    finished_at = now()
+		WHERE id = $1 AND status IN ('running', 'paused')
+	`, toUUID(runID))
+	if err != nil {
+		return fmt.Errorf("cancel run %s: %w", runID, err)
+	}
+	return nil
+}
+
 type workItemJSON struct {
 	Kind        string `json:"kind"`
 	URL         string `json:"url"`

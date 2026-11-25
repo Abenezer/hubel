@@ -61,6 +61,7 @@ type Store interface {
 	IncompleteRun(ctx context.Context, source string) (*ingest.Run, error)
 	GetRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
 	ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
+	CancelRun(ctx context.Context, runID uuid.UUID) error
 	SeedWork(ctx context.Context, runID uuid.UUID, items []ingest.WorkItem) error
 	ReclaimStale(ctx context.Context, runID uuid.UUID, lease time.Duration) (int64, error)
 	ClaimWork(ctx context.Context, runID uuid.UUID) (*ingest.Work, error)
@@ -256,10 +257,17 @@ func (d *driver) prepareRun(ctx context.Context, deps ingest.Deps, source string
 			return ingest.Run{}, err
 		}
 		if incomplete != nil {
-			return ingest.Run{}, fmt.Errorf(
-				"pagecrawl: source %q already has incomplete run %s; resume it instead of starting a new run",
-				source, incomplete.ID,
-			)
+			if d.opts.Mode != modeNew {
+				return ingest.Run{}, fmt.Errorf(
+					"pagecrawl: source %q already has incomplete run %s; resume it with --resume or start a fresh run with --new",
+					source, incomplete.ID,
+				)
+			}
+			// Design §9.11: --new explicitly abandons the incomplete run so a
+			// fresh pass can start. Default mode still refuses above.
+			if err := d.st.CancelRun(ctx, incomplete.ID); err != nil {
+				return ingest.Run{}, fmt.Errorf("pagecrawl: cancel incomplete run %s: %w", incomplete.ID, err)
+			}
 		}
 		return d.st.CreateRun(ctx, source, runConfig(deps.Config))
 	case modeResume:
