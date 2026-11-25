@@ -71,6 +71,7 @@ func main() {
 			{Name: "id", Type: "string", Facet: false},
 			{Name: "tin", Type: "string", Facet: true, Optional: true},
 			{Name: "registered_name", Type: "string", Facet: false},
+			{Name: "registered_name_am", Type: "string", Optional: true},
 			{Name: "trade_name", Type: "string", Facet: false, Optional: true},
 			{Name: "business_type", Type: "string", Facet: true},
 			{Name: "operational_status", Type: "string", Facet: true},

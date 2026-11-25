@@ -154,6 +154,10 @@ func businessSearchDocument(business *Business) map[string]interface{} {
 		doc["trade_name"] = *business.TradeName
 	}
 
+	if business.RegisteredNameAm != nil && *business.RegisteredNameAm != "" {
+		doc["registered_name_am"] = *business.RegisteredNameAm
+	}
+
 	// data_source is required by the Typesense schema; rows that have not been
 	// persisted yet (for example failed bulk-import rows) index as manual.
 	dataSource := business.DataSource

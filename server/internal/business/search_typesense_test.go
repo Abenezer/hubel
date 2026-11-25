@@ -66,6 +66,7 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 			{Name: "id", Type: "string"},
 			{Name: "tin", Type: "string", Optional: &optional},
 			{Name: "registered_name", Type: "string"},
+			{Name: "registered_name_am", Type: "string", Optional: &optional},
 			{Name: "trade_name", Type: "string", Optional: &optional},
 			{Name: "business_type", Type: "string"},
 			{Name: "operational_status", Type: "string"},
