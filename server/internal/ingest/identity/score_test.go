@@ -40,14 +40,11 @@ func TestTINMismatchIsHardReject(t *testing.T) {
 	assert.Equal(t, DecisionReject, decision)
 }
 
-// TestPhonePlusNameAutoLinks covers the auto-link band. Spec weights:
-// phone 0.45 + strong name 0.25 + city 0.10 + domain 0.30 = 1.10, clamped to 1.
-//
-// Note: the plan's shorthand "phone + name>=0.85 + city -> >=0.90" is not
-// arithmetically reachable with §10.5's weights (0.45+0.25+0.10 = 0.80); that
-// combination is review-band by design. The domain signal is what pushes this
-// pair over the auto-link threshold.
-func TestPhonePlusNameAutoLinks(t *testing.T) {
+// TestPhoneDomainAndNameAutoLinks covers auto-link on the non-TIN path. Spec
+// weights: phone 0.45 + strong name 0.25 + city 0.10 + domain 0.30 = 1.10,
+// clamped to 1. A domain (or TIN) is what pushes a pair over the auto-link
+// threshold; phone + strong name + city alone is 0.80 and stays in review.
+func TestPhoneDomainAndNameAutoLinks(t *testing.T) {
 	score, decision := Score(Features{
 		PhoneExact:     true,
 		DomainExact:    true,
@@ -56,13 +53,26 @@ func TestPhonePlusNameAutoLinks(t *testing.T) {
 	}, Thresholds{})
 	require.InDelta(t, 1.0, score, 1e-9)
 	assert.Equal(t, DecisionLink, decision)
+}
 
-	// Without the domain signal the same pair lands in the review band.
-	score, decision = Score(Features{
+// TestPhoneAndStrongNameIsReview pins the §10.5 weights against the corrected
+// prose: phone 0.45 + strong name 0.25 + city 0.10 = 0.80, which is review, not
+// link. A shared phone and a strong name are not enough to auto-merge.
+func TestPhoneAndStrongNameIsReview(t *testing.T) {
+	score, decision := Score(Features{
 		PhoneExact:     true,
 		NameSimilarity: 0.92,
 		SameCity:       true,
 	}, Thresholds{})
+	require.InDelta(t, 0.80, score, 1e-9)
+	assert.Equal(t, DecisionReview, decision)
+
+	// The same pair at the name band edge is still exactly 0.80.
+	score, decision = Score(Features{
+		PhoneExact:     true,
+		NameSimilarity: 0.85,
+		SameCity:       true,
+	}, DefaultThresholds())
 	require.InDelta(t, 0.80, score, 1e-9)
 	assert.Equal(t, DecisionReview, decision)
 }
