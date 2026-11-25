@@ -1,0 +1,345 @@
+package fetch
+
+import (
+	"compress/gzip"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"hubel/server/internal/ingest"
+)
+
+const testUserAgent = "HubelBot/1.0 (+https://hubel.example/bot)"
+
+// fakeClock records sleeps and advances its own time so tests never wait on
+// real timers.
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	sleeps []time.Duration
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{now: time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)}
+}
+
+func (f *fakeClock) Now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+func (f *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sleeps = append(f.sleeps, d)
+	f.now = f.now.Add(d)
+	return nil
+}
+
+func (f *fakeClock) Sleeps() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]time.Duration, len(f.sleeps))
+	copy(out, f.sleeps)
+	return out
+}
+
+func (f *fakeClock) ResetSleeps() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sleeps = nil
+}
+
+func newTestClient(t *testing.T, srv *httptest.Server, mutate func(*Config)) (*Client, *fakeClock) {
+	t.Helper()
+	clock := newFakeClock()
+	cfg := Config{
+		UserAgent:             testUserAgent,
+		Timeout:               5 * time.Second,
+		MaxAttempts:           3,
+		MaxConsecutiveBlocked: 5,
+		PauseDuration:         time.Hour,
+		Now:                   clock.Now,
+		Sleep:                 clock.Sleep,
+		HTTPClient:            srv.Client(),
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	return New(cfg), clock
+}
+
+func gzipBody(t *testing.T, body string) []byte {
+	t.Helper()
+	var buf strings.Builder
+	zw := gzip.NewWriter(&buf)
+	_, err := io.WriteString(zw, body)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return []byte(buf.String())
+}
+
+func containsDuration(values []time.Duration, want time.Duration) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSendsHonestUserAgentAndAcceptsGzip(t *testing.T) {
+	compressed := gzipBody(t, "<html>ok</html>")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		assert.Equal(t, testUserAgent, r.Header.Get("User-Agent"))
+		assert.Contains(t, strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(compressed)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	resp, err := client.Get(context.Background(), srv.URL+"/")
+	require.NoError(t, err)
+
+	assert.Equal(t, "<html>ok</html>", string(resp.Body))
+	assert.Equal(t, "text/html; charset=utf-8", resp.ContentType)
+	assert.Equal(t, 1, resp.Attempts)
+}
+
+func TestEnforcesMinimumStartInterval(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>ok</html>")
+	}))
+	defer srv.Close()
+
+	client, clock := newTestClient(t, srv, func(cfg *Config) {
+		cfg.MinInterval = 2 * time.Second
+	})
+
+	_, err := client.Get(context.Background(), srv.URL+"/one")
+	require.NoError(t, err)
+
+	clock.ResetSleeps()
+	_, err = client.Get(context.Background(), srv.URL+"/two")
+	require.NoError(t, err)
+
+	assert.True(t, containsDuration(clock.Sleeps(), 2*time.Second),
+		"second request should wait the minimum start interval, slept %v", clock.Sleeps())
+}
+
+func TestRetriesTransientThenSucceeds(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		if calls.Add(1) <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>ok</html>")
+	}))
+	defer srv.Close()
+
+	client, clock := newTestClient(t, srv, nil)
+	resp, err := client.Get(context.Background(), srv.URL+"/")
+	require.NoError(t, err)
+
+	assert.Equal(t, int32(3), calls.Load())
+	assert.Equal(t, 3, resp.Attempts)
+	assert.True(t, containsDuration(clock.Sleeps(), time.Minute), "first retry delay: %v", clock.Sleeps())
+	assert.True(t, containsDuration(clock.Sleeps(), 10*time.Minute), "second retry delay: %v", clock.Sleeps())
+}
+
+func Test404IsPermanentNotFound(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	_, err := client.Get(context.Background(), srv.URL+"/missing")
+	require.Error(t, err)
+
+	assert.True(t, errors.Is(err, ingest.ErrNotFound))
+	var httpErr *ingest.HTTPError
+	require.True(t, errors.As(err, &httpErr))
+	assert.Equal(t, http.StatusNotFound, httpErr.Code)
+	assert.Equal(t, 1, httpErr.Attempts)
+	assert.Equal(t, int32(1), calls.Load(), "404 must not be retried")
+}
+
+func Test403PausesAfterFiveConsecutive(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		calls.Add(1)
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	client, clock := newTestClient(t, srv, nil)
+
+	for i := 0; i < 4; i++ {
+		_, err := client.Get(context.Background(), srv.URL+"/page")
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ingest.ErrRateLimited), "attempt %d: %v", i+1, err)
+		assert.False(t, client.PausedUntil().After(clock.Now()),
+			"must not pause before five consecutive blocks (after %d)", i+1)
+	}
+
+	_, err := client.Get(context.Background(), srv.URL+"/page")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ingest.ErrRateLimited))
+	assert.True(t, client.PausedUntil().After(clock.Now()), "fifth consecutive 403 must pause")
+	assert.Equal(t, time.Hour, client.PausedUntil().Sub(clock.Now()))
+	assert.Equal(t, int32(5), calls.Load(), "401/403 must not be retried")
+}
+
+func TestErrorRateTripsBreaker(t *testing.T) {
+	// The first 25 requests succeed, then every request fails. The breaker
+	// looks at the most recent 50 requests, so it trips on the 51st request
+	// when the window holds 26 failures (52%).
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		if calls.Add(1) <= 25 {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html>ok</html>")
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	client, clock := newTestClient(t, srv, func(cfg *Config) {
+		cfg.MaxAttempts = 1
+	})
+
+	for i := 0; i < 25; i++ {
+		_, err := client.Get(context.Background(), srv.URL+"/page")
+		require.NoError(t, err)
+	}
+	for i := 0; i < 25; i++ {
+		_, err := client.Get(context.Background(), srv.URL+"/page")
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ingest.ErrTransient), "attempt %d: %v", i+1, err)
+	}
+	assert.False(t, client.PausedUntil().After(clock.Now()), "exactly 50%% errors must not trip the breaker")
+
+	_, err := client.Get(context.Background(), srv.URL+"/page")
+	require.Error(t, err)
+	assert.True(t, client.PausedUntil().After(clock.Now()), ">50%% errors in the last 50 requests must pause")
+	assert.Equal(t, time.Hour, client.PausedUntil().Sub(clock.Now()))
+}
+
+func TestOffsiteRedirectIsPermanent(t *testing.T) {
+	var offsiteCalls atomic.Int32
+	offsite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offsiteCalls.Add(1)
+		_, _ = io.WriteString(w, "should not be reached")
+	}))
+	defer offsite.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, offsite.URL+"/landing", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	_, err := client.Get(context.Background(), srv.URL+"/page")
+	require.Error(t, err)
+
+	assert.True(t, errors.Is(err, ingest.ErrPermanent), "off-site redirect must be permanent: %v", err)
+	assert.Equal(t, int32(0), offsiteCalls.Load(), "off-site host must not be contacted")
+	var httpErr *ingest.HTTPError
+	require.True(t, errors.As(err, &httpErr))
+	assert.Equal(t, http.StatusFound, httpErr.Code)
+	assert.Equal(t, 1, httpErr.Attempts)
+}
+
+func TestNonHTMLIsReturnedForCallerToReject(t *testing.T) {
+	const payload = `{"challenge":true}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	resp, err := client.Get(context.Background(), srv.URL+"/page")
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(resp.Body))
+	assert.Contains(t, resp.ContentType, "application/json")
+}
+
+func TestResponseCountsAttempts(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		if calls.Add(1) <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html>ok</html>")
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	resp, err := client.Get(context.Background(), srv.URL+"/")
+	require.NoError(t, err)
+	assert.Equal(t, 3, resp.Attempts)
+	assert.Equal(t, int32(3), calls.Load())
+}
