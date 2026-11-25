@@ -1,0 +1,403 @@
+package publish
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"hubel/server/internal/database"
+	"hubel/server/internal/ingest"
+	"hubel/server/internal/ingest/identity"
+)
+
+// fieldAuthority is design §10.6. Lower index wins; a source missing from a
+// field's list has no authority over it at all (directory TINs, for example).
+var fieldAuthority = map[string][]string{
+	"tin":                {"owner", "etrade"},
+	"registered_name":    {"etrade", "owner", "manual", "addisbiz"},
+	"trade_name":         {"owner", "addisbiz", "etrade", "manual"},
+	"registration_date":  {"etrade", "owner", "manual"},
+	"operational_status": {"etrade", "owner", "manual"},
+	"address":            {"owner", "etrade", "manual", "addisbiz"},
+	"website":            {"owner", "addisbiz", "etrade", "manual"},
+	"business_type":      {"etrade", "owner", "manual", "addisbiz"},
+	"registered_name_am": {"etrade", "owner", "manual"},
+	"source_reg_no":      {"etrade", "owner", "manual"},
+	"paid_up_capital":    {"etrade", "owner", "manual"},
+}
+
+type provenanceInfo struct {
+	source   string
+	recordID pgtype.Int8
+}
+
+type fieldCandidate struct {
+	field  string
+	value  string
+	assign string
+}
+
+// applyFields is the only place that writes canonical business fields. It
+// compares each value the record provides against the current value and its
+// provenance source, applies the §10.6 authority matrix, and records every
+// disagreement in business_conflicts. Owner provenance always wins, whatever
+// the matrix says. It returns the number of conflicts written.
+func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, rec *ingest.Record, recordID int64) (int, error) {
+	current, err := loadCurrentFields(ctx, tx, businessID)
+	if err != nil {
+		return 0, err
+	}
+	provenance, err := loadProvenance(ctx, tx, businessID)
+	if err != nil {
+		return 0, err
+	}
+
+	q := p.queries.WithTx(tx)
+	record := pgtype.Int8{Int64: recordID, Valid: recordID != 0}
+	candidateRecord := record
+	conflicts := 0
+
+	for _, candidate := range p.fieldCandidates(rec) {
+		value := strings.TrimSpace(candidate.value)
+		if value == "" {
+			continue
+		}
+		list := fieldAuthority[candidate.field]
+		candidatePos, ok := authorityPosition(candidate.field, p.cfg.Source)
+		if !ok {
+			// This source may not write this field (a directory never sets a
+			// TIN, for example).
+			continue
+		}
+
+		currentValue, hasValue := current[candidate.field]
+		hasValue = hasValue && strings.TrimSpace(currentValue) != ""
+		prov, hasProv := provenance[candidate.field]
+
+		// A value that predates any provenance row is unattributed: agreeing
+		// with it neither changes the value nor lets a newcomer claim it.
+		if hasValue && !hasProv && sameFieldValue(candidate.field, currentValue, value) {
+			continue
+		}
+
+		if hasProv && prov.source == "owner" {
+			if hasValue && !sameFieldValue(candidate.field, currentValue, value) {
+				if err := writeConflict(ctx, tx, businessID, candidate.field,
+					value, p.cfg.Source, candidateRecord, currentValue, "owner", "owner_override"); err != nil {
+					return 0, err
+				}
+				conflicts++
+			}
+			continue
+		}
+
+		// Nothing is there yet: the first strong-enough writer seeds the field.
+		if !hasValue {
+			if err := p.applyFieldValue(ctx, q, tx, businessID, candidate, recordID, value); err != nil {
+				return 0, err
+			}
+			continue
+		}
+
+		currentSource := "manual"
+		if hasProv {
+			currentSource = prov.source
+		}
+		currentPos, ok := authorityPosition(candidate.field, currentSource)
+		if !ok {
+			currentPos = len(list)
+		}
+
+		switch {
+		case candidatePos < currentPos:
+			if !sameFieldValue(candidate.field, currentValue, value) {
+				if err := writeConflict(ctx, tx, businessID, candidate.field,
+					currentValue, currentSource, prov.recordID, value, p.cfg.Source, "trust_rank"); err != nil {
+					return 0, err
+				}
+				conflicts++
+			}
+			if err := p.applyFieldValue(ctx, q, tx, businessID, candidate, recordID, value); err != nil {
+				return 0, err
+			}
+
+		case candidatePos > currentPos:
+			if !sameFieldValue(candidate.field, currentValue, value) {
+				if err := writeConflict(ctx, tx, businessID, candidate.field,
+					value, p.cfg.Source, candidateRecord, currentValue, currentSource, "trust_rank"); err != nil {
+					return 0, err
+				}
+				conflicts++
+			}
+			// The stronger current value stays.
+
+		default:
+			if !sameFieldValue(candidate.field, currentValue, value) {
+				if err := writeConflict(ctx, tx, businessID, candidate.field,
+					value, p.cfg.Source, candidateRecord, currentValue, currentSource, ""); err != nil {
+					return 0, err
+				}
+				conflicts++
+			}
+			// Equal rank keeps the current value and queues review.
+		}
+	}
+
+	return conflicts, nil
+}
+
+// fieldCandidates maps a record to the explicit canonical values it claims.
+// AddisBiz only ever claims display names and contact data; etrade adds the
+// legal fields from its Extras payload.
+func (p *Publisher) fieldCandidates(rec *ingest.Record) []fieldCandidate {
+	name := strings.TrimSpace(rec.Name)
+	out := []fieldCandidate{
+		{field: "registered_name", value: name, assign: "registered_name = $2"},
+		{field: "address", value: joinAddress(rec.Address), assign: "address = $2"},
+	}
+	if website := validWebsite(rec.Website); website != "" {
+		out = append(out, fieldCandidate{field: "website", value: website, assign: "website = $2"})
+	}
+
+	if p.cfg.Source == "addisbiz" {
+		// Design §10.8: the published name is a display name, never a legal
+		// claim, and directory data sets no TIN, legal form, or date.
+		out = append(out, fieldCandidate{
+			field:  "trade_name",
+			value:  name,
+			assign: "trade_name = NULLIF($2, '')",
+		})
+		return out
+	}
+
+	if tradeName := extraString(rec.Extras, "trade_name"); tradeName != "" {
+		out = append(out, fieldCandidate{
+			field:  "trade_name",
+			value:  tradeName,
+			assign: "trade_name = NULLIF($2, '')",
+		})
+	}
+	if tin := strings.TrimSpace(rec.TIN); tin != "" {
+		out = append(out, fieldCandidate{
+			field:  "tin",
+			value:  tin,
+			assign: "tin = NULLIF($2, '')",
+		})
+	}
+	if status := extraString(rec.Extras, "operational_status"); validOperationalStatuses[status] {
+		out = append(out, fieldCandidate{
+			field:  "operational_status",
+			value:  status,
+			assign: "operational_status = $2",
+		})
+	}
+	if businessType := extraString(rec.Extras, "business_type"); validBusinessTypes[businessType] {
+		out = append(out, fieldCandidate{
+			field:  "business_type",
+			value:  businessType,
+			assign: "business_type = $2",
+		})
+	}
+	if registered := extraDate(rec.Extras, "registration_date"); registered.Valid {
+		out = append(out, fieldCandidate{
+			field:  "registration_date",
+			value:  registered.Time.Format("2006-01-02"),
+			assign: "registration_date = NULLIF($2, '')::date",
+		})
+	}
+	if nameAm := extraString(rec.Extras, "registered_name_am"); nameAm != "" {
+		out = append(out, fieldCandidate{
+			field:  "registered_name_am",
+			value:  nameAm,
+			assign: "registered_name_am = NULLIF($2, '')",
+		})
+	}
+	if regNo := extraString(rec.Extras, "source_reg_no"); regNo != "" {
+		out = append(out, fieldCandidate{
+			field:  "source_reg_no",
+			value:  regNo,
+			assign: "source_reg_no = NULLIF($2, '')",
+		})
+	}
+	if capital, ok := extraDecimal(rec.Extras, "paid_up_capital"); ok {
+		out = append(out, fieldCandidate{
+			field:  "paid_up_capital",
+			value:  capital,
+			assign: "paid_up_capital = NULLIF($2, '')::numeric",
+		})
+	}
+	return out
+}
+
+// applyFieldValue writes one value and records its provenance. A registered
+// name change also refreshes the derived normalized_name used for blocking.
+func (p *Publisher) applyFieldValue(ctx context.Context, q *database.Queries, tx pgx.Tx, businessID uuid.UUID, candidate fieldCandidate, recordID int64, value string) error {
+	if _, err := tx.Exec(ctx,
+		`UPDATE businesses SET `+candidate.assign+` WHERE id = $1`,
+		toPgUUID(businessID), value); err != nil {
+		return fmt.Errorf("publish: apply field %q to %s: %w", candidate.field, businessID, err)
+	}
+
+	record := pgtype.Int8{Int64: recordID, Valid: recordID != 0}
+	if err := p.store.upsertProvenanceFor(ctx, q, businessID, candidate.field, p.cfg.Source, record, value); err != nil {
+		return err
+	}
+
+	if candidate.field != "registered_name" {
+		return nil
+	}
+
+	normalized := identity.NormalizeName(value)
+	if _, err := tx.Exec(ctx,
+		`UPDATE businesses SET normalized_name = NULLIF($2, '') WHERE id = $1`,
+		toPgUUID(businessID), normalized); err != nil {
+		return fmt.Errorf("publish: apply normalized name to %s: %w", businessID, err)
+	}
+	return p.store.upsertProvenanceFor(ctx, q, businessID, "normalized_name", p.cfg.Source, record, normalized)
+}
+
+func authorityPosition(field, source string) (int, bool) {
+	for i, candidate := range fieldAuthority[field] {
+		if candidate == source {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func loadCurrentFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID) (map[string]string, error) {
+	var tin, registeredName, tradeName, businessType, operationalStatus string
+	var registrationDate, address, website, registeredNameAm, sourceRegNo, paidUpCapital string
+
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(tin::text, ''),
+		       registered_name,
+		       COALESCE(trade_name, ''),
+		       business_type,
+		       operational_status,
+		       COALESCE(registration_date::text, ''),
+		       address,
+		       COALESCE(website, ''),
+		       COALESCE(registered_name_am, ''),
+		       COALESCE(source_reg_no, ''),
+		       COALESCE(paid_up_capital::text, '')
+		FROM businesses
+		WHERE id = $1`, toPgUUID(businessID)).Scan(
+		&tin, &registeredName, &tradeName, &businessType, &operationalStatus,
+		&registrationDate, &address, &website, &registeredNameAm, &sourceRegNo, &paidUpCapital)
+	if err != nil {
+		return nil, fmt.Errorf("publish: read business fields for %s: %w", businessID, err)
+	}
+
+	return map[string]string{
+		"tin":                tin,
+		"registered_name":    registeredName,
+		"trade_name":         tradeName,
+		"business_type":      businessType,
+		"operational_status": operationalStatus,
+		"registration_date":  registrationDate,
+		"address":            address,
+		"website":            website,
+		"registered_name_am": registeredNameAm,
+		"source_reg_no":      sourceRegNo,
+		"paid_up_capital":    paidUpCapital,
+	}, nil
+}
+
+func loadProvenance(ctx context.Context, tx pgx.Tx, businessID uuid.UUID) (map[string]provenanceInfo, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT field, source, source_record_id
+		FROM business_field_provenance
+		WHERE business_id = $1`, toPgUUID(businessID))
+	if err != nil {
+		return nil, fmt.Errorf("publish: read provenance for %s: %w", businessID, err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]provenanceInfo)
+	for rows.Next() {
+		var field, source string
+		var recordID pgtype.Int8
+		if err := rows.Scan(&field, &source, &recordID); err != nil {
+			return nil, fmt.Errorf("publish: scan provenance for %s: %w", businessID, err)
+		}
+		out[field] = provenanceInfo{source: source, recordID: recordID}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("publish: read provenance for %s: %w", businessID, err)
+	}
+	return out, nil
+}
+
+func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, candidateValue, candidateSource string, candidateRecord pgtype.Int8, chosenValue, chosenSource, rule string) error {
+	candidateJSON, err := json.Marshal(candidateValue)
+	if err != nil {
+		return fmt.Errorf("publish: encode candidate value for %q: %w", field, err)
+	}
+	chosenJSON, err := json.Marshal(chosenValue)
+	if err != nil {
+		return fmt.Errorf("publish: encode chosen value for %q: %w", field, err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO business_conflicts (
+			business_id, field, candidate_value, candidate_source, candidate_record_id,
+			chosen_value, chosen_source, rule, status, created_at
+		) VALUES ($1, $2, $3::jsonb, $4, $5, $6::jsonb, $7, NULLIF($8, ''), 'open', now())`,
+		toPgUUID(businessID), field, candidateJSON, candidateSource, candidateRecord,
+		chosenJSON, chosenSource, rule); err != nil {
+		return fmt.Errorf("publish: write conflict for field %q: %w", field, err)
+	}
+	return nil
+}
+
+func sameFieldValue(field, a, b string) bool {
+	if field == "paid_up_capital" {
+		af, aerr := strconv.ParseFloat(strings.TrimSpace(a), 64)
+		bf, berr := strconv.ParseFloat(strings.TrimSpace(b), 64)
+		if aerr == nil && berr == nil {
+			return af == bf
+		}
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+func extraDecimal(extras map[string]any, key string) (string, bool) {
+	if extras == nil {
+		return "", false
+	}
+	switch value := extras[key].(type) {
+	case float64:
+		return strconv.FormatFloat(value, 'f', 2, 64), true
+	case float32:
+		return strconv.FormatFloat(float64(value), 'f', 2, 64), true
+	case int:
+		return strconv.FormatFloat(float64(value), 'f', 2, 64), true
+	case int64:
+		return strconv.FormatFloat(float64(value), 'f', 2, 64), true
+	case json.Number:
+		parsed, err := value.Float64()
+		if err != nil {
+			return "", false
+		}
+		return strconv.FormatFloat(parsed, 'f', 2, 64), true
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return "", false
+		}
+		parsed, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return "", false
+		}
+		return strconv.FormatFloat(parsed, 'f', 2, 64), true
+	default:
+		return "", false
+	}
+}

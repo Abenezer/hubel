@@ -111,30 +111,55 @@ func (s store) findBusinessBySourceTIN(ctx context.Context, q *database.Queries,
 	return q.FindBusinessBySourceTIN(ctx, tin)
 }
 
-func (s store) insertBusiness(ctx context.Context, q *database.Queries, m businessMapping) (uuid.UUID, error) {
-	var normalized pgtype.Text
-	if m.NormalizedName != "" {
-		normalized = pgtype.Text{String: m.NormalizedName, Valid: true}
-	}
-
+// insertBusinessSeed creates the row that authority will populate. The three
+// non-null business columns carry the directory-safe defaults from §10.8;
+// every authoritative value is written by applyFields afterwards.
+func (s store) insertBusinessSeed(ctx context.Context, q *database.Queries, dataSource string, qualityFlags []byte) (uuid.UUID, error) {
 	id, err := q.InsertIngestedBusiness(ctx, database.InsertIngestedBusinessParams{
-		Tin:               m.Tin,
-		RegisteredName:    m.RegisteredName,
-		TradeName:         m.TradeName,
-		BusinessType:      m.BusinessType,
-		OperationalStatus: m.OperationalStatus,
-		RegistrationDate:  m.RegistrationDate,
-		Address:           m.Address,
-		ContactPhone:      m.ContactPhone,
-		Website:           m.Website,
-		DataSource:        m.DataSource,
-		QualityFlags:      m.QualityFlags,
-		NormalizedName:    normalized,
+		Tin:               "",
+		RegisteredName:    "",
+		TradeName:         "",
+		BusinessType:      "other",
+		OperationalStatus: "unknown",
+		RegistrationDate:  pgtype.Date{},
+		Address:           "",
+		ContactPhone:      "",
+		Website:           "",
+		DataSource:        dataSource,
+		QualityFlags:      qualityFlags,
+		NormalizedName:    pgtype.Text{},
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("publish: insert business: %w", err)
 	}
 	return fromPgUUID(id), nil
+}
+
+// writeSeedProvenance records the origin and directory-default fields the
+// skeleton row supplied. It runs after applyFields and never overwrites a row
+// authority already wrote.
+func (s store) writeSeedProvenance(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, recordID int64, source string, qualityFlags []byte) error {
+	values := map[string]any{
+		"data_source":        source,
+		"quality_flags":      json.RawMessage(qualityFlags),
+		"business_type":      "other",
+		"operational_status": "unknown",
+	}
+	for field, value := range values {
+		hash, err := canonicalHash(value)
+		if err != nil {
+			return fmt.Errorf("publish: hash seed provenance for field %q: %w", field, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO business_field_provenance (
+				business_id, field, source, source_record_id, value_hash, chosen_at
+			) VALUES ($1, $2, $3, $4, $5, now())
+			ON CONFLICT (business_id, field) DO NOTHING`,
+			toPgUUID(businessID), field, source, recordID, hash); err != nil {
+			return fmt.Errorf("publish: write seed provenance for field %q: %w", field, err)
+		}
+	}
+	return nil
 }
 
 func (s store) upsertBusinessSource(ctx context.Context, q *database.Queries, businessID uuid.UUID, rank int, method string, confidence float64) error {
@@ -277,10 +302,6 @@ func (s store) replaceCategories(ctx context.Context, q *database.Queries, busin
 		return fmt.Errorf("publish: insert category for %s: %w", businessID, err)
 	}
 	return nil
-}
-
-func (s store) upsertProvenance(ctx context.Context, q *database.Queries, businessID uuid.UUID, field string, recordID int64, value any) error {
-	return s.upsertProvenanceFor(ctx, q, businessID, field, s.source, pgtype.Int8{Int64: recordID, Valid: true}, value)
 }
 
 // upsertProvenanceFor records the winning source for a field. source is not

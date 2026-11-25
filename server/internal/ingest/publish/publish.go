@@ -30,6 +30,10 @@ type Config struct {
 	AutoLink         float64
 	Review           float64
 	RejectMemoryDays int
+	// MergeHook is an optional extension point for sources that own tables
+	// outside the shared spine. It runs inside the merge transaction after the
+	// shared tables are repointed; an error rolls the whole merge back.
+	MergeHook MergeHook
 }
 
 // Publisher writes one source object and its canonical business changes inside
@@ -145,14 +149,14 @@ func (p *Publisher) Publish(ctx context.Context, tx pgx.Tx, rec *ingest.Record) 
 			return ingest.PublishResult{BusinessID: businessID, Status: "unchanged"}, nil
 		}
 
-		return p.republish(ctx, q, rec, payload, payloadHash, businessID)
+		return p.republish(ctx, q, tx, rec, payload, payloadHash, businessID)
 	}
 
 	// An exact TIN is the strongest identity signal. Resolve a live business
 	// first, then a deleted row (kept as skipped_deleted), then an etrade
 	// source record that carries the TIN but whose business row does not.
 	if tin := strings.TrimSpace(rec.TIN); tin != "" {
-		res, handled, err := p.resolveTIN(ctx, q, rec, payload, payloadHash, tin)
+		res, handled, err := p.resolveTIN(ctx, q, tx, rec, payload, payloadHash, tin)
 		if err != nil {
 			return ingest.PublishResult{}, err
 		}
@@ -175,9 +179,9 @@ func (p *Publisher) Publish(ctx context.Context, tx pgx.Tx, rec *ingest.Record) 
 
 	var res ingest.PublishResult
 	if chosen != nil {
-		res, err = p.linkBusiness(ctx, q, rec, payload, payloadHash, fromPgUUID(chosen.row.ID), linkMethod(chosen.features), chosen.score)
+		res, err = p.linkBusiness(ctx, q, tx, rec, payload, payloadHash, fromPgUUID(chosen.row.ID), linkMethod(chosen.features), chosen.score)
 	} else {
-		res, err = p.createBusiness(ctx, q, rec, payload, payloadHash)
+		res, err = p.createBusiness(ctx, q, tx, rec, payload, payloadHash)
 	}
 	if err != nil {
 		return ingest.PublishResult{}, err
@@ -187,7 +191,7 @@ func (p *Publisher) Publish(ctx context.Context, tx pgx.Tx, rec *ingest.Record) 
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}
-	res.Conflicts = pending
+	res.Conflicts += pending
 	return res, nil
 }
 
@@ -198,11 +202,11 @@ func (p *Publisher) Publish(ctx context.Context, tx pgx.Tx, rec *ingest.Record) 
 //
 // It returns handled=false when a TIN-bearing business was found but its final
 // (post-merge) tin conflicts with the record. Blocking then hard-rejects it.
-func (p *Publisher) resolveTIN(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash, tin string) (ingest.PublishResult, bool, error) {
+func (p *Publisher) resolveTIN(ctx context.Context, q *database.Queries, tx pgx.Tx, rec *ingest.Record, payload []byte, payloadHash, tin string) (ingest.PublishResult, bool, error) {
 	live, err := p.store.findBusinessByTIN(ctx, q, tin)
 	switch {
 	case err == nil:
-		res, handled, err := p.tryTINBusiness(ctx, q, rec, payload, payloadHash, tin, fromPgUUID(live.ID))
+		res, handled, err := p.tryTINBusiness(ctx, q, tx, rec, payload, payloadHash, tin, fromPgUUID(live.ID))
 		if err != nil || handled {
 			return res, handled, err
 		}
@@ -212,7 +216,7 @@ func (p *Publisher) resolveTIN(ctx context.Context, q *database.Queries, rec *in
 		deleted, derr := p.store.findDeletedBusinessByTIN(ctx, q, tin)
 		switch {
 		case derr == nil:
-			res, handled, err := p.tryTINBusiness(ctx, q, rec, payload, payloadHash, tin, fromPgUUID(deleted.ID))
+			res, handled, err := p.tryTINBusiness(ctx, q, tx, rec, payload, payloadHash, tin, fromPgUUID(deleted.ID))
 			if err != nil || handled {
 				return res, handled, err
 			}
@@ -226,7 +230,7 @@ func (p *Publisher) resolveTIN(ctx context.Context, q *database.Queries, rec *in
 	sourceRecord, err := p.store.findBusinessBySourceTIN(ctx, q, tin)
 	switch {
 	case err == nil:
-		return p.tryTINBusiness(ctx, q, rec, payload, payloadHash, tin, fromPgUUID(sourceRecord.ID))
+		return p.tryTINBusiness(ctx, q, tx, rec, payload, payloadHash, tin, fromPgUUID(sourceRecord.ID))
 	case errors.Is(err, pgx.ErrNoRows):
 		return ingest.PublishResult{}, false, nil
 	default:
@@ -234,7 +238,7 @@ func (p *Publisher) resolveTIN(ctx context.Context, q *database.Queries, rec *in
 	}
 }
 
-func (p *Publisher) tryTINBusiness(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash, tin string, businessID uuid.UUID) (ingest.PublishResult, bool, error) {
+func (p *Publisher) tryTINBusiness(ctx context.Context, q *database.Queries, tx pgx.Tx, rec *ingest.Record, payload []byte, payloadHash, tin string, businessID uuid.UUID) (ingest.PublishResult, bool, error) {
 	biz, err := p.store.lockLiveBusiness(ctx, q, businessID)
 	if err != nil {
 		return ingest.PublishResult{}, false, err
@@ -248,16 +252,16 @@ func (p *Publisher) tryTINBusiness(ctx context.Context, q *database.Queries, rec
 	if tinConflicts(biz.Tin, tin) {
 		return ingest.PublishResult{}, false, nil
 	}
-	res, err := p.linkBusiness(ctx, q, rec, payload, payloadHash, fromPgUUID(biz.ID), "tin", 1.0)
+	res, err := p.linkBusiness(ctx, q, tx, rec, payload, payloadHash, fromPgUUID(biz.ID), "tin", 1.0)
 	if err != nil {
 		return ingest.PublishResult{}, false, err
 	}
 	return res, true, nil
 }
 
-func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash string) (ingest.PublishResult, error) {
-	mapping := p.mapping(rec)
-	businessID, err := p.store.insertBusiness(ctx, q, mapping)
+func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx pgx.Tx, rec *ingest.Record, payload []byte, payloadHash string) (ingest.PublishResult, error) {
+	flags := p.qualityFlags(rec)
+	businessID, err := p.store.insertBusinessSeed(ctx, q, p.cfg.Source, flags)
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}
@@ -276,18 +280,26 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, rec
 	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.writeCreateProvenance(ctx, q, businessID, recordID, mapping); err != nil {
+	// Authority is the only writer of canonical values.
+	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID)
+	if err != nil {
+		return ingest.PublishResult{}, err
+	}
+	// The skeleton row also carried origin metadata and the non-null directory
+	// defaults. Record their provenance only where authority did not already
+	// write a stronger value.
+	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, flags); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
-	return ingest.PublishResult{BusinessID: businessID, Created: true, Status: "applied"}, nil
+	return ingest.PublishResult{BusinessID: businessID, Created: true, Status: "applied", Conflicts: conflicts}, nil
 }
 
-// linkBusiness attaches the source record to an existing business. Task 6 does
-// not choose canonical field values on this path: field authority arrives in
-// Task 7. Phones and categories are source-owned collections, so they are
-// replaced here, and contact_phone follows the recomputed primary.
-func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash string, businessID uuid.UUID, method string, confidence float64) (ingest.PublishResult, error) {
+// linkBusiness attaches the source record to an existing business and lets
+// field authority decide which canonical values the source may change. Phones
+// and categories are source-owned collections, so they are replaced here, and
+// contact_phone follows the recomputed primary.
+func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, tx pgx.Tx, rec *ingest.Record, payload []byte, payloadHash string, businessID uuid.UUID, method string, confidence float64) (ingest.PublishResult, error) {
 	recordID, err := p.store.saveSourceRecord(ctx, q, rec, payload, payloadHash, toPgUUID(businessID), "linked")
 	if err != nil {
 		return ingest.PublishResult{}, err
@@ -301,16 +313,21 @@ func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, rec *
 	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
+	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID)
+	if err != nil {
+		return ingest.PublishResult{}, err
+	}
 	if err := p.store.touchBusinessSync(ctx, q, businessID); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
-	return ingest.PublishResult{BusinessID: businessID, Linked: true, Status: "linked"}, nil
+	return ingest.PublishResult{BusinessID: businessID, Linked: true, Status: "linked", Conflicts: conflicts}, nil
 }
 
 // republish handles a changed payload for a source record already linked to a
-// business. Identity is never recomputed: the source record is the anchor.
-func (p *Publisher) republish(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash string, businessID uuid.UUID) (ingest.PublishResult, error) {
+// business. Identity is never recomputed: the source record is the anchor, but
+// field authority still runs against the new payload.
+func (p *Publisher) republish(ctx context.Context, q *database.Queries, tx pgx.Tx, rec *ingest.Record, payload []byte, payloadHash string, businessID uuid.UUID) (ingest.PublishResult, error) {
 	recordID, err := p.store.saveSourceRecord(ctx, q, rec, payload, payloadHash, toPgUUID(businessID), "updated")
 	if err != nil {
 		return ingest.PublishResult{}, err
@@ -324,11 +341,15 @@ func (p *Publisher) republish(ctx context.Context, q *database.Queries, rec *ing
 	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
+	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID)
+	if err != nil {
+		return ingest.PublishResult{}, err
+	}
 	if err := p.store.touchBusinessSync(ctx, q, businessID); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
-	return ingest.PublishResult{BusinessID: businessID, Status: "updated"}, nil
+	return ingest.PublishResult{BusinessID: businessID, Status: "updated", Conflicts: conflicts}, nil
 }
 
 // candidateRow is the shared shape of the three blocking queries. Keeping one
@@ -665,46 +686,9 @@ type candidateFeatures struct {
 	Score          float64 `json:"score"`
 }
 
-type businessMapping struct {
-	Tin               string
-	RegisteredName    string
-	TradeName         string
-	BusinessType      string
-	OperationalStatus string
-	RegistrationDate  pgtype.Date
-	Address           string
-	ContactPhone      string
-	Website           string
-	DataSource        string
-	QualityFlags      []byte
-	NormalizedName    string
-}
-
-func (p *Publisher) mapping(rec *ingest.Record) businessMapping {
-	name := strings.TrimSpace(rec.Name)
-	m := businessMapping{
-		RegisteredName: name,
-		Address:        joinAddress(rec.Address),
-		ContactPhone:   primaryRecordPhone(rec.Phones),
-		Website:        validWebsite(rec.Website),
-		DataSource:     p.cfg.Source,
-		NormalizedName: identity.NormalizeName(name),
-	}
-
-	if p.cfg.Source == "addisbiz" {
-		// Design §10.8: a directory listing is a display name, not a legal
-		// claim, and it carries no TIN, legal form, or registration date.
-		m.TradeName = name
-		m.BusinessType = "other"
-		m.OperationalStatus = "unknown"
-	} else {
-		m.Tin = strings.TrimSpace(rec.TIN)
-		m.TradeName = extraString(rec.Extras, "trade_name")
-		m.BusinessType = allowedOr(extraString(rec.Extras, "business_type"), "other", validBusinessTypes)
-		m.OperationalStatus = allowedOr(extraString(rec.Extras, "operational_status"), "unknown", validOperationalStatuses)
-		m.RegistrationDate = extraDate(rec.Extras, "registration_date")
-	}
-
+// qualityFlags builds the machine-readable gap flags for a record. Directory
+// rows always carry the two unverified-directory markers from §10.8.
+func (p *Publisher) qualityFlags(rec *ingest.Record) []byte {
 	flags := make(map[string]bool, len(rec.Flags)+2)
 	for _, flag := range rec.Flags {
 		if flag = strings.TrimSpace(flag); flag != "" {
@@ -715,42 +699,8 @@ func (p *Publisher) mapping(rec *ingest.Record) businessMapping {
 		flags["unverified_directory"] = true
 		flags["missing_tin"] = true
 	}
-	m.QualityFlags, _ = json.Marshal(flags)
-
-	return m
-}
-
-func (s store) writeCreateProvenance(ctx context.Context, q *database.Queries, businessID uuid.UUID, recordID int64, m businessMapping) error {
-	values := map[string]any{
-		"registered_name":    m.RegisteredName,
-		"normalized_name":    m.NormalizedName,
-		"business_type":      m.BusinessType,
-		"operational_status": m.OperationalStatus,
-		"address":            m.Address,
-		"data_source":        m.DataSource,
-		"quality_flags":      json.RawMessage(m.QualityFlags),
-	}
-	if m.Tin != "" {
-		values["tin"] = m.Tin
-	}
-	if m.TradeName != "" {
-		values["trade_name"] = m.TradeName
-	}
-	if m.RegistrationDate.Valid {
-		values["registration_date"] = m.RegistrationDate.Time.Format("2006-01-02")
-	}
-	if m.Website != "" {
-		values["website"] = m.Website
-	}
-	// contact_phone is written by replacePhones, which knows the primary
-	// phone's owning source.
-
-	for field, value := range values {
-		if err := s.upsertProvenance(ctx, q, businessID, field, recordID, value); err != nil {
-			return err
-		}
-	}
-	return nil
+	payload, _ := json.Marshal(flags)
+	return payload
 }
 
 func validateRecord(rec *ingest.Record) error {
@@ -790,28 +740,6 @@ func last9Phones(phones []ingest.Phone) []string {
 		out = append(out, last9)
 	}
 	return out
-}
-
-func primaryRecordPhone(phones []ingest.Phone) string {
-	for _, want := range []string{"mobile", "office", "fax", "other"} {
-		for _, phone := range phones {
-			if phoneKind(phone.Kind) != want {
-				continue
-			}
-			e164, last9 := identity.NormalizePhone(phone.Number)
-			if e164 == "" && last9 == "" {
-				continue
-			}
-			if number := strings.TrimSpace(phone.Number); number != "" {
-				return number
-			}
-			if e164 != "" {
-				return e164
-			}
-			return last9
-		}
-	}
-	return ""
 }
 
 func phoneKind(kind string) string {
