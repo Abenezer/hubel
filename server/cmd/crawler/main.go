@@ -292,7 +292,7 @@ func newRuntime(
 		})
 	}
 
-	var indexer *Indexer
+	var indexer ingest.Indexer
 	if needs.has(needIndexer) {
 		indexer = &Indexer{
 			Source:   "addisbiz",

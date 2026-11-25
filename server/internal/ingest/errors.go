@@ -6,12 +6,12 @@ import (
 )
 
 var (
-	ErrNotFound         = errors.New("not found")
+	ErrNotFound          = errors.New("not found")
 	ErrRunSourceMismatch = errors.New("run belongs to another source")
-	ErrPermanent        = errors.New("permanent")
-	ErrRateLimited      = errors.New("rate limited")
-	ErrTransient        = errors.New("transient")
-	ErrRobotsDisallowed = errors.New("robots disallowed")
+	ErrPermanent         = errors.New("permanent")
+	ErrRateLimited       = errors.New("rate limited")
+	ErrTransient         = errors.New("transient")
+	ErrRobotsDisallowed  = errors.New("robots disallowed")
 )
 
 // HTTPError describes a non-success HTTP response. It unwraps to the sentinel

@@ -802,7 +802,7 @@ crawler run     --source etrade  [--mode survey|sweep] [--resume] [--max-request
 crawler survey  --source etrade  [--seed] [--samples N]
 crawler status  --source <name>  [--run <run-id>] [--json]
 crawler retry   --source <name>  [--run <run-id>]
-crawler reindex --source <name>  [--run <run-id>]
+crawler reindex --source <name>
 crawler revalidate --source etrade
 ```
 
