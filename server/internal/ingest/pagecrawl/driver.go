@@ -1,0 +1,804 @@
+// Package pagecrawl is the reusable, resumable queue driver for page-based
+// directory sources. A PageSource only seeds, fetches nothing, parses bytes,
+// and returns next work items; this driver owns HTTP through the shared fetch
+// client and persistence through the shared store and publisher.
+package pagecrawl
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog"
+
+	"hubel/server/internal/ingest"
+)
+
+const (
+	modeNew    = "new"
+	modeResume = "resume"
+
+	defaultMaxAttempts = 3
+	defaultLease       = 15 * time.Minute
+
+	idlePoll       = time.Second
+	heartbeatEvery = 30 * time.Second
+	heartbeatItems = 100
+
+	rateLimitBackoff = time.Hour
+)
+
+var retryDelays = []time.Duration{time.Minute, 10 * time.Minute, time.Hour}
+
+// Options controls one crawl invocation.
+type Options struct {
+	Mode        string // "new" or "resume"
+	RunID       uuid.UUID
+	DryRun      bool
+	MaxDetails  int
+	MaxRequests int
+	Now         func() time.Time
+}
+
+// Store is the run/work half of the shared ingestion store. The registry,
+// source lock, and usage counters come from ingest.Store in Deps.
+type Store interface {
+	CreateRun(ctx context.Context, source string, cfg map[string]any) (ingest.Run, error)
+	IncompleteRun(ctx context.Context, source string) (*ingest.Run, error)
+	ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
+	SeedWork(ctx context.Context, runID uuid.UUID, items []ingest.WorkItem) error
+	ReclaimStale(ctx context.Context, runID uuid.UUID, lease time.Duration) (int64, error)
+	ClaimWork(ctx context.Context, runID uuid.UUID) (*ingest.Work, error)
+	Begin(ctx context.Context) (pgx.Tx, error)
+	CompleteWork(ctx context.Context, tx pgx.Tx, runID uuid.UUID, workID int64, out ingest.WorkOutcome) error
+	HasRunning(ctx context.Context, runID uuid.UUID) (bool, error)
+	MarkRun(ctx context.Context, runID uuid.UUID, status string) error
+	Heartbeat(ctx context.Context, runID uuid.UUID) error
+	Counters(ctx context.Context, runID uuid.UUID) (ingest.RunCounters, error)
+}
+
+// New returns a page crawl Source for ps. The CLI wires the concrete store and
+// dependencies; this package never fetches a browser, parses HTML itself, or
+// knows a source's URL shape.
+func New(ps ingest.PageSource, st Store, opts Options) ingest.Source {
+	return newDriver(ps, st, opts, os.Stdout)
+}
+
+type driver struct {
+	ps    ingest.PageSource
+	st    Store
+	opts  Options
+	out   io.Writer
+	sleep func(context.Context, time.Duration) error
+}
+
+var _ ingest.Source = (*driver)(nil)
+
+func newDriver(ps ingest.PageSource, st Store, opts Options, out io.Writer) *driver {
+	if out == nil {
+		out = os.Stdout
+	}
+	return &driver{
+		ps:    ps,
+		st:    st,
+		opts:  opts,
+		out:   out,
+		sleep: sleepContext,
+	}
+}
+
+// Name is the source registry name.
+func (d *driver) Name() string {
+	if d.ps == nil {
+		return ""
+	}
+	return d.ps.Name()
+}
+
+// Run executes (or resumes) one crawl. A cancelled context is a clean pause:
+// the run is marked paused, the lock is released, and nil is returned.
+func (d *driver) Run(ctx context.Context, deps ingest.Deps) error {
+	if d.ps == nil {
+		return errors.New("pagecrawl: nil page source")
+	}
+	if d.opts.DryRun {
+		return d.runDry(ctx, deps)
+	}
+	if d.st == nil {
+		return errors.New("pagecrawl: nil run store")
+	}
+	if deps.Store == nil {
+		return errors.New("pagecrawl: nil ingestion store")
+	}
+	if deps.Fetch == nil {
+		return errors.New("pagecrawl: nil fetcher")
+	}
+	if deps.Publish == nil {
+		return errors.New("pagecrawl: nil publisher")
+	}
+
+	source := d.ps.Name()
+	if _, err := deps.Store.ResolveSource(ctx, source); err != nil {
+		return fmt.Errorf("pagecrawl: %w", err)
+	}
+
+	release, ok, err := deps.Store.TryLock(ctx, source)
+	if err != nil {
+		return fmt.Errorf("pagecrawl: lock source %q: %w", source, err)
+	}
+	if !ok {
+		return fmt.Errorf("pagecrawl: source %q is already locked by another crawler", source)
+	}
+	defer release()
+
+	run, err := d.prepareRun(ctx, deps, source)
+	if err != nil {
+		return err
+	}
+
+	log := deps.Log.With().Str("source", source).Str("run_id", run.ID.String()).Logger()
+
+	if !deps.Config.Enabled {
+		if err := d.markRun(ctx, run.ID, "paused"); err != nil {
+			return err
+		}
+		log.Info().Msg("crawler disabled; run left paused")
+		return nil
+	}
+
+	if _, err := d.st.ReclaimStale(ctx, run.ID, d.leaseTimeout(deps.Config)); err != nil {
+		return err
+	}
+	if err := d.st.SeedWork(ctx, run.ID, d.ps.Seeds()); err != nil {
+		return err
+	}
+
+	c := &crawler{
+		driver:        d,
+		deps:          deps,
+		source:        source,
+		run:           run,
+		log:           log,
+		pending:       make(map[int64]bool),
+		lastHeartbeat: d.now(),
+	}
+
+	log.Info().
+		Int("max_details", d.opts.MaxDetails).
+		Int("max_requests", d.opts.MaxRequests).
+		Msg("crawl started")
+
+	return c.loop(ctx)
+}
+
+func (d *driver) prepareRun(ctx context.Context, deps ingest.Deps, source string) (ingest.Run, error) {
+	switch d.opts.Mode {
+	case "", modeNew:
+		incomplete, err := d.st.IncompleteRun(ctx, source)
+		if err != nil {
+			return ingest.Run{}, err
+		}
+		if incomplete != nil {
+			return ingest.Run{}, fmt.Errorf(
+				"pagecrawl: source %q already has incomplete run %s; resume it instead of starting a new run",
+				source, incomplete.ID,
+			)
+		}
+		return d.st.CreateRun(ctx, source, runConfig(deps.Config))
+	case modeResume:
+		if d.opts.RunID == uuid.Nil {
+			return ingest.Run{}, errors.New("pagecrawl: resume mode requires a run id")
+		}
+		run, err := d.st.ResumeRun(ctx, d.opts.RunID)
+		if err != nil {
+			return ingest.Run{}, err
+		}
+		if run.Source != source {
+			return ingest.Run{}, fmt.Errorf(
+				"pagecrawl: run %s belongs to source %q, not %q",
+				run.ID, run.Source, source,
+			)
+		}
+		return run, nil
+	default:
+		return ingest.Run{}, fmt.Errorf("pagecrawl: unknown mode %q", d.opts.Mode)
+	}
+}
+
+func runConfig(cfg ingest.Config) map[string]any {
+	return map[string]any{
+		"min_interval":         cfg.MinInterval.String(),
+		"max_concurrency":      cfg.MaxConcurrency,
+		"max_depth":            cfg.MaxDepth,
+		"daily_request_budget": cfg.DailyRequestBudget,
+		"user_agent":           userAgent(cfg),
+	}
+}
+
+func userAgent(cfg ingest.Config) string {
+	const base = "HubelBot/1.0"
+	if contact := strings.TrimSpace(cfg.ContactURL); contact != "" {
+		return base + " (+" + contact + ")"
+	}
+	return base
+}
+
+func (d *driver) now() time.Time {
+	if d.opts.Now == nil {
+		return time.Now().UTC()
+	}
+	return d.opts.Now().UTC()
+}
+
+func (d *driver) maxAttempts(cfg ingest.Config) int {
+	if cfg.MaxAttempts > 0 {
+		return cfg.MaxAttempts
+	}
+	return defaultMaxAttempts
+}
+
+func (d *driver) leaseTimeout(cfg ingest.Config) time.Duration {
+	if cfg.LeaseTimeout > 0 {
+		return cfg.LeaseTimeout
+	}
+	return defaultLease
+}
+
+// markRun marks a run even when the caller's context is already cancelled.
+func (d *driver) markRun(ctx context.Context, runID uuid.UUID, status string) error {
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+	}
+	return d.st.MarkRun(ctx, runID, status)
+}
+
+type crawler struct {
+	driver         *driver
+	deps           ingest.Deps
+	source         string
+	run            ingest.Run
+	log            zerolog.Logger
+	details        int
+	requests       int
+	pending        map[int64]bool
+	lastHeartbeat  time.Time
+	sinceHeartbeat int
+}
+
+func (c *crawler) loop(ctx context.Context) error {
+	for {
+		stop, err := c.step(ctx)
+		if err != nil {
+			return err
+		}
+		if stop {
+			return nil
+		}
+	}
+}
+
+func (c *crawler) step(ctx context.Context) (bool, error) {
+	if ctx.Err() != nil {
+		return true, c.pause(ctx)
+	}
+	if c.limitReached() {
+		c.log.Info().
+			Int("requests", c.requests).
+			Int("details", c.details).
+			Msg("crawl limit reached; pausing")
+		return true, c.pause(ctx)
+	}
+
+	now := c.driver.now()
+	usage, err := c.deps.Store.Usage(ctx, c.source, now)
+	if err != nil {
+		return true, c.storeError(ctx, err)
+	}
+	if usage >= c.deps.Config.DailyRequestBudget {
+		c.log.Info().
+			Int64("usage", usage).
+			Int64("budget", c.deps.Config.DailyRequestBudget).
+			Msg("daily request budget exhausted; pausing")
+		return true, c.pause(ctx)
+	}
+
+	work, err := c.driver.st.ClaimWork(ctx, c.run.ID)
+	if err != nil {
+		return true, c.storeError(ctx, err)
+	}
+	if work == nil {
+		running, err := c.driver.st.HasRunning(ctx, c.run.ID)
+		if err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		if running {
+			if err := c.driver.sleep(ctx, idlePoll); err != nil {
+				if ctx.Err() != nil {
+					return true, c.pause(ctx)
+				}
+				return true, err
+			}
+			return false, nil
+		}
+		if len(c.pending) > 0 {
+			c.log.Info().
+				Int("pending_retries", len(c.pending)).
+				Msg("crawl paused with retries scheduled")
+			return true, c.pause(ctx)
+		}
+		if err := c.driver.st.MarkRun(ctx, c.run.ID, "completed"); err != nil {
+			return true, err
+		}
+		c.log.Info().Msg("crawl completed")
+		return true, nil
+	}
+
+	delete(c.pending, work.ID)
+	return c.process(ctx, work)
+}
+
+func (c *crawler) process(ctx context.Context, work *ingest.Work) (bool, error) {
+	now := c.driver.now()
+	response, fetchErr := c.deps.Fetch.Get(ctx, work.URL)
+	attempts := fetchAttempts(response, fetchErr)
+	c.requests += attempts
+
+	if ctx.Err() != nil {
+		return true, c.pause(ctx)
+	}
+	if fetchErr != nil {
+		return c.fetchFailed(ctx, work, response, fetchErr, attempts, now)
+	}
+
+	if !isHTML(response.ContentType) {
+		outcome := ingest.WorkOutcome{
+			Status:     "failed",
+			HTTPStatus: response.StatusCode,
+			ErrText:    fmt.Sprintf("unexpected content type %q", response.ContentType),
+			Requests:   attempts,
+		}
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		c.heartbeat(ctx)
+		return false, nil
+	}
+
+	result, parseErr := c.driver.ps.Parse(workItemOf(work), response.Body)
+	if parseErr != nil {
+		outcome := ingest.WorkOutcome{
+			Status:     "failed",
+			HTTPStatus: response.StatusCode,
+			ErrText:    parseErr.Error(),
+			Requests:   attempts,
+		}
+		// A malformed page is retried once: a transient challenge page or a
+		// truncated response can look like a parse failure.
+		if work.Attempts <= 1 {
+			outcome.Status = "queued"
+			outcome.NextAttemptAt = now.Add(retryDelays[0])
+			c.pending[work.ID] = true
+		}
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		c.heartbeat(ctx)
+		return false, nil
+	}
+
+	if work.Kind == "detail" {
+		c.details++
+	}
+
+	outcome := ingest.WorkOutcome{
+		Status:     "done",
+		HTTPStatus: response.StatusCode,
+		Next:       c.filterNext(result.Next),
+		Requests:   attempts,
+	}
+
+	var published *ingest.PublishResult
+	if result.Record == nil {
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+	} else {
+		var err error
+		published, err = c.finish(ctx, work, outcome, result.Record, now)
+		if err != nil {
+			var publishErr *publishFailure
+			if errors.As(err, &publishErr) {
+				c.log.Warn().
+					Err(err).
+					Str("url", work.URL).
+					Msg("publish failed; marking work item failed")
+				failed := ingest.WorkOutcome{
+					Status:     "failed",
+					HTTPStatus: response.StatusCode,
+					ErrText:    err.Error(),
+					Requests:   attempts,
+				}
+				if _, finishErr := c.finish(ctx, work, failed, nil, now); finishErr != nil {
+					return true, c.storeError(ctx, finishErr)
+				}
+				c.heartbeat(ctx)
+				return false, nil
+			}
+			return true, c.storeError(ctx, err)
+		}
+	}
+
+	c.index(ctx, published)
+	c.heartbeat(ctx)
+	return false, nil
+}
+
+func (c *crawler) fetchFailed(
+	ctx context.Context,
+	work *ingest.Work,
+	response ingest.Response,
+	fetchErr error,
+	attempts int,
+	now time.Time,
+) (bool, error) {
+	status := responseStatus(response, fetchErr)
+
+	switch {
+	case errors.Is(fetchErr, ingest.ErrRobotsDisallowed):
+		outcome := ingest.WorkOutcome{
+			Status:   "skipped",
+			ErrText:  fetchErr.Error(),
+			Requests: attempts,
+		}
+		if work.Depth == 0 {
+			outcome.Status = "failed"
+			if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+				return true, c.storeError(ctx, err)
+			}
+			if err := c.driver.markRun(ctx, c.run.ID, "failed"); err != nil {
+				return true, err
+			}
+			return true, fmt.Errorf(
+				"pagecrawl: robots.txt disallows seed %s for source %q: %w",
+				work.URL, c.source, fetchErr,
+			)
+		}
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		c.heartbeat(ctx)
+		return false, nil
+
+	case errors.Is(fetchErr, ingest.ErrNotFound):
+		outcome := ingest.WorkOutcome{
+			Status:     "skipped",
+			HTTPStatus: status,
+			Requests:   attempts,
+		}
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		c.heartbeat(ctx)
+		return false, nil
+
+	case errors.Is(fetchErr, ingest.ErrRateLimited):
+		outcome := ingest.WorkOutcome{
+			Status:        "queued",
+			HTTPStatus:    status,
+			ErrText:       fetchErr.Error(),
+			NextAttemptAt: now.Add(rateLimitBackoff),
+			Requests:      attempts,
+		}
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		if err := c.driver.markRun(ctx, c.run.ID, "paused"); err != nil {
+			return true, err
+		}
+		c.log.Warn().
+			Err(fetchErr).
+			Time("next_attempt_at", outcome.NextAttemptAt).
+			Msg("rate limited; pausing run")
+		return true, nil
+
+	default:
+		outcome := ingest.WorkOutcome{
+			HTTPStatus: status,
+			ErrText:    fetchErr.Error(),
+			Requests:   attempts,
+		}
+		if work.Attempts <= c.driver.maxAttempts(c.deps.Config) {
+			outcome.Status = "queued"
+			outcome.NextAttemptAt = now.Add(retryDelay(work.Attempts))
+			c.pending[work.ID] = true
+		} else {
+			outcome.Status = "failed"
+		}
+		if _, err := c.finish(ctx, work, outcome, nil, now); err != nil {
+			return true, c.storeError(ctx, err)
+		}
+		c.heartbeat(ctx)
+		return false, nil
+	}
+}
+
+// finish publishes (when there is a record), records the work outcome, and
+// adds the day's usage in one transaction. Indexing deliberately happens after
+// this returns and the transaction is committed.
+func (c *crawler) finish(
+	ctx context.Context,
+	work *ingest.Work,
+	outcome ingest.WorkOutcome,
+	record *ingest.Record,
+	now time.Time,
+) (*ingest.PublishResult, error) {
+	tx, err := c.driver.st.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// A committed transaction returns ErrTxClosed here; that is expected.
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+
+	var published *ingest.PublishResult
+	if record != nil {
+		result, err := c.deps.Publish.Publish(ctx, tx, record)
+		if err != nil {
+			return nil, &publishFailure{err: err}
+		}
+		published = &result
+		outcome.Published = published
+		outcome.Invalid = result.Status == "invalid"
+	}
+
+	if err := c.driver.st.CompleteWork(ctx, tx, c.run.ID, work.ID, outcome); err != nil {
+		return nil, err
+	}
+
+	details := map[string]int{}
+	if work.Kind == "detail" {
+		details["detail_pages"] = 1
+	} else {
+		details["index_pages"] = 1
+	}
+	if err := c.deps.Store.AddUsage(ctx, tx, c.source, now, outcome.Requests, details); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return published, nil
+}
+
+func (c *crawler) index(ctx context.Context, published *ingest.PublishResult) {
+	if published == nil || c.deps.Indexer == nil || !c.deps.Config.SearchEnabled {
+		return
+	}
+	switch published.Status {
+	case "applied", "updated", "linked":
+	default:
+		return
+	}
+	if err := c.deps.Indexer.IndexBusiness(ctx, published.BusinessID); err != nil {
+		c.log.Warn().
+			Err(err).
+			Str("business_id", published.BusinessID.String()).
+			Msg("index business after commit failed")
+	}
+}
+
+func (c *crawler) heartbeat(ctx context.Context) {
+	c.sinceHeartbeat++
+	now := c.driver.now()
+	if c.sinceHeartbeat < heartbeatItems && now.Sub(c.lastHeartbeat) < heartbeatEvery {
+		return
+	}
+	if err := c.driver.st.Heartbeat(ctx, c.run.ID); err != nil {
+		c.log.Warn().Err(err).Msg("crawl heartbeat failed")
+	}
+	c.lastHeartbeat = now
+	c.sinceHeartbeat = 0
+}
+
+func (c *crawler) limitReached() bool {
+	if c.driver.opts.MaxRequests > 0 && c.requests >= c.driver.opts.MaxRequests {
+		return true
+	}
+	if c.driver.opts.MaxDetails > 0 && c.details >= c.driver.opts.MaxDetails {
+		return true
+	}
+	return false
+}
+
+func (c *crawler) filterNext(items []ingest.WorkItem) []ingest.WorkItem {
+	maxDepth := c.deps.Config.MaxDepth
+	filtered := make([]ingest.WorkItem, 0, len(items))
+	for _, item := range items {
+		if item.Depth > maxDepth {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+func (c *crawler) pause(ctx context.Context) error {
+	if err := c.driver.markRun(ctx, c.run.ID, "paused"); err != nil {
+		return err
+	}
+	c.log.Info().Msg("crawl paused")
+	return nil
+}
+
+// storeError turns a store failure caused by cancellation into a clean pause;
+// any other failure is fatal and propagates.
+func (c *crawler) storeError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return c.pause(ctx)
+	}
+	return err
+}
+
+// runDry walks the page graph in memory, prints one JSON record per line, and
+// never opens a transaction or writes a run, work item, or usage counter.
+func (d *driver) runDry(ctx context.Context, deps ingest.Deps) error {
+	if deps.Fetch == nil {
+		return errors.New("pagecrawl: nil fetcher")
+	}
+
+	type workKey struct {
+		kind string
+		key  string
+	}
+	seen := make(map[workKey]bool)
+	queue := make([]ingest.WorkItem, 0, len(d.ps.Seeds()))
+	enqueue := func(items []ingest.WorkItem) {
+		for _, item := range items {
+			if item.Depth > deps.Config.MaxDepth {
+				continue
+			}
+			k := workKey{kind: item.Kind, key: item.Key}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			queue = append(queue, item)
+		}
+	}
+	enqueue(d.ps.Seeds())
+
+	encoder := json.NewEncoder(d.out)
+	var requests, details int
+
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if d.opts.MaxRequests > 0 && requests >= d.opts.MaxRequests {
+			break
+		}
+		if d.opts.MaxDetails > 0 && details >= d.opts.MaxDetails {
+			break
+		}
+
+		item := queue[0]
+		queue = queue[1:]
+
+		response, err := deps.Fetch.Get(ctx, item.URL)
+		requests += fetchAttempts(response, err)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			deps.Log.Warn().Err(err).Str("url", item.URL).Msg("dry run fetch failed; skipping")
+			continue
+		}
+		if !isHTML(response.ContentType) {
+			deps.Log.Warn().
+				Str("url", item.URL).
+				Str("content_type", response.ContentType).
+				Msg("dry run content is not html; skipping")
+			continue
+		}
+
+		result, err := d.ps.Parse(item, response.Body)
+		if err != nil {
+			deps.Log.Warn().Err(err).Str("url", item.URL).Msg("dry run parse failed; skipping")
+			continue
+		}
+		if item.Kind == "detail" {
+			details++
+		}
+		enqueue(result.Next)
+		if result.Record != nil {
+			if err := encoder.Encode(result.Record); err != nil {
+				return fmt.Errorf("pagecrawl: write dry-run record: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+type publishFailure struct {
+	err error
+}
+
+func (e *publishFailure) Error() string { return e.err.Error() }
+
+func (e *publishFailure) Unwrap() error { return e.err }
+
+func workItemOf(work *ingest.Work) ingest.WorkItem {
+	return ingest.WorkItem{
+		Kind:     work.Kind,
+		URL:      work.URL,
+		Key:      work.Key,
+		Depth:    work.Depth,
+		Priority: work.Priority,
+	}
+}
+
+func fetchAttempts(response ingest.Response, err error) int {
+	attempts := response.Attempts
+	if err != nil {
+		attempts = 0
+		var httpErr *ingest.HTTPError
+		if errors.As(err, &httpErr) {
+			attempts = httpErr.Attempts
+		}
+	}
+	if attempts < 1 {
+		attempts = 1
+	}
+	return attempts
+}
+
+func responseStatus(response ingest.Response, err error) int {
+	if response.StatusCode != 0 {
+		return response.StatusCode
+	}
+	var httpErr *ingest.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Code
+	}
+	return 0
+}
+
+func retryDelay(attempt int) time.Duration {
+	index := attempt - 1
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(retryDelays) {
+		index = len(retryDelays) - 1
+	}
+	return retryDelays[index]
+}
+
+func isHTML(contentType string) bool {
+	return strings.Contains(strings.ToLower(contentType), "text/html")
+}
+
+func sleepContext(ctx context.Context, duration time.Duration) error {
+	if duration <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
