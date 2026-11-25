@@ -185,8 +185,16 @@ func (r *PostgresRepository) Update(ctx context.Context, business *Business) err
 		return err
 	}
 
-	// Update the business with new timestamps
-	business.UpdatedAt = dbBusiness.UpdatedAt.Time
+	// Replace the caller's model with the persisted row so the API response
+	// and async re-index carry every field, including provenance and sources.
+	updated, err := convertFromDB(dbBusiness)
+	if err != nil {
+		return err
+	}
+	if err := r.fillSources(ctx, []*Business{updated}); err != nil {
+		return err
+	}
+	*business = *updated
 
 	return nil
 }

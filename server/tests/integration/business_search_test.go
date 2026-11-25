@@ -114,11 +114,13 @@ func TestSearchJourney(t *testing.T) {
 		Name: "businesses",
 		Fields: []api.Field{
 			{Name: "id", Type: "string"},
-			{Name: "tin", Type: "string"},
+			{Name: "tin", Type: "string", Optional: &optional},
 			{Name: "registered_name", Type: "string"},
 			{Name: "trade_name", Type: "string", Optional: &optional},
 			{Name: "business_type", Type: "string"},
 			{Name: "operational_status", Type: "string"},
+			{Name: "data_source", Type: "string"},
+			{Name: "sources", Type: "string[]", Optional: &optional},
 		},
 	}
 

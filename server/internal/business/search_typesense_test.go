@@ -69,7 +69,7 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 			{Name: "trade_name", Type: "string", Optional: &optional},
 			{Name: "business_type", Type: "string"},
 			{Name: "operational_status", Type: "string"},
-			{Name: "data_source", Type: "string", Optional: &optional},
+			{Name: "data_source", Type: "string"},
 			{Name: "sources", Type: "string[]", Optional: &optional},
 		},
 	}
@@ -265,5 +265,29 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 		require.NoError(t, err, "SearchByName should not return error")
 		assert.NotNil(t, results, "Results should not be nil")
 		assert.LessOrEqual(t, len(results), len(testBusinesses), "Should not return more results than indexed")
+	})
+}
+
+func TestBusinessSearchDocumentAlwaysIncludesDataSource(t *testing.T) {
+	t.Run("defaults empty data source to manual", func(t *testing.T) {
+		doc := businessSearchDocument(&Business{ID: uuid.New(), RegisteredName: "AARAN HOTEL"})
+
+		assert.Equal(t, "manual", doc["data_source"])
+		_, hasTIN := doc["tin"]
+		assert.False(t, hasTIN, "nil TIN must be omitted")
+	})
+
+	t.Run("keeps directory data source and sources", func(t *testing.T) {
+		b := &Business{
+			ID:             uuid.New(),
+			RegisteredName: "AARAN HOTEL",
+			DataSource:     "addisbiz",
+			Sources:        []string{"addisbiz"},
+		}
+
+		doc := businessSearchDocument(b)
+
+		assert.Equal(t, "addisbiz", doc["data_source"])
+		assert.Equal(t, []string{"addisbiz"}, doc["sources"])
 	})
 }

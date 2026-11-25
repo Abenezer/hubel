@@ -1445,9 +1445,19 @@ func updateRequestToBusinessModel(request *UpdateBusinessRequest, existingBusine
 		Address:           request.Address,
 		ContactPhone:      request.ContactPhone,
 		ContactEmail:      request.ContactEmail,
-		CreatedAt:         existingBusiness.CreatedAt, // Preserve created timestamp
-		UpdatedAt:         existingBusiness.UpdatedAt, // Will be updated by repository
-		DeletedAt:         existingBusiness.DeletedAt,
+		// Preserve ingestion/provenance fields that a PUT does not own.
+		Website:          existingBusiness.Website,
+		DataSource:       existingBusiness.DataSource,
+		Sources:          existingBusiness.Sources,
+		QualityFlags:     existingBusiness.QualityFlags,
+		SourceSyncedAt:   existingBusiness.SourceSyncedAt,
+		MergedInto:       existingBusiness.MergedInto,
+		RegisteredNameAm: existingBusiness.RegisteredNameAm,
+		SourceRegNo:      existingBusiness.SourceRegNo,
+		PaidUpCapital:    existingBusiness.PaidUpCapital,
+		CreatedAt:        existingBusiness.CreatedAt, // Preserve created timestamp
+		UpdatedAt:        existingBusiness.UpdatedAt, // Will be updated by repository
+		DeletedAt:        existingBusiness.DeletedAt,
 	}
 
 	// If TIN is provided in request (shouldn't happen due to immutability, but handle it)
