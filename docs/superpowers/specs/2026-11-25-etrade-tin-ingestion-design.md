@@ -509,7 +509,7 @@ Add `idx_memberships_business_role ON memberships(business_id, role)` so the `EX
 **Search visibility:**
 
 - TIN lookup returns every registry record, claimed or not, with `claim_state`.
-- Name search includes all records by default; each result carries `claim_state`, and published/claimed results rank above unclaimed ones. Set `SEARCH_INCLUDE_UNCLAIMED=false` to hide registry-only rows from public search.
+- Name search follows the shared design: all sources are indexed and labeled by `data_source`/`sources`. Hiding registry-only rows from search is deferred until `claim_state` is part of the shared index; the API still computes `claim_state` for TIN detail responses.
 
 ---
 
@@ -634,7 +634,7 @@ Loop:
    - Advance `etrade_crawl_ranges.last_tin` for every committed outcome, including `failed` and `skipped`, so a single bad TIN cannot stall a range.
    - After commit, the worker indexes the returned business through `ingest.Indexer`; failure is logged and retried by `reindex`.
 7. Stop rule: if `consecutive_absent >= ETRADE_STOP_AFTER_ABSENT` (default 10,000), mark the range `done` and move on.
-8. Budget: count **portal HTTP requests**, not TINs. Background work stops starting new TINs at the shared `CRAWLER_DAILY_REQUEST_BUDGET` (default 30,000 for etrade, stored as `crawl_usage(day, 'etrade')`). Priority jobs may use up to `ETRADE_PRIORITY_RESERVE` (default 4,000) *beyond* that cap; the hard daily total is 34,000.
+8. Budget: count **portal HTTP requests**, not TINs. Background work stops starting new TINs at `ETRADE_DAILY_REQUEST_BUDGET` (default 30,000, an etrade override of the shared `CRAWLER_DAILY_REQUEST_BUDGET` of 100,000, stored as `crawl_usage(day, 'etrade')`). Priority jobs may use up to `ETRADE_PRIORITY_RESERVE` (default 4,000) *beyond* that cap; the hard daily total is 34,000.
 9. On `SIGINT`/`SIGTERM`: finish the current request, persist the cursor, release the lock, exit.
 
 **State machine:** every attempted TIN ends in exactly one of `fetched`, `partial`, `absent`, `failed`, or `skipped`, and every one of those advances the cursor and sets `next_attempt_at`. `failed` and `skipped` are retried only when due (via the background loop or `revalidate`), never in a tight loop. A public lookup of a `skipped` TIN returns `422` with `meta.next_attempt_at`; it does not enqueue a job that will be skipped again.
@@ -774,7 +774,7 @@ Add to `server/internal/config`:
 | Variable | Default | Purpose |
 |---|---|---|
 | `CRAWLER_ENABLED` | `true` | kill switch, shared |
-| `CRAWLER_DAILY_REQUEST_BUDGET` | `30000` | etrade's per-UTC-day cap, stored in `crawl_usage` |
+| `ETRADE_DAILY_REQUEST_BUDGET` | `30000` | etrade's per-UTC-day cap (shared default stays 100000), stored in `crawl_usage` |
 | `CRAWLER_CONTACT_URL` | empty | shared UA contact |
 | `ETRADE_BASE_URL` | `https://etrade.gov.et` | source |
 | `ETRADE_USER_AGENT` | `HubelBot/1.0 (+https://hubel.example/bot)` | identity |
@@ -791,7 +791,6 @@ Add to `server/internal/config`:
 | `RECHECK_FETCHED_DAYS` | `90` | freshness |
 | `RECHECK_ABSENT_DAYS` | `180` | freshness |
 | `CLAIMED_RECHECK_DAYS` | `30` | refresh owned rows less often |
-| `SEARCH_INCLUDE_UNCLAIMED` | `true` | include registry-only rows in name search |
 
 The budget is counted in HTTP requests because that is what the portal rate-limits on. 30,000 requests/day is roughly 10,000 TINs with licence calls (~300k TINs/month at 1 req/s). It is deliberately conservative; raise it to 150,000 requests/day (~50k TINs) once the 417 rate stays near zero for a week.
 
@@ -906,7 +905,7 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 16. **`LegalCondtion` maps through a small seeded table**; unknown codes become `other` and are flagged.
 17. **Claim state is derived from `memberships`/`profiles`**, never stored as a mutable flag and never used as a partition key.
 18. **One Postgres, partitioned only on stable keys** (source records by month) and only when size demands it.
-19. **Unclaimed records stay searchable but labeled and de-ranked**, controlled by `SEARCH_INCLUDE_UNCLAIMED`.
+19. **Unclaimed records stay searchable and labeled by `data_source`/`sources`**; hiding them is deferred until `claim_state` is part of the shared index.
 20. **Cross-source conflicts use field authority**, not row ownership. Etrade rank 20 wins legal fields; owner rank 10 always wins; directory rank 40 fills what others do not.
 21. **Etrade source state is `etrade_*`**, so `tin_probes`, ranges, jobs, and survey samples cannot collide with another source.
 

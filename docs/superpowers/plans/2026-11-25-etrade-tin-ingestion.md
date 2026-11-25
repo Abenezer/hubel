@@ -55,7 +55,7 @@ server/internal/ingest/fetch/                       shared HTTP policy, robots, 
 server/internal/ingest/publish/                     source records, identity, field authority, conflicts, merge
 server/internal/ingest/identity/                    normalization, blocking, scoring, review
 server/internal/ingest/store/                       shared queries
-server/internal/database/migrations/00X_shared_ingestion.sql
+server/internal/database/migrations/005_shared_ingestion.sql
 server/internal/database/queries/ingestion.sql
 ```
 
@@ -75,7 +75,7 @@ server/internal/ingest/sources/etrade/status.go         Status/State types
 server/internal/ingest/sources/etrade/*_test.go
 server/internal/ingest/sources/etrade/testdata/*.json
 server/internal/api/handlers/registry.go                admin status + source endpoints
-server/internal/database/migrations/00Y_etrade_tables.sql
+server/internal/database/migrations/006_etrade_tables.sql
 server/internal/database/queries/etrade.sql
 server/deploy/certs/gsgccr3evtlsca2025.crt
 server/scripts/fetch-etrade-intermediate.sh
@@ -124,7 +124,18 @@ All commands must succeed. If any fail, stop and execute the AddisBiz plan first
 Run: `cd server && go test ./internal/ingest/...`
 Expected: PASS (or only etrade packages missing, which this plan adds).
 
-- [ ] **Step 3: Confirm the source registry contract**
+- [ ] **Step 3: Confirm the shared-spine change request is resolved**
+
+Read `docs/superpowers/plans/2026-11-25-spine-change-request.md` and confirm all four items are merged:
+
+- per-source request headers and TLS in `fetch.Config`;
+- `run` dispatches through `Source.Run`;
+- `status`/`retry` have a source-specific capability;
+- `publish.Merge` has a merge hook.
+
+If any are missing, stop and land that change first.
+
+- [ ] **Step 4: Confirm the source registry contract**
 
 Read `internal/ingest/source.go` and confirm:
 
@@ -142,7 +153,7 @@ Record any deviation in the implementation notes before continuing.
 **Prerequisite:** the shared ingestion migration from the AddisBiz plan is merged. It has already made `tin`/`registration_date` nullable, added `data_source` with `addisbiz`, created `business_source_records(source, kind, external_key, tin, business_id, ...)`, `business_sources`, `business_field_provenance`, `business_conflicts`, `business_match_candidates`, `business_merges`, `business_phones`, `business_categories`, and `crawl_usage(day, source)`.
 
 **Files:**
-- Create: `server/internal/database/migrations/00Y_etrade_tables.sql` (Y = next free number)
+- Create: `server/internal/database/migrations/006_etrade_tables.sql`
 - Create: `server/internal/database/queries/etrade.sql`
 - Test: `server/internal/database/migrations_etrade_test.go`
 - Regenerate: `server/internal/database/*.go` via `sqlc generate`
@@ -272,7 +283,9 @@ Add `business_licenses` and `business_managers` exactly as spec §9.2/§9.8 defi
 
 - [ ] **Step 4: Write `queries/etrade.sql`**
 
-Etrade-only queries: `GetProbe`, `UpsertProbe`, `EnqueueFetchJob`, `ClaimFetchJob`, `FinishFetchJob`, `GetEtradeState`, `UpdateEtradeState`, `GetActiveRange`, `UpdateRange`, `GetEtradeUsage`, `IncrementEtradeUsage`, `GetLicensesByBusiness`, `GetManagersByBusiness`, `ListEtradeBusinesses`, `GetLegalConditions`, `RecordSurveySample`, `SeedRange`, `UpsertLicense`, `DeleteManagers`, `InsertManager`.
+Etrade-only queries: `GetProbe`, `UpsertProbe`, `EnqueueFetchJob`, `ClaimFetchJob`, `FinishFetchJob`, `GetEtradeState`, `UpdateEtradeState`, `GetActiveRange`, `UpdateRange`, `GetLicensesByBusiness`, `GetManagersByBusiness`, `ListEtradeBusinesses`, `GetLegalConditions`, `RecordSurveySample`, `SeedRange`, `UpsertLicense`, `DeleteManagers`, `InsertManager`, `UpsertLicenseSourceRecord`.
+
+Do not add usage queries here: `crawl_usage(day, source)` is owned by the shared `ingest/store` and exposed as `Usage`/`AddUsage`.
 
 Shared-publisher queries (`UpsertSourceRecord`, `LinkSourceRecord`, field authority, conflicts, matching) live in `queries/ingestion.sql` from the AddisBiz plan. Do not duplicate them here.
 
@@ -447,7 +460,8 @@ git commit -m "feat(registry): add etrade portal over the shared fetcher"
 - [ ] **Step 1: Write the failing mapper tests**
 
 ```go
-func TestMapsSoleProprietor(t *testing.T) { /* RegDate "4/15/2020" -> Extras["registration_date"]; address from AddressInfo; phone mobile */ }
+func TestMapsSoleProprietor(t *testing.T) { /* RegDate "4/15/2020" -> Extras["registration_date"]; Address.Street/City/Region populated; phone mobile */ }
+func TestEmptyRegNoIsInvalid(t *testing.T) { /* RegNo "" -> BuildRecord error; caller marks skipped */ }
 func TestAggregatesMultipleLicences(t *testing.T) { /* any active -> Extras["operational_status"]="active"; primary = active with latest RenewedTo */ }
 func TestNoLicencesIsUnknown(t *testing.T) { /* Extras["operational_status"] == "unknown" */ }
 func TestAllCancelledIsClosed(t *testing.T) { /* CancellationDate non-null on every licence */ }
@@ -469,7 +483,10 @@ Rules from spec §10.5:
 - `Name = strings.TrimSpace(BusinessName)`; empty → error.
 - `Extras["registered_name_am"] = BusinessNameAmh`.
 - `Extras["registration_date"] = time.Parse("1/2/2006", RegDate)`; invalid → error.
-- `Address` = non-empty `HouseNo, Kebele, Woreda, Zone, Region` joined with `, `.
+- `SourceKey = RegNo`; an empty `RegNo` is an error (the shared source record key is `(source, kind, external_key)`, and an empty key would collide).
+- `Address` is the shared `ingest.Address`, not a string:
+  `Street = join(HouseNo, Kebele, Woreda)`, `City = Zone` (else `Region`), `Region = Region`, `Country = "Ethiopia"`.
+  The shared publisher joins the non-empty parts; do not pre-join the whole line.
 - `Phones`: mobile from `AddressInfo.MobilePhone`, office from `RegularPhone`, fax if the portal publishes one; trim.
 - `Extras["operational_status"]`: any active licence → active; all cancelled → closed; other licences → inactive; none → unknown.
 - `Extras["business_type"]`: `legalTypes[LegalCondition]`, else `other` and flag.
@@ -507,8 +524,9 @@ git commit -m "feat(registry): map etrade payloads into registry records"
 - Test: `server/internal/ingest/sources/etrade/store_integration_test.go`
 
 **Interfaces:**
-- Produces `NewPostgresStore(*pgxpool.Pool) *PostgresStore`.
-- Produces `CommitOutcome(ctx context.Context, out Outcome, pub ingest.Publisher) (uuid.UUID, error)`, `TryLock(ctx) (release func(), ok bool, err error)`, `GetDetail`, `GetProbe`, `EnqueueFetch`, `EnqueueDueTINs`, `WorkerHealthy`, `Status`, `IsClaimed`, `LegalConditions`.
+- Produces `NewPostgresStore(pool *pgxpool.Pool, shared ingest.Store) *PostgresStore`.
+- Produces `CommitOutcome(ctx context.Context, out Outcome, pub ingest.Publisher) (uuid.UUID, error)`, `TryLock(ctx) (release func(), ok bool, err error)`, `Usage(ctx, day) (int64, error)`, `GetDetail`, `GetProbe`, `EnqueueFetch`, `EnqueueDueTINs`, `WorkerHealthy`, `Status`, `IsClaimed`, `LegalConditions`.
+- `TryLock` and `Usage` **delegate** to the shared `ingest.Store` (`shared.TryLock(ctx, "etrade")`, `shared.Usage(ctx, "etrade", day)`, `shared.AddUsage(...)`); do not implement a second lock or usage table writer.
 - `ingest.Publisher` exposes `Publish(ctx, tx pgx.Tx, rec *Record) (PublishResult, error)` so the shared publisher can write in the etrade transaction.
 
 ```go
@@ -569,6 +587,8 @@ func TestCommitOutcomeRespectsOwnerFields(t *testing.T) { /* owner-verified name
 func TestCommitOutcomeAbsentAdvancesCursor(t *testing.T) { /* last_tin == NextTIN; hit_count unchanged */ }
 func TestCommitOutcomeCountsUsage(t *testing.T) { /* usage row increments by 1 tin + N licences under source='etrade' */ }
 func TestCommitOutcomeFinishesJob(t *testing.T) { /* etrade_tin_fetch_jobs.status == done */ }
+func TestCommitOutcomeWritesLicenceSourceRecords(t *testing.T) { /* one business_source_records row per licence, kind='license' */ }
+func TestCommitOutcomeAttachesLicencesToClaimedRow(t *testing.T) { /* owner-protected fields unchanged, licences still attached, BusinessID non-zero */ }
 func TestTryLockExcludesSecondEtradeWorker(t *testing.T) { /* second TryLock returns ok=false; addisbiz lock is independent */ }
 ```
 
@@ -581,15 +601,20 @@ Expected: FAIL — store missing.
 
 One transaction:
 
-1. If `Record != nil`, call `pub.Publish(ctx, tx, Record)`. The shared publisher resolves identity, creates/links the canonical business, applies field authority, writes provenance/conflicts/phones/categories, and upserts the shared `business_source_records`. **Do not** insert or update `businesses` here.
-2. Upsert licences by `license_number` against the returned `BusinessID`; delete + insert managers.
-3. Upsert `etrade_tin_probes` with status/attempts/next_attempt_at/quality_flags.
-4. If `RangeID != zero`, update `etrade_crawl_ranges` (`last_tin`, counters, `consecutive_absent`, status `done` when `CompleteRange`).
-5. Upsert `crawl_usage` increments under `source='etrade'`.
-6. Update `etrade_crawl_state.last_seen` and `current_tin`.
-7. If `JobTIN != ""`, mark the job done.
+1. If `Record != nil`, call `pub.Publish(ctx, tx, Record)`. The shared publisher resolves identity, creates/links the canonical business, applies field authority, writes provenance/conflicts/phones/categories, and upserts the shared `business_source_records` for `kind='registration'`. **Do not** insert or update `businesses` here.
+2. Handle the publish outcome:
+   - `skipped_deleted`: do not write licences/managers; mark the probe `skipped`; return a zero `BusinessID`.
+   - `applied`, `updated`, `unchanged`, `linked`, `skipped_claimed`: `BusinessID` must be non-zero; continue. `skipped_claimed` protects owner-verified fields only; licences/managers still attach.
+   - `invalid`: no business; mark the probe `skipped`.
+3. Upsert licences by `license_number` against `BusinessID`; delete + insert managers.
+4. Upsert one shared `business_source_records` row per licence: `source='etrade'`, `kind='license'`, `external_key=LicenceNumber`, `tin`, `business_id`, `source_url`, `payload` (summary + detail, photos stripped), `payload_hash`, `publish_status='applied'`.
+5. Upsert `etrade_tin_probes` with status/attempts/next_attempt_at/quality_flags.
+6. If `RangeID != zero`, update `etrade_crawl_ranges` (`last_tin`, counters, `consecutive_absent`, status `done` when `CompleteRange`).
+7. Call `shared.AddUsage(ctx, tx, "etrade", day, out.HTTPRequests, map[string]int{"tin_lookups": out.TinLookups, "license_lookups": out.LicenseLookups})`.
+8. Update `etrade_crawl_state.last_seen` and `current_tin`.
+9. If `JobTIN != ""`, mark the job done.
 
-`Publish` may return `PublishResult{BusinessID, Created, Linked, Conflicts}`; use `BusinessID` for licences/managers. Return that `BusinessID` from `CommitOutcome` (zero UUID when there is no record) so the worker can index after commit.
+Return `BusinessID` from `CommitOutcome` (zero UUID when there is no record or the row is skipped) so the worker can index after commit.
 
 - [ ] **Step 4: Implement the read methods**
 
@@ -600,11 +625,12 @@ One transaction:
 - `IsClaimed`: `EXISTS (SELECT 1 FROM memberships WHERE business_id = $1 AND role='owner')`.
 - `LegalConditions`: `SELECT code, business_type FROM legal_conditions`.
 - `EnqueueDueTINs`: insert probes with `next_attempt_at <= NOW()` into `etrade_tin_fetch_jobs` with priority 200.
-- `TryLock`: dedicated `pool.Acquire` + `pg_try_advisory_lock(hashtext('crawler:etrade'))`; release unlocks and closes.
+- `TryLock`: `return shared.TryLock(ctx, "etrade")`; the shared store uses `pg_try_advisory_lock(hashtext('crawler:' || source))` on a dedicated connection.
+- `Usage`: `return shared.Usage(ctx, "etrade", day)`. Do not add an etrade-specific usage query.
 
 - [ ] **Step 5: Run the tests**
 
-Run: `cd server && go test ./internal/ingest/sources/etrade -run 'TestCommit|TestTryLock|TestGetDetail|TestEnqueue' -v`
+Run: `cd server && go test ./internal/ingest/sources/etrade -run 'TestCommit|TestTryLock|TestGetDetail|TestEnqueue|TestUsage' -v`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -652,6 +678,8 @@ Default anchors (17): `0, 1k, 10k, 100k, 1M, 2M, 5M, 10M, 20M, 50M, 100M, 200M, 
 
 Add the shared `CRAWLER_*` and matching variables from the AddisBiz spec §12.2, plus etrade's `ETRADE_*` and `SURVEY_*` values from this spec §14. Use the spec defaults. The shared config is not etrade-specific.
 
+`CRAWLER_DAILY_REQUEST_BUDGET` stays the shared default (`100000`); etrade's worker uses the source override `ETRADE_DAILY_REQUEST_BUDGET=30000`. Likewise `ETRADE_MIN_INTERVAL` overrides `CRAWLER_MIN_INTERVAL` for the etrade fetcher. Do not change the shared defaults to etrade's numbers.
+
 Write `config_test.go`:
 
 ```go
@@ -660,9 +688,9 @@ func TestIngestionDefaults(t *testing.T) {
     require.NoError(t, err)
     assert.Equal(t, "https://etrade.gov.et", cfg.EtradeBaseURL)
     assert.Equal(t, time.Second, cfg.EtradeMinInterval)
-    assert.Equal(t, 30000, cfg.CrawlerDailyRequestBudget)
+    assert.Equal(t, int64(30000), cfg.EtradeDailyRequestBudget)
+    assert.Equal(t, int64(100000), cfg.CrawlerDailyRequestBudget) // shared default; etrade overrides
     assert.Equal(t, 3*time.Second, cfg.LookupWait)
-    assert.True(t, cfg.SearchIncludeUnclaimed)
 }
 ```
 
@@ -670,7 +698,9 @@ Run: `cd server && go test ./internal/config -run TestIngestionDefaults -v`
 
 - [ ] **Step 5: Wire `cmd/crawler/main.go`**
 
-The shared binary already dispatches `run`, `status`, `retry`, `reindex`, and `--source`. Register `etrade` in the source map and dispatch `survey` and `revalidate` for it. Unknown source prints usage and exits 2.
+The shared binary already dispatches `run`, `status`, `retry`, `reindex`, and `--source`. Register `etrade` in the source map, constructing `etrade.NewPostgresStore(pool, sharedStore)` and passing it to the etrade `Source`; dispatch `survey` and `revalidate` for it. Unknown source prints usage and exits 2.
+
+If the shared CLI has not yet been generalized to call `Source.Run` (see the spine change request), stop here and land that change first; do not add a second `run` path.
 
 - [ ] **Step 6: Run tests and build**
 
@@ -730,7 +760,7 @@ Expected: FAIL.
 2. Heartbeat every 30s (`mode:"run"`, current TIN).
 3. If `!cfg.Enabled`, heartbeat `mode:"disabled"` and sleep 1 min.
 4. If a priority job exists, process it before any range. Priority jobs may run until `budget + priorityReserve`.
-5. Else check `Usage().HTTPRequests >= budget`; if so, sleep until next UTC midnight (or 5 min in tests).
+5. Else check the shared day usage (`shared.Usage(ctx, "etrade", today)`) against `budget`; if reached, sleep until next UTC midnight (or 5 min in tests).
 6. Else `NextRange`; if none, sleep 1 min.
 7. Before the loop, load `LegalConditions(ctx)` into `map[string]business.BusinessType` and pass it to `BuildRecord`.
 8. `process(tin, rangeID, nextTIN, consecutiveAbsent, isJob)`:
@@ -766,10 +796,24 @@ git commit -m "feat(crawler): add budgeted worker loop"
 - Modify: `server/internal/api/handlers/business.go:67` (constructor) and `:203-270` (`GetByTIN`)
 - Modify: `server/internal/api/routes.go:35`
 - Modify: `server/cmd/api/main.go:114`
+- Modify: `specs/001-business-registry-backend/contracts/openapi.yaml`
 - Test: `server/tests/contract/business_tin_registry_test.go`
 
 **Interfaces:**
-- `Reader` interface:
+- `TINReader` is declared in `handlers` (not imported from the source package); the business handler depends only on this surface:
+
+```go
+type TINReader interface {
+    GetDetail(ctx context.Context, tin string) (*business.Detail, error)
+    GetProbe(ctx context.Context, tin string) (*etrade.Probe, error)
+    EnqueueFetch(ctx context.Context, tin string) error
+    WorkerHealthy(ctx context.Context, ttl time.Duration) (bool, error)
+}
+```
+
+`etrade.PostgresStore` satisfies it. The admin handler may depend on the full `etrade.Reader`; the public lookup does not.
+
+- Full `Reader` interface used by the admin endpoints:
 
 ```go
 type Reader interface {
@@ -782,7 +826,7 @@ type Reader interface {
 }
 ```
 
-- `NewBusinessHandler(repo, search, opts ...Option)`; `WithEtrade(store etrade.Reader, wait time.Duration) Option`.
+- `NewBusinessHandler(repo, search, opts ...Option)`; `WithEtrade(store TINReader, wait time.Duration) Option`.
 - Response: `{"data": <Detail>, "meta": LookupMeta}`.
 
 ```go
@@ -812,11 +856,12 @@ Expected: FAIL.
 - [ ] **Step 3: Implement the option and detail path**
 
 - Add the variadic `opts ...Option` to `NewBusinessHandler`; existing two-argument calls compile unchanged.
-- When `registryStore == nil`, keep the current code path exactly.
+- When `etradeReader == nil` (no `WithEtrade` option), keep the current code path exactly.
 - When set, `GetDetail` returns `business.Detail` (base + claim state + licences + managers); respond `{"data": detail, "meta": {"cache":"hit","source":...,"synced_at":...}}`.
 - Add `ClaimState` queries to the store (`EXISTS memberships role='owner'`, `EXISTS profiles publish_status='published'`); published wins over claimed.
-- Update `SetupRoutes` signature to accept `etrade.Reader` and `lookupWait`; only `cmd/api` calls it.
-- Update `cmd/api/main.go` to construct `etrade.NewPostgresStore(dbPool)` and pass it.
+- Update `SetupRoutes` signature to accept the reader and `lookupWait`; only `cmd/api` calls it.
+- Update `cmd/api/main.go` to construct `etrade.NewPostgresStore(dbPool, sharedStore)` and pass it.
+- Update the OpenAPI spec for the enriched TIN response: `licenses`, `managers`, `claim_state`, `sources`, and the shared nullable `tin`/`registration_date` contract.
 
 - [ ] **Step 4: Run tests**
 
@@ -863,7 +908,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement the miss branch**
 
-Use `c.QueryBool("wait")`. Poll with `time.NewTicker(150 * time.Millisecond)` and the request context. Return `Retry-After: 2` on `202`. The `LOOKUP_WAIT` value comes from `WithRegistry`.
+Use `c.QueryBool("wait")`. Poll with `time.NewTicker(150 * time.Millisecond)` and the request context. Return `Retry-After: 2` on `202`. The `LOOKUP_WAIT` value comes from `WithEtrade`.
 
 - [ ] **Step 4: Run tests**
 
@@ -918,7 +963,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement the handler and routes**
 
-`Status` reads counts by probe status, today's usage, active ranges, heartbeat, and recent errors. `Source` validates the TIN and returns `business_source_records` for it. Register the routes only when `registryStore != nil`.
+`Status` reads counts by probe status, today's usage, active ranges, heartbeat, and recent errors. `Source` validates the TIN and returns `business_source_records` for it. Register the routes only when the etrade reader is configured.
 
 Wire `crawler status --source etrade`: load the store, print `store.Status()` as indented JSON, exit 0.
 
@@ -941,47 +986,45 @@ git commit -m "feat(api): add admin registry status endpoints"
 **Files:**
 - Modify: `server/internal/business/search_typesense.go`
 - Modify: `server/cmd/tools/init-typesense/main.go`
-- Modify: `server/internal/ingest/sources/etrade/worker.go` (index after commit)
-- Modify: `server/cmd/crawler/main.go` (`reindex`)
-- Test: `server/internal/business/search_typesense_registry_test.go`, `server/internal/ingest/sources/etrade/reindex_test.go`
+- Test: `server/internal/business/search_typesense_registry_test.go`
 
 **Interfaces:**
-- Add `IndexDocument(ctx context.Context, doc map[string]any) error` to `*TypesenseSearcher`.
-- Worker index doc fields: `id`, `tin`, `registered_name`, `registered_name_am`, `trade_name`, `business_type`, `operational_status`, `data_source`, `claim_state`.
-- `crawler reindex --source etrade` batches 500 rows from the shared `business_source_records` where `source='etrade'` and `indexed_at IS NULL OR indexed_at < applied_at`, joined to `businesses` with `deleted_at IS NULL`.
+- Extend `BusinessSearcher.Index`'s document with `registered_name_am`, `data_source`, and `sources`.
+- The worker uses the shared `ingest.Indexer.IndexBusiness` (already in `Deps`/`Worker`); there is **no** etrade-specific `IndexDocument` and no second indexing path.
+- `crawler reindex --source etrade` is the shared command from the AddisBiz plan; it already selects `business_source_records(source='etrade')`. Do not add another reindex command.
+- Do **not** index `claim_state`: it is derived from memberships/profiles and is not on `business.Business`. `SEARCH_INCLUDE_UNCLAIMED` is deferred until/if `claim_state` is added to the shared index. Search visibility follows the shared design: all sources are indexed and labeled by `data_source`/`sources`.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing test**
 
 ```go
-func TestIndexDocumentIncludesRegistryFields(t *testing.T) { /* fake Typesense HTTP server captures body */ }
-func TestReindexUpsertsEtradeRows(t *testing.T) { /* 3 rows -> 3 documents */ }
+func TestIndexIncludesRegistryFields(t *testing.T) {
+    // fake Typesense HTTP server captures the upsert body
+    // assert registered_name_am, data_source, and sources are present
+}
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [ ] **Step 2: Run it to verify it fails**
 
-Run: `cd server && go test ./internal/business -run TestIndexDocument -v`
-Run: `cd server && go test ./internal/ingest/sources/etrade -run TestReindex -v`
+Run: `cd server && go test ./internal/business -run TestIndexIncludesRegistryFields -v`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-- Add `registered_name_am` (optional string), `data_source` (facet), `claim_state` (facet, default `unclaimed`) to the collection schema and `IndexDocument`.
-- After a successful `CommitOutcome`, call `indexer.IndexBusiness(ctx, businessID)`; log and continue on failure.
-- `reindex` reads `businesses` joined to claim state in batches and calls `IndexDocument`.
-- Add `WithIncludeUnclaimed(bool)` to `TypesenseSearcher`. When false, `SearchByName` sets `FilterBy: "claim_state:!=unclaimed"`. Wire `cfg.SearchIncludeUnclaimed` in `cmd/api/main.go`.
-- Test: `TestSearchByNameExcludesUnclaimedWhenConfigured` with a fake Typesense HTTP server asserting the `filter_by` query parameter.
+- In `TypesenseSearcher.Index`, add `registered_name_am` when non-nil, `data_source`, and `sources` (from `business.Sources`; default to `[business.DataSource]` when empty).
+- Add the matching optional fields to the `init-typesense` collection schema: `registered_name_am` (string, optional), `data_source` (string, facet, optional), `sources` (string[], optional).
+- Confirmed by the shared `Indexer`: after `CommitOutcome` commits, the worker calls `indexer.IndexBusiness(ctx, businessID)`; failures are logged and repaired by `crawler reindex --source etrade`.
+- The shared `reindex` already handles source records; no code here.
 
-- [ ] **Step 4: Run tests**
+- [ ] **Step 4: Run the test**
 
-Run: `cd server && go test ./internal/business -run TestIndexDocument -v`
-Run: `cd server && go test ./internal/ingest/sources/etrade -run TestReindex -v`
+Run: `cd server && go test ./internal/business -run TestIndexIncludesRegistryFields -v`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/internal/business/search_typesense.go server/cmd/tools/init-typesense server/internal/ingest/sources/etrade/worker.go server/cmd/crawler server/internal/business/search_typesense_registry_test.go server/internal/ingest/sources/etrade/reindex_test.go
-git commit -m "feat(search): index registry fields and add reindex"
+git add server/internal/business/search_typesense.go server/cmd/tools/init-typesense server/internal/business/search_typesense_registry_test.go
+git commit -m "feat(search): index etrade fields through the shared indexer"
 ```
 
 ---
@@ -1045,7 +1088,7 @@ The build context is `server/`, so the cert lives at `server/deploy/certs/` and 
       DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
       ETRADE_CA_FILE: /certs/gsgccr3evtlsca2025.crt
       CRAWLER_ENABLED: "true"
-      CRAWLER_DAILY_REQUEST_BUDGET: "30000"
+      ETRADE_DAILY_REQUEST_BUDGET: "30000"
     depends_on:
       postgres:
         condition: service_healthy
