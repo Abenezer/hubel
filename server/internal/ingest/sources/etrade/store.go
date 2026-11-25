@@ -591,3 +591,29 @@ func numericPtr(value pgtype.Numeric) *float64 {
 	result := float.Float64
 	return &result
 }
+
+// RecordSurveySample stores one probe result for the survey report.
+func (s *PostgresStore) RecordSurveySample(ctx context.Context, blockStart int64, tin string, httpStatus int, hit bool) error {
+	if err := s.q.RecordSurveySample(ctx, database.RecordSurveySampleParams{
+		BlockStart: blockStart,
+		Tin:        tin,
+		HttpStatus: toPGInt4(httpStatus),
+		Hit:        hit,
+	}); err != nil {
+		return fmt.Errorf("etrade: record survey sample %s: %w", tin, err)
+	}
+	return nil
+}
+
+// SeedRange inserts one recommended survey range as queued work.
+func (s *PostgresStore) SeedRange(ctx context.Context, r SurveyRange) error {
+	if err := s.q.SeedRange(ctx, database.SeedRangeParams{
+		Name:     r.Name,
+		StartTin: r.StartTIN,
+		EndTin:   r.EndTIN,
+		Priority: int32(r.Priority),
+	}); err != nil {
+		return fmt.Errorf("etrade: seed range %s: %w", r.Name, err)
+	}
+	return nil
+}

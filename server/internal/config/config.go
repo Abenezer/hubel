@@ -48,6 +48,31 @@ type Config struct {
 	MatchAutoLink         float64 `env:"MATCH_AUTO_LINK" envDefault:"0.90"`
 	MatchReview           float64 `env:"MATCH_REVIEW" envDefault:"0.70"`
 	MatchRejectMemoryDays int     `env:"MATCH_REJECT_MEMORY_DAYS" envDefault:"90"`
+
+	// Etrade source (design §14). Source overrides sit alongside the shared
+	// crawler defaults; CRAWLER_DAILY_REQUEST_BUDGET stays the shared cap.
+	EtradeBaseURL            string        `env:"ETRADE_BASE_URL" envDefault:"https://etrade.gov.et"`
+	EtradeUserAgent          string        `env:"ETRADE_USER_AGENT" envDefault:"HubelBot/1.0 (+https://hubel.example/bot)"`
+	EtradeMinInterval        time.Duration `env:"ETRADE_MIN_INTERVAL" envDefault:"1s"`
+	EtradeMaxConcurrency     int           `env:"ETRADE_MAX_CONCURRENCY" envDefault:"1"`
+	EtradeTimeout            time.Duration `env:"ETRADE_TIMEOUT" envDefault:"30s"`
+	EtradeCAFile             string        `env:"ETRADE_CA_FILE" envDefault:"deploy/certs/gsgccr3evtlsca2025.crt"`
+	EtradeInsecureSkipVerify bool          `env:"ETRADE_INSECURE_SKIP_VERIFY" envDefault:"false"`
+	EtradeDailyRequestBudget int64         `env:"ETRADE_DAILY_REQUEST_BUDGET" envDefault:"30000"`
+	EtradePriorityReserve    int           `env:"ETRADE_PRIORITY_RESERVE" envDefault:"4000"`
+	EtradeHeartbeatTTL       time.Duration `env:"ETRADE_HEARTBEAT_TTL" envDefault:"2m"`
+	EtradeStopAfterAbsent    int           `env:"ETRADE_STOP_AFTER_ABSENT" envDefault:"10000"`
+	EtradeMaxRangeWidth      int64         `env:"ETRADE_MAX_RANGE_WIDTH" envDefault:"1000000"`
+
+	// TIN lookup and recheck policy (design §13/§14)
+	LookupWait         time.Duration `env:"LOOKUP_WAIT" envDefault:"3s"`
+	RecheckFetchedDays int           `env:"RECHECK_FETCHED_DAYS" envDefault:"90"`
+	RecheckAbsentDays  int           `env:"RECHECK_ABSENT_DAYS" envDefault:"180"`
+	ClaimedRecheckDays int           `env:"CLAIMED_RECHECK_DAYS" envDefault:"30"`
+
+	// Survey (design §11)
+	SurveySamplesPerAnchor int     `env:"SURVEY_SAMPLES_PER_ANCHOR" envDefault:"100"`
+	SurveyMinHitRate       float64 `env:"SURVEY_MIN_HIT_RATE" envDefault:"0.20"`
 }
 
 // Load loads configuration from environment variables

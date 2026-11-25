@@ -97,3 +97,63 @@ func TestCrawlerEnvOverrides(t *testing.T) {
 	assert.Equal(t, 0.65, cfg.MatchReview)
 	assert.Equal(t, 30, cfg.MatchRejectMemoryDays)
 }
+
+func TestIngestionDefaults(t *testing.T) {
+	clearCrawlerEnv(t)
+	clearEtradeEnv(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+
+	assert.Equal(t, "https://etrade.gov.et", cfg.EtradeBaseURL)
+	assert.Equal(t, time.Second, cfg.EtradeMinInterval)
+	assert.Equal(t, int64(30000), cfg.EtradeDailyRequestBudget)
+	assert.Equal(t, int64(100000), cfg.CrawlerDailyRequestBudget)
+	assert.Equal(t, 3*time.Second, cfg.LookupWait)
+	assert.Equal(t, 90, cfg.RecheckFetchedDays)
+	assert.Equal(t, 180, cfg.RecheckAbsentDays)
+	assert.Equal(t, 30, cfg.ClaimedRecheckDays)
+	assert.Equal(t, 2*time.Minute, cfg.EtradeHeartbeatTTL)
+	assert.Equal(t, 4000, cfg.EtradePriorityReserve)
+	assert.Equal(t, 10000, cfg.EtradeStopAfterAbsent)
+	assert.Equal(t, int64(1000000), cfg.EtradeMaxRangeWidth)
+	assert.Equal(t, 100, cfg.SurveySamplesPerAnchor)
+	assert.InDelta(t, 0.20, cfg.SurveyMinHitRate, 0.001)
+	assert.False(t, cfg.EtradeInsecureSkipVerify)
+}
+
+var etradeEnvVars = []string{
+	"ETRADE_BASE_URL",
+	"ETRADE_USER_AGENT",
+	"ETRADE_MIN_INTERVAL",
+	"ETRADE_MAX_CONCURRENCY",
+	"ETRADE_TIMEOUT",
+	"ETRADE_CA_FILE",
+	"ETRADE_INSECURE_SKIP_VERIFY",
+	"ETRADE_DAILY_REQUEST_BUDGET",
+	"ETRADE_PRIORITY_RESERVE",
+	"ETRADE_HEARTBEAT_TTL",
+	"ETRADE_STOP_AFTER_ABSENT",
+	"ETRADE_MAX_RANGE_WIDTH",
+	"LOOKUP_WAIT",
+	"RECHECK_FETCHED_DAYS",
+	"RECHECK_ABSENT_DAYS",
+	"CLAIMED_RECHECK_DAYS",
+	"SURVEY_SAMPLES_PER_ANCHOR",
+	"SURVEY_MIN_HIT_RATE",
+}
+
+func clearEtradeEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range etradeEnvVars {
+		key := key
+		value, ok := os.LookupEnv(key)
+		if !ok {
+			continue
+		}
+		require.NoError(t, os.Unsetenv(key))
+		t.Cleanup(func() {
+			_ = os.Setenv(key, value)
+		})
+	}
+}

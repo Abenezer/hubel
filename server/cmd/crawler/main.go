@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"hubel/server/internal/ingest/pagecrawl"
 	"hubel/server/internal/ingest/publish"
 	"hubel/server/internal/ingest/sources/addisbiz"
+	"hubel/server/internal/ingest/sources/etrade"
 	ingeststore "hubel/server/internal/ingest/store"
 )
 
@@ -149,8 +151,10 @@ func run(args []string, deps cliDeps) error {
 		return cmdRetry(ctx, rest, deps)
 	case "reindex":
 		return cmdReindex(ctx, rest, deps)
-	case "survey", "revalidate":
-		return usagef("%s is reserved for the etrade source", command)
+	case "survey":
+		return cmdSurvey(ctx, rest, deps)
+	case "revalidate":
+		return usagef("revalidate is reserved for the etrade source")
 	default:
 		return usagef("unknown command %q", command)
 	}
@@ -366,6 +370,83 @@ func resolveSource(rt *cliRuntime, name string) (ingest.Source, error) {
 		return nil, usagef("unknown source %q", name)
 	}
 	return src, nil
+}
+
+// cmdSurvey is a one-off operational command: it probes the portal, writes
+// evidence, prints a report, and seeds ranges only with --seed.
+func cmdSurvey(ctx context.Context, args []string, deps cliDeps) error {
+	fs := newFlagSet("survey", deps)
+	source := fs.String("source", "", "source registry name")
+	seed := fs.Bool("seed", false, "insert the recommended ranges")
+	samples := fs.Int("samples", 0, "samples per anchor (0 = config default)")
+	refine := fs.Bool("refine", true, "bisect the dense/sparse boundary")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if *source != "etrade" {
+		return usagef("survey: --source must be etrade")
+	}
+	if *samples < 0 {
+		return usagef("survey: --samples must not be negative")
+	}
+
+	cfg, err := loadConfig(deps)
+	if err != nil {
+		return err
+	}
+	if deps.OpenDB == nil {
+		return errors.New("crawler: OpenDB is not configured")
+	}
+
+	pool, err := deps.OpenDB(cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer pool.Close()
+
+	if err := database.RunMigrations(pool); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+
+	samplesPerAnchor := *samples
+	if samplesPerAnchor == 0 {
+		samplesPerAnchor = cfg.SurveySamplesPerAnchor
+	}
+
+	portalCfg := etradePortalConfig(cfg)
+	store := etrade.NewPostgresStore(pool, ingeststore.New(pool))
+	report, err := etrade.RunSurvey(ctx,
+		etrade.NewPortal(etrade.NewFetcher(portalCfg), portalCfg),
+		store,
+		etrade.SurveyConfig{
+			SamplesPerAnchor:   samplesPerAnchor,
+			MinHitRate:         cfg.SurveyMinHitRate,
+			MaxRangeWidth:      cfg.EtradeMaxRangeWidth,
+			DailyRequestBudget: int(cfg.EtradeDailyRequestBudget),
+			RefineBoundary:     *refine,
+			Seed:               *seed,
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	encoder := json.NewEncoder(deps.Out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(report)
+}
+
+// etradePortalConfig maps the shared config into the etrade source overrides.
+func etradePortalConfig(cfg *config.Config) etrade.PortalConfig {
+	return etrade.PortalConfig{
+		BaseURL:            cfg.EtradeBaseURL,
+		UserAgent:          cfg.EtradeUserAgent,
+		CAFile:             cfg.EtradeCAFile,
+		InsecureSkipVerify: cfg.EtradeInsecureSkipVerify,
+		MinInterval:        cfg.EtradeMinInterval,
+		Timeout:            cfg.EtradeTimeout,
+		MaxAttempts:        cfg.CrawlerMaxAttempts,
+	}
 }
 
 func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
