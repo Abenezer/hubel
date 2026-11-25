@@ -427,7 +427,82 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /admin/registry/status:
+    get:
+      summary: Registry crawler status
+      description: Admin-only probe totals, today's budget, ranges, and heartbeat.
+      operationId: getRegistryStatus
+      tags: [admin]
+      security:
+        - TruAuth: []
+      responses:
+        '200':
+          description: Current etrade source state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistryStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/registry/tin/{tin}/source:
+    get:
+      summary: Registry raw source payloads for a TIN
+      description: Admin-only registration and licence payloads, photos stripped.
+      operationId: getRegistrySource
+      tags: [admin]
+      security:
+        - TruAuth: []
+      parameters:
+        - name: tin
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^\d{10}$'
+      responses:
+        '200':
+          description: Source records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RegistrySourceRecord'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
 components:
+  responses:
+    Unauthorized:
+      description: Missing or invalid TruAuth API key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated but not an admin
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
   securitySchemes:
     TruAuth:
       type: http
@@ -853,6 +928,104 @@ components:
           format: date-time
         missing_license_details:
           type: boolean
+
+    RegistryStatus:
+      type: object
+      properties:
+        worker:
+          type: object
+          properties:
+            mode:
+              type: string
+            last_seen:
+              type: string
+              format: date-time
+            current_tin:
+              type: string
+            note:
+              type: string
+        today:
+          type: object
+          properties:
+            day:
+              type: string
+              format: date
+            tin_lookups:
+              type: integer
+            license_lookups:
+              type: integer
+            http_requests:
+              type: integer
+        totals:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        ranges:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              status:
+                type: string
+              start_tin:
+                type: integer
+                format: int64
+              end_tin:
+                type: integer
+                format: int64
+              last_tin:
+                type: integer
+                format: int64
+        recent_errors:
+          type: array
+          items:
+            type: object
+
+    RegistrySourceRecord:
+      type: object
+      required: [id, source, kind, external_key, source_url, payload, publish_status]
+      properties:
+        id:
+          type: integer
+          format: int64
+        source:
+          type: string
+        kind:
+          type: string
+          enum: [registration, license]
+        external_key:
+          type: string
+        tin:
+          type: string
+          nullable: true
+        business_id:
+          type: string
+          format: uuid
+          nullable: true
+        source_url:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+        payload_hash:
+          type: string
+        publish_status:
+          type: string
+        first_seen_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+        applied_at:
+          type: string
+          format: date-time
+        indexed_at:
+          type: string
+          format: date-time
 
     BusinessResponse:
       type: object

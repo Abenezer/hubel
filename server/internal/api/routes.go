@@ -10,6 +10,7 @@ import (
 	"hubel/server/internal/api/handlers"
 	"hubel/server/internal/api/middleware"
 	"hubel/server/internal/business"
+	"hubel/server/internal/ingest/sources/etrade"
 	"hubel/server/internal/membership"
 	"hubel/server/pkg/truauth"
 )
@@ -24,6 +25,7 @@ func SetupRoutes(
 	dbPool *pgxpool.Pool,
 	etradeReader handlers.TINReader,
 	lookupWait time.Duration,
+	registryReader etrade.Reader,
 ) {
 	// Middleware setup
 	app.Use(recover.New())
@@ -100,4 +102,13 @@ func SetupRoutes(
 	adminClaims.Use(middleware.AuthMiddleware(truAuthClient))
 	adminClaims.Use(middleware.RequireRole("admin"))
 	adminClaims.Post("/:claimId/review", claimsHandler.ReviewClaim)
+
+	if registryReader != nil {
+		registryHandler := handlers.NewRegistryHandler(registryReader)
+		registryAdmin := admin.Group("/registry")
+		registryAdmin.Use(middleware.AuthMiddleware(truAuthClient))
+		registryAdmin.Use(middleware.RequireRole("admin"))
+		registryAdmin.Get("/status", registryHandler.Status)
+		registryAdmin.Get("/tin/:tin/source", registryHandler.Source)
+	}
 }

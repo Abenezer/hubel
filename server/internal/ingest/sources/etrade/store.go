@@ -296,6 +296,39 @@ func (s *PostgresStore) managersFor(ctx context.Context, businessID pgtype.UUID)
 	return out, nil
 }
 
+// SourceRecords returns every raw source record for a TIN (registration and
+// licence rows) for the admin provenance endpoint.
+func (s *PostgresStore) SourceRecords(ctx context.Context, tin string) ([]SourceRecord, error) {
+	rows, err := s.q.ListSourceRecordsByTIN(ctx, toPGText(tin))
+	if err != nil {
+		return nil, fmt.Errorf("etrade: source records for %s: %w", tin, err)
+	}
+	out := make([]SourceRecord, 0, len(rows))
+	for _, row := range rows {
+		record := SourceRecord{
+			ID:            row.ID,
+			Source:        row.Source,
+			Kind:          row.Kind,
+			ExternalKey:   row.ExternalKey,
+			TIN:           ptrFromPGText(row.Tin),
+			BusinessID:    uuidPtr(row.BusinessID),
+			SourceURL:     row.SourceUrl,
+			PayloadHash:   row.PayloadHash,
+			PublishStatus: row.PublishStatus,
+			ConflictNote:  ptrFromPGText(row.ConflictNote),
+			FirstSeenAt:   timePtr(row.FirstSeenAt),
+			LastSeenAt:    timePtr(row.LastSeenAt),
+			AppliedAt:     timePtr(row.AppliedAt),
+			IndexedAt:     timePtr(row.IndexedAt),
+		}
+		if len(row.Payload) > 0 {
+			record.Payload = json.RawMessage(row.Payload)
+		}
+		out = append(out, record)
+	}
+	return out, nil
+}
+
 func (s *PostgresStore) ClaimJob(ctx context.Context) (*Job, error) {
 	row, err := s.q.ClaimFetchJob(ctx)
 	if err != nil {
