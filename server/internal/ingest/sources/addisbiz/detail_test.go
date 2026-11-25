@@ -176,6 +176,26 @@ func TestDetailDropsLinkedCurrentBreadcrumb(t *testing.T) {
 	assert.Equal(t, "Hotels", res.Record.Category)
 }
 
+func TestDetailKeepsUnlinkedFinalCategory(t *testing.T) {
+	body := []byte(`<!DOCTYPE html>
+<html><body>
+  <ol class="breadcrumb">
+    <li><a href="https://addisbiz.com/">Home</a></li>
+    <li><a href="https://addisbiz.com/business-directory/">Business Directory</a></li>
+    <li><a href="https://addisbiz.com/business-directory/hospitality">Hospitality</a></li>
+    <li><span>Hotels</span></li>
+  </ol>
+  <h1>AARAN HOTEL</h1>
+</body></html>`)
+
+	res, err := New().Parse(detailWork(), body)
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+	assert.Equal(t, "Hospitality", res.Record.Sector)
+	assert.Equal(t, "Hotels", res.Record.Category,
+		"an unlinked final category that is not the business name must be kept")
+}
+
 func TestDetailSplitsMultipleJSONLDPhones(t *testing.T) {
 	body := []byte(`<!DOCTYPE html>
 <html><head>

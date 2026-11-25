@@ -83,7 +83,7 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 	phones = append(phones, visible...)
 	rec.Phones = normalizePhones(phones)
 
-	crumbs := readBreadcrumbs(doc, base, detailPath(base))
+	crumbs := readBreadcrumbs(doc, base, detailPath(base), rec.Name)
 	applyBreadcrumbs(rec, crumbs)
 
 	rec.Website = extractWebsite(doc)
@@ -289,7 +289,7 @@ type breadcrumbItem struct {
 // readBreadcrumbs keeps the non-root breadcrumb trail and records the path
 // segments below /business-directory so slugs come from stable hrefs rather
 // than changeable labels.
-func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath string) []breadcrumbItem {
+func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath, name string) []breadcrumbItem {
 	container := doc.Find(".breadcrumb, .breadcrumbs, [class*='breadcrumb'], nav[aria-label='breadcrumb']").First()
 	if container.Length() == 0 {
 		return nil
@@ -337,10 +337,15 @@ func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath string) [
 		items = append(items, breadcrumbItem{label: label, href: href, segments: segments})
 	})
 
-	// Detail pages end the trail with the current business as an unlinked
-	// crumb. It is not a category, so drop it before selecting the last two.
+	// Detail pages often end the trail with the current business as an
+	// unlinked crumb. Drop it only when it identifies this record (or when
+	// enough crumbs remain that it cannot be the only category); an unlinked
+	// final category must survive.
 	if len(items) > 0 && items[len(items)-1].href == "" {
-		items = items[:len(items)-1]
+		last := items[len(items)-1]
+		if name != "" && identity.NormalizeName(last.label) == identity.NormalizeName(name) || name == "" && len(items) >= 3 {
+			items = items[:len(items)-1]
+		}
 	}
 	return items
 }
