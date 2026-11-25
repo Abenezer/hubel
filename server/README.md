@@ -48,6 +48,9 @@ server/
 ├── cmd/
 │   ├── api/                    # API server entry point
 │   │   └── main.go
+│   ├── crawler/                # Directory ingestion CLI (manual, opt-in)
+│   │   ├── main.go
+│   │   └── status.go
 │   └── tools/
 │       ├── init-typesense/    # Typesense collection initialization tool
 │       │   └── main.go
@@ -182,7 +185,10 @@ From the `server/` directory you can use the provided `Makefile`:
 
 ```bash
 make build           # Build ./bin/api
+make build-crawler   # Build ./bin/crawler
 make run             # Run API with go run
+make crawler-dry     # Dry-run the AddisBiz crawler (20 detail pages)
+make crawler-status  # Latest AddisBiz run status as JSON
 make test            # Run all unit + integration tests (default tags)
 make test-integration
 make test-contract
@@ -198,6 +204,167 @@ make docker-down     # Stop services
 ```
 
 See the `Makefile` for the exact commands and environment expectations.
+
+---
+
+## Directory ingestion
+
+AddisBiz listings are ingested by a separate `crawler` binary. It is **manual and
+opt-in**: the API never calls it, nothing schedules it, and plain
+`docker compose up` does not start it. Run **one crawler process per source**; a
+Postgres advisory lock enforces this, and a second process exits with status 1.
+
+`run` and `reindex` apply migrations in-process. `status`, `retry`, and `reindex`
+build only the runtime they need, so they work without the full write path.
+
+### First run
+
+From `server/`:
+
+```bash
+make docker-up
+# or: docker compose up -d postgres typesense
+
+export DATABASE_URL="postgres://hubel:dev-only-password@localhost:5432/hubel?sslmode=disable"
+export TYPESENSE_URL="http://localhost:8108"
+export TYPESENSE_API_KEY="dev-xyz123"
+export CRAWLER_CONTACT_URL="https://hubel.example/bot"   # your real contact page or address
+
+# Required once before the first limited run: refreshes the collection so
+# nullable tin, data_source, and sources are supported.
+make typesense-init
+```
+
+`CRAWLER_CONTACT_URL` is required by `run` and is appended to the
+`HubelBot/1.0` user agent, so use a real contact before touching the live site.
+
+Start with a dry run:
+
+```bash
+make crawler-dry
+# equivalent to:
+go run ./cmd/crawler run --source addisbiz --dry-run --max-details 20
+```
+
+A dry run fetches and parses pages and prints one JSON record per line. It writes
+no crawl state and publishes or indexes nothing: no run, work item, usage row,
+business, or search document. Review names, phones, categories, and websites in
+the output.
+
+Then do a limited real run:
+
+```bash
+go run ./cmd/crawler run --source addisbiz --max-details 200
+# or cap HTTP attempts instead:
+go run ./cmd/crawler run --source addisbiz --max-requests 500
+```
+
+A limited run uses the real write path (publish plus Typesense indexing), so check
+API reads, search results, and claim creation before running the full directory.
+
+Watch progress with:
+
+```bash
+make crawler-status
+# equivalent to:
+go run ./cmd/crawler status --source addisbiz --json
+```
+
+### Pause and resume
+
+Send `SIGINT` or `SIGTERM` (`Ctrl-C`, `docker stop`). The crawler finishes the
+current item, marks the run `paused`, releases the advisory lock, and exits 0.
+Find the run id in `status` output, then resume:
+
+```bash
+go run ./cmd/crawler run --source addisbiz --resume <run-id>
+```
+
+A source may have only one incomplete (`running` or `paused`) run. If `run`
+reports an incomplete run, resume that id instead of starting another; start a
+fresh run only when no run for the source is running or paused.
+
+### Retry failed items
+
+```bash
+go run ./cmd/crawler retry --source addisbiz              # latest run
+go run ./cmd/crawler retry --source addisbiz --run <id>   # specific run
+```
+
+`retry` resets the run's `failed` work items back to `queued`. Resume the run to
+process them.
+
+### Reindex
+
+```bash
+go run ./cmd/crawler reindex --source addisbiz
+go run ./cmd/crawler reindex --source addisbiz --limit 1000
+```
+
+`reindex` rebuilds Typesense documents from Postgres source records. Use it after
+Typesense errors or drift; it does not fetch AddisBiz.
+
+### Daily request budget
+
+`CRAWLER_DAILY_REQUEST_BUDGET` defaults to **100,000 requests per UTC calendar
+day**. Every HTTP attempt counts, including retries, and the count is tracked in
+`crawl_usage`, so a resumed run continues the same day's total. When the cap is
+reached the run pauses cleanly and can continue after the next UTC day starts.
+
+`CRAWLER_ENABLED=false` is the kill switch: `run` marks the run `paused` and exits
+without fetching.
+
+### Robots, rate, and terms
+
+- **User agent:** `HubelBot/1.0 (+<CRAWLER_CONTACT_URL>)` on every request. Never
+  impersonate a browser.
+- **Rate:** one in-flight request per process, with a minimum start interval of
+  `CRAWLER_MIN_INTERVAL` (default `1s`). Default concurrency is 1; do not raise it
+  without a clean full run.
+- **Robots:** fetch and cache `robots.txt` at startup, skip paths disallowed for
+  our user agent, and stop the run if the whole site becomes disallowed.
+- **AI-training agents:** AddisBiz robots allows `*` for search/reference
+  (`search=yes, ai-train=no, use=reference`) and disallows AI-training crawlers by
+  name (for example `ClaudeBot`, `GPTBot`, `anthropic-ai`, `Claude-Web`). Use the
+  `HubelBot` identity only; never send an AI-training user agent.
+- **Terms:** read public pages only. If the site operator objects, stop the run.
+- **Failures:** 404/410 items are skipped. 401/403 and repeated 403/429 responses
+  count as blocked; five consecutive blocked responses, or more than 50% errors in
+  the last 50 requests, pause outbound requests for an hour by default. Wait rather
+  than lowering the interval and retrying immediately.
+
+### Crash recovery and leases
+
+A `SIGKILL`, OOM, or reboot can leave work items `running`. On every `run` or
+`--resume` startup the crawler resets `running` items older than
+`CRAWLER_LEASE_TIMEOUT` (default `15m`) back to `queued`. A live worker heartbeats,
+so its item is not stolen. The advisory lock is released when the process dies.
+No manual cleanup is needed: just resume the run.
+
+### Running in Docker
+
+The compose `crawler` service is gated behind a profile, so it is never part of a
+plain `docker compose up`:
+
+```bash
+docker compose --profile crawler up crawler
+```
+
+The service runs `run --source addisbiz` and already sets `DATABASE_URL`,
+`TYPESENSE_URL`, `TYPESENSE_API_KEY`, `CRAWLER_CONTACT_URL`,
+`CRAWLER_ENABLED`, and `CRAWLER_DAILY_REQUEST_BUDGET` for local development.
+Replace the placeholder contact URL before a real crawl. Because there is one
+crawler process per source, use a separate service (or one-off container) per
+source, and use `docker compose --profile crawler run --rm crawler /crawler ...`
+for status, retry, or reindex. There is no cron in v1; systemd or a one-off
+container is enough.
+
+### Monthly rerun
+
+The monthly rerun is **manual**. There is no cron or scheduler. A rerun updates
+names, phones, and websites and adds new listings; it does not remove listings
+that have disappeared. Keep the `crawl_runs` rows as the audit trail for what was
+fetched and when.
 
 ---
 

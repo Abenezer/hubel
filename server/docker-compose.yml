@@ -58,6 +58,24 @@ services:
           path: ./
           target: /app
 
+  crawler:
+    build: .
+    command: ["/crawler", "run", "--source", "addisbiz"]
+    profiles: ["crawler"]
+    environment:
+      DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
+      TYPESENSE_URL: http://typesense:8108
+      TYPESENSE_API_KEY: dev-xyz123
+      CRAWLER_CONTACT_URL: https://hubel.example/bot
+      CRAWLER_ENABLED: "true"
+      CRAWLER_DAILY_REQUEST_BUDGET: "100000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      typesense:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   typesense-data:

@@ -10,14 +10,16 @@ RUN go mod download
 # Copy source code
 COPY . .
 
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o api ./cmd/api
+# Build the binaries
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o api ./cmd/api \
+ && CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o crawler ./cmd/crawler
 
 # Runtime stage
 FROM gcr.io/distroless/static:nonroot
 
-# Copy the binary from builder stage
+# Copy the binaries from builder stage
 COPY --from=builder /build/api /api
+COPY --from=builder /build/crawler /crawler
 
 # Expose port
 EXPOSE 3000

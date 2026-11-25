@@ -8,10 +8,11 @@ DOCKER_COMPOSE  ?= docker compose
 
 BIN_DIR := bin
 API_BIN := $(BIN_DIR)/api
+CRAWLER_BIN := $(BIN_DIR)/crawler
 
 MIGRATIONS_DIR := internal/database/migrations
 
-.PHONY: all build run test test-cover test-integration test-contract bench \
+.PHONY: all build build-crawler run crawler-dry crawler-status test test-cover test-integration test-contract bench \
 	fmt lint sqlc migrate-up migrate-down seed typesense-init docker-up docker-down
 
 all: build
@@ -20,8 +21,18 @@ build:
 	@mkdir -p $(BIN_DIR)
 	$(GO) build -o $(API_BIN) ./cmd/api
 
+build-crawler:
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -o $(CRAWLER_BIN) ./cmd/crawler
+
 run:
 	$(GO) run ./cmd/api/main.go
+
+crawler-dry:
+	$(GO) run ./cmd/crawler run --source addisbiz --dry-run --max-details 20
+
+crawler-status:
+	$(GO) run ./cmd/crawler status --source addisbiz --json
 
 test:
 	$(GO) test ./...
