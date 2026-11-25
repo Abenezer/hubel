@@ -13,6 +13,7 @@ import (
 type Querier interface {
 	AddUsage(ctx context.Context, arg AddUsageParams) error
 	BulkCreateBusinesses(ctx context.Context, arg []BulkCreateBusinessesParams) (int64, error)
+	ClaimFetchJob(ctx context.Context) (ClaimFetchJobRow, error)
 	ClaimWork(ctx context.Context, runID pgtype.UUID) (ClaimWorkRow, error)
 	ClearBusinessContactPhone(ctx context.Context, id pgtype.UUID) error
 	ClearBusinessWebsite(ctx context.Context, id pgtype.UUID) error
@@ -20,6 +21,7 @@ type Querier interface {
 	CompleteWorkItem(ctx context.Context, arg CompleteWorkItemParams) (pgtype.Text, error)
 	CountBusinessPhones(ctx context.Context, businessID pgtype.UUID) (int64, error)
 	CountBusinesses(ctx context.Context, arg CountBusinessesParams) (int64, error)
+	CountProbesByStatus(ctx context.Context) ([]CountProbesByStatusRow, error)
 	CreateBusiness(ctx context.Context, arg CreateBusinessParams) (Business, error)
 	CreateMembership(ctx context.Context, arg CreateMembershipParams) (Membership, error)
 	CreateMembershipClaim(ctx context.Context, arg CreateMembershipClaimParams) (MembershipClaim, error)
@@ -28,10 +30,13 @@ type Querier interface {
 	DeleteBusinessCategoriesBySource(ctx context.Context, arg DeleteBusinessCategoriesBySourceParams) error
 	DeleteBusinessPhonesBySource(ctx context.Context, arg DeleteBusinessPhonesBySourceParams) error
 	DeleteFieldProvenance(ctx context.Context, arg DeleteFieldProvenanceParams) error
+	DeleteManagers(ctx context.Context, businessID pgtype.UUID) error
 	DeleteMembership(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipClaim(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
 	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
+	EnqueueDueTINs(ctx context.Context) (int64, error)
+	EnqueueFetchJob(ctx context.Context, arg EnqueueFetchJobParams) error
 	EnsureOwnerPhone(ctx context.Context, businessID pgtype.UUID) error
 	FindBusinessBySourceTIN(ctx context.Context, tin string) (FindBusinessBySourceTINRow, error)
 	FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error)
@@ -39,11 +44,17 @@ type Querier interface {
 	FindDomainCandidates(ctx context.Context, arg FindDomainCandidatesParams) ([]FindDomainCandidatesRow, error)
 	FindNameCandidates(ctx context.Context, arg FindNameCandidatesParams) ([]FindNameCandidatesRow, error)
 	FindPhoneCandidates(ctx context.Context, arg FindPhoneCandidatesParams) ([]FindPhoneCandidatesRow, error)
+	FinishFetchJob(ctx context.Context, arg FinishFetchJobParams) error
 	GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business, error)
 	GetBusinessByTIN(ctx context.Context, tin pgtype.Text) (Business, error)
+	GetBusinessClaimState(ctx context.Context, businessID pgtype.UUID) (GetBusinessClaimStateRow, error)
 	GetBusinessQualityState(ctx context.Context, id pgtype.UUID) (GetBusinessQualityStateRow, error)
 	GetContactPhoneForPreservation(ctx context.Context, id pgtype.UUID) (GetContactPhoneForPreservationRow, error)
+	GetEtradeState(ctx context.Context) (GetEtradeStateRow, error)
 	GetFieldProvenanceSource(ctx context.Context, arg GetFieldProvenanceSourceParams) (string, error)
+	GetLegalConditions(ctx context.Context) ([]GetLegalConditionsRow, error)
+	GetLicensesByBusiness(ctx context.Context, businessID pgtype.UUID) ([]BusinessLicense, error)
+	GetManagersByBusiness(ctx context.Context, businessID pgtype.UUID) ([]BusinessManager, error)
 	GetMatchCandidate(ctx context.Context, arg GetMatchCandidateParams) (GetMatchCandidateRow, error)
 	GetMembershipByBusinessAndUser(ctx context.Context, arg GetMembershipByBusinessAndUserParams) (Membership, error)
 	GetMembershipByID(ctx context.Context, id pgtype.UUID) (Membership, error)
@@ -54,6 +65,10 @@ type Querier interface {
 	GetMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) ([]Membership, error)
 	GetMembershipsByBusinessAndRole(ctx context.Context, arg GetMembershipsByBusinessAndRoleParams) ([]Membership, error)
 	GetMembershipsByUser(ctx context.Context, userID string) ([]Membership, error)
+	// Etrade source-local queries. Shared publishing (source records, identity,
+	// field authority, conflicts) lives in queries/ingestion.sql and is not
+	// duplicated here.
+	GetProbe(ctx context.Context, tin string) (EtradeTinProbe, error)
 	GetProfileByBusinessID(ctx context.Context, businessID pgtype.UUID) (Profile, error)
 	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
 	GetRun(ctx context.Context, id pgtype.UUID) (GetRunRow, error)
@@ -66,21 +81,29 @@ type Querier interface {
 	InsertBusinessPhone(ctx context.Context, arg InsertBusinessPhoneParams) error
 	InsertIngestedBusiness(ctx context.Context, arg InsertIngestedBusinessParams) (pgtype.UUID, error)
 	InsertLegacyBusinessPhone(ctx context.Context, arg InsertLegacyBusinessPhoneParams) (int64, error)
+	InsertManager(ctx context.Context, arg InsertManagerParams) error
 	InsertMatchCandidate(ctx context.Context, arg InsertMatchCandidateParams) (int64, error)
 	InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) error
 	LegacyPhoneRowExists(ctx context.Context, arg LegacyPhoneRowExistsParams) (bool, error)
 	ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListBusinessSourcesRow, error)
 	ListBusinesses(ctx context.Context, arg ListBusinessesParams) ([]Business, error)
+	ListEtradeBusinesses(ctx context.Context, arg ListEtradeBusinessesParams) ([]pgtype.UUID, error)
+	ListRanges(ctx context.Context) ([]ListRangesRow, error)
+	ListRecentProbeErrors(ctx context.Context, limitCount int32) ([]ListRecentProbeErrorsRow, error)
+	ListSourceRecordsByTIN(ctx context.Context, tin pgtype.Text) ([]BusinessSourceRecord, error)
 	ListSourceRegistry(ctx context.Context) ([]ListSourceRegistryRow, error)
 	LockBusiness(ctx context.Context, id pgtype.UUID) (LockBusinessRow, error)
 	MarkRun(ctx context.Context, arg MarkRunParams) error
+	NextRange(ctx context.Context) (NextRangeRow, error)
 	ReclaimStale(ctx context.Context, arg ReclaimStaleParams) (int64, error)
+	RecordSurveySample(ctx context.Context, arg RecordSurveySampleParams) error
 	ReleaseAdvisoryLock(ctx context.Context, source string) (bool, error)
 	ResetFailed(ctx context.Context, arg ResetFailedParams) (int64, error)
 	ResolveSource(ctx context.Context, source string) (ResolveSourceRow, error)
 	ResumeRun(ctx context.Context, arg ResumeRunParams) (ResumeRunRow, error)
 	RevokeMembershipClaim(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)
 	RunCounters(ctx context.Context, id pgtype.UUID) (RunCountersRow, error)
+	SeedRange(ctx context.Context, arg SeedRangeParams) error
 	SeedWork(ctx context.Context, arg SeedWorkParams) error
 	SelectPrimaryPhone(ctx context.Context, businessID pgtype.UUID) (SelectPrimaryPhoneRow, error)
 	SetBusinessNormalizedName(ctx context.Context, arg SetBusinessNormalizedNameParams) error
@@ -92,15 +115,19 @@ type Querier interface {
 	UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) (Business, error)
 	UpdateBusinessContactPhone(ctx context.Context, arg UpdateBusinessContactPhoneParams) error
 	UpdateBusinessQualityFlags(ctx context.Context, arg UpdateBusinessQualityFlagsParams) error
+	UpdateEtradeState(ctx context.Context, arg UpdateEtradeStateParams) error
 	UpdateMatchCandidate(ctx context.Context, arg UpdateMatchCandidateParams) error
 	UpdateMembershipClaimStatus(ctx context.Context, arg UpdateMembershipClaimStatusParams) (MembershipClaim, error)
 	UpdateMembershipRole(ctx context.Context, arg UpdateMembershipRoleParams) (Membership, error)
 	UpdateProfileCompletion(ctx context.Context, arg UpdateProfileCompletionParams) (Profile, error)
 	UpdateProfilePublishStatus(ctx context.Context, arg UpdateProfilePublishStatusParams) (Profile, error)
+	UpdateRange(ctx context.Context, arg UpdateRangeParams) error
 	UpdateRunCounters(ctx context.Context, arg UpdateRunCountersParams) error
 	UpsertBusinessSource(ctx context.Context, arg UpsertBusinessSourceParams) error
 	UpsertFieldProvenance(ctx context.Context, arg UpsertFieldProvenanceParams) error
+	UpsertLicense(ctx context.Context, arg UpsertLicenseParams) (pgtype.UUID, error)
 	UpsertOwnerClaimSource(ctx context.Context, businessID pgtype.UUID) error
+	UpsertProbe(ctx context.Context, arg UpsertProbeParams) error
 	UpsertProfile(ctx context.Context, arg UpsertProfileParams) (Profile, error)
 	UpsertSourceRecord(ctx context.Context, arg UpsertSourceRecordParams) (UpsertSourceRecordRow, error)
 	Usage(ctx context.Context, arg UsageParams) (int64, error)

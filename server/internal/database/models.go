@@ -68,6 +68,41 @@ type BusinessFieldProvenance struct {
 	ChosenAt       pgtype.Timestamptz `json:"chosen_at"`
 }
 
+type BusinessLicense struct {
+	ID                pgtype.UUID        `json:"id"`
+	BusinessID        pgtype.UUID        `json:"business_id"`
+	MainGuid          pgtype.UUID        `json:"main_guid"`
+	LicenseNumber     pgtype.Text        `json:"license_number"`
+	TradeName         pgtype.Text        `json:"trade_name"`
+	Status            pgtype.Int4        `json:"status"`
+	StatusDescription pgtype.Text        `json:"status_description"`
+	Capital           pgtype.Numeric     `json:"capital"`
+	Region            pgtype.Text        `json:"region"`
+	Zone              pgtype.Text        `json:"zone"`
+	Woreda            pgtype.Text        `json:"woreda"`
+	Kebele            pgtype.Text        `json:"kebele"`
+	HouseNo           pgtype.Text        `json:"house_no"`
+	MobilePhone       pgtype.Text        `json:"mobile_phone"`
+	RegularPhone      pgtype.Text        `json:"regular_phone"`
+	RenewedFrom       pgtype.Date        `json:"renewed_from"`
+	RenewedTo         pgtype.Date        `json:"renewed_to"`
+	CancellationDate  pgtype.Date        `json:"cancellation_date"`
+	ActivityGroups    []byte             `json:"activity_groups"`
+	DetailFetchedAt   pgtype.Timestamptz `json:"detail_fetched_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type BusinessManager struct {
+	ID         pgtype.UUID        `json:"id"`
+	BusinessID pgtype.UUID        `json:"business_id"`
+	Position   pgtype.Text        `json:"position"`
+	Name       pgtype.Text        `json:"name"`
+	NameEn     pgtype.Text        `json:"name_en"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
 type BusinessMatchCandidate struct {
 	ID          int64              `json:"id"`
 	LeftSource  string             `json:"left_source"`
@@ -177,6 +212,69 @@ type CrawlWork struct {
 	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
 	StartedAt      pgtype.Timestamptz `json:"started_at"`
 	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+}
+
+type EtradeCrawlRange struct {
+	ID                pgtype.UUID        `json:"id"`
+	Name              string             `json:"name"`
+	StartTin          int64              `json:"start_tin"`
+	EndTin            int64              `json:"end_tin"`
+	LastTin           int64              `json:"last_tin"`
+	Priority          int32              `json:"priority"`
+	Status            string             `json:"status"`
+	ConsecutiveAbsent int32              `json:"consecutive_absent"`
+	ProbeCount        int64              `json:"probe_count"`
+	HitCount          int64              `json:"hit_count"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type EtradeCrawlState struct {
+	ID         int16              `json:"id"`
+	Mode       pgtype.Text        `json:"mode"`
+	LastSeen   pgtype.Timestamptz `json:"last_seen"`
+	CurrentTin pgtype.Text        `json:"current_tin"`
+	Note       pgtype.Text        `json:"note"`
+}
+
+type EtradeSurveySample struct {
+	ID         int64              `json:"id"`
+	BlockStart int64              `json:"block_start"`
+	Tin        string             `json:"tin"`
+	HttpStatus pgtype.Int4        `json:"http_status"`
+	Hit        bool               `json:"hit"`
+	SampledAt  pgtype.Timestamptz `json:"sampled_at"`
+}
+
+type EtradeTinFetchJob struct {
+	Tin         string             `json:"tin"`
+	Priority    int32              `json:"priority"`
+	Status      string             `json:"status"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	FinishedAt  pgtype.Timestamptz `json:"finished_at"`
+	Attempts    int32              `json:"attempts"`
+	LastError   pgtype.Text        `json:"last_error"`
+}
+
+type EtradeTinProbe struct {
+	Tin            string             `json:"tin"`
+	Status         string             `json:"status"`
+	Attempts       int32              `json:"attempts"`
+	LastHttpStatus pgtype.Int4        `json:"last_http_status"`
+	LastError      pgtype.Text        `json:"last_error"`
+	FirstAttemptAt pgtype.Timestamptz `json:"first_attempt_at"`
+	LastAttemptAt  pgtype.Timestamptz `json:"last_attempt_at"`
+	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
+	FetchedAt      pgtype.Timestamptz `json:"fetched_at"`
+	QualityFlags   []byte             `json:"quality_flags"`
+}
+
+type LegalCondition struct {
+	Code         string             `json:"code"`
+	BusinessType pgtype.Text        `json:"business_type"`
+	Description  pgtype.Text        `json:"description"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Membership struct {
