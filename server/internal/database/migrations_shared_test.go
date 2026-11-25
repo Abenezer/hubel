@@ -1,0 +1,272 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+)
+
+// newSharedTestPool starts a PostgreSQL container and returns a connection pool.
+// Migrations are not applied; callers choose when to run them.
+func newSharedTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	if testing.Short() {
+		t.Skip("skipping database test in short mode")
+	}
+
+	ctx := context.Background()
+
+	pgContainer, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	require.NoError(t, err, "failed to start PostgreSQL container")
+	t.Cleanup(func() {
+		if err := pgContainer.Terminate(context.Background()); err != nil {
+			t.Logf("failed to terminate PostgreSQL container: %v", err)
+		}
+	})
+
+	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err, "failed to get connection string")
+
+	pool, err := NewDatabase(connStr, Config{
+		MaxOpenConns:    5,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: 5 * time.Minute,
+	})
+	require.NoError(t, err, "failed to connect to database")
+	t.Cleanup(pool.Close)
+
+	return pool
+}
+
+// newMigratedSharedPool starts a container and applies every embedded migration.
+func newMigratedSharedPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	pool := newSharedTestPool(t)
+	require.NoError(t, RunMigrations(pool), "failed to run migrations")
+	return pool
+}
+
+// gooseDB opens a database/sql connection suitable for driving goose directly.
+func gooseDB(t *testing.T, pool *pgxpool.Pool) *sql.DB {
+	t.Helper()
+
+	sqlDB := stdlib.OpenDB(*pool.Config().ConnConfig)
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+	})
+
+	goose.SetBaseFS(migrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	return sqlDB
+}
+
+func TestSharedIngestionSchema(t *testing.T) {
+	pool := newMigratedSharedPool(t)
+	ctx := context.Background()
+
+	tables := []string{
+		"source_registry",
+		"business_sources",
+		"business_phones",
+		"business_categories",
+		"business_source_records",
+		"business_match_candidates",
+		"business_field_provenance",
+		"business_conflicts",
+		"business_merges",
+		"crawl_runs",
+		"crawl_work",
+		"crawl_usage",
+	}
+
+	for _, table := range tables {
+		var resolved *string
+		err := pool.QueryRow(ctx, "SELECT to_regclass($1)::text", "public."+table).Scan(&resolved)
+		require.NoError(t, err, "to_regclass failed for %s", table)
+		require.NotNil(t, resolved, "table %s should exist", table)
+	}
+
+	rows, err := pool.Query(ctx, "SELECT source, trust_rank FROM source_registry ORDER BY trust_rank")
+	require.NoError(t, err)
+	defer rows.Close()
+
+	type registrySeed struct {
+		source string
+		rank   int
+	}
+	var got []registrySeed
+	for rows.Next() {
+		var seed registrySeed
+		require.NoError(t, rows.Scan(&seed.source, &seed.rank))
+		got = append(got, seed)
+	}
+	require.NoError(t, rows.Err())
+
+	assert.Equal(t, []registrySeed{
+		{"owner", 10},
+		{"etrade", 20},
+		{"manual", 30},
+		{"addisbiz", 40},
+		{"unknown", 50},
+	}, got)
+}
+
+func TestSharedIngestionBusinessRelaxations(t *testing.T) {
+	pool := newMigratedSharedPool(t)
+	ctx := context.Background()
+
+	// Directory-style rows need no TIN, registration date, or contact method.
+	_, err := pool.Exec(ctx, `INSERT INTO businesses (registered_name, business_type, operational_status)
+		VALUES ('Directory One', 'other', 'unknown')`)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `INSERT INTO businesses (registered_name, business_type, operational_status)
+		VALUES ('Directory Two', 'other', 'unknown')`)
+	require.NoError(t, err)
+
+	var address string
+	var registrationDate *time.Time
+	var tin *string
+	err = pool.QueryRow(ctx, `SELECT address, registration_date, tin FROM businesses WHERE registered_name = 'Directory One'`).
+		Scan(&address, &registrationDate, &tin)
+	require.NoError(t, err)
+	assert.Equal(t, "", address)
+	assert.Nil(t, registrationDate)
+	assert.Nil(t, tin)
+
+	// A TIN remains unique across live rows but is optional.
+	_, err = pool.Exec(ctx, `INSERT INTO businesses (tin, registered_name, business_type, operational_status, registration_date)
+		VALUES ('1234567890', 'Tin One', 'other', 'unknown', CURRENT_DATE)`)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `INSERT INTO businesses (tin, registered_name, business_type, operational_status, registration_date)
+		VALUES ('1234567890', 'Tin Two', 'other', 'unknown', CURRENT_DATE)`)
+	require.Error(t, err, "duplicate TIN should violate the unique index")
+
+	// data_source accepts exactly the known origins.
+	for _, source := range []string{"manual", "addisbiz", "etrade"} {
+		_, err = pool.Exec(ctx, `INSERT INTO businesses (registered_name, business_type, operational_status, data_source)
+			VALUES ($1, 'other', 'unknown', $2)`, "Source "+source, source)
+		require.NoError(t, err, "data_source %q should be accepted", source)
+	}
+
+	_, err = pool.Exec(ctx, `INSERT INTO businesses (registered_name, business_type, operational_status, data_source)
+		VALUES ('Source Other', 'other', 'unknown', 'other')`)
+	require.Error(t, err, "data_source 'other' should be rejected")
+
+	// Widen/narrowed columns match the shared ingestion contract.
+	var phoneLength int
+	err = pool.QueryRow(ctx, `SELECT character_maximum_length FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'businesses' AND column_name = 'contact_phone'`).Scan(&phoneLength)
+	require.NoError(t, err)
+	assert.Equal(t, 50, phoneLength)
+
+	for _, column := range []string{"registered_name", "trade_name", "registered_name_am"} {
+		var length int
+		err = pool.QueryRow(ctx, `SELECT character_maximum_length FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'businesses' AND column_name = $1`, column).Scan(&length)
+		require.NoError(t, err, "column %s should exist", column)
+		assert.Equal(t, 512, length, "column %s should be varchar(512)", column)
+	}
+
+	var sourceRegNoLength int
+	err = pool.QueryRow(ctx, `SELECT character_maximum_length FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'businesses' AND column_name = 'source_reg_no'`).Scan(&sourceRegNoLength)
+	require.NoError(t, err)
+	assert.Equal(t, 100, sourceRegNoLength)
+
+	var numericPrecision, numericScale int
+	err = pool.QueryRow(ctx, `SELECT numeric_precision, numeric_scale FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'businesses' AND column_name = 'paid_up_capital'`).
+		Scan(&numericPrecision, &numericScale)
+	require.NoError(t, err)
+	assert.Equal(t, 18, numericPrecision)
+	assert.Equal(t, 2, numericScale)
+
+	// The remaining shared columns exist.
+	for _, column := range []string{
+		"website", "source_synced_at", "quality_flags", "merged_into", "normalized_name",
+	} {
+		var exists bool
+		err = pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'businesses' AND column_name = $1
+		)`, column).Scan(&exists)
+		require.NoError(t, err)
+		assert.True(t, exists, "column %s should exist", column)
+	}
+}
+
+func TestSharedMigrationsUpDown(t *testing.T) {
+	pool := newSharedTestPool(t)
+	sqlDB := gooseDB(t, pool)
+
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "initial Up should succeed")
+	require.NoError(t, goose.DownTo(sqlDB, "migrations", 0), "DownTo(0) should succeed")
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "second Up should succeed")
+
+	var count int
+	err := pool.QueryRow(context.Background(), "SELECT count(*) FROM source_registry").Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 5, count, "source_registry should have five seed rows after the second Up")
+}
+
+func TestSharedIngestionBackfill(t *testing.T) {
+	pool := newSharedTestPool(t)
+	sqlDB := gooseDB(t, pool)
+	ctx := context.Background()
+
+	require.NoError(t, goose.UpTo(sqlDB, "migrations", 4), "pre-shared migrations should apply")
+
+	var businessID string
+	err := pool.QueryRow(ctx, `INSERT INTO businesses
+		(tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone)
+		VALUES ('9876543210', '  MiXeD NaMe  ', 'MiXeD Trade', 'private_limited_company', 'active', CURRENT_DATE, 'Addis Ababa', '+251911234567')
+		RETURNING id::text`).Scan(&businessID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `INSERT INTO memberships (business_id, user_id, role) VALUES ($1, 'owner-user', 'owner')`, businessID)
+	require.NoError(t, err)
+
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "shared migration should apply over existing rows")
+
+	var normalizedName string
+	err = pool.QueryRow(ctx, `SELECT normalized_name FROM businesses WHERE id = $1`, businessID).Scan(&normalizedName)
+	require.NoError(t, err)
+	assert.Equal(t, "  mixed name  ", normalizedName)
+
+	var sourceCount int
+	err = pool.QueryRow(ctx, `SELECT count(*) FROM business_sources WHERE business_id = $1`, businessID).Scan(&sourceCount)
+	require.NoError(t, err)
+	assert.Equal(t, 2, sourceCount, "existing business should get manual and owner links")
+
+	var ownerRank int
+	var ownerMethod string
+	err = pool.QueryRow(ctx, `SELECT trust_rank_at_link, link_method FROM business_sources
+		WHERE business_id = $1 AND source = 'owner'`, businessID).Scan(&ownerRank, &ownerMethod)
+	require.NoError(t, err)
+	assert.Equal(t, 10, ownerRank)
+	assert.Equal(t, "claim", ownerMethod)
+}
