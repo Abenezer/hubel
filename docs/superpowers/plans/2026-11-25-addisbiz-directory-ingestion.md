@@ -838,7 +838,7 @@ func TestPublishIsIdempotent(t *testing.T) {
 func TestPublishReviewsPhoneAndName(t *testing.T) // exact phone + name >=0.85 + city = 0.80 -> separate business + pending candidate
 func TestPublishLinksOnPhoneDomainAndName(t *testing.T) // phone + domain + name >=0.85 -> same business
 func TestPublishDoesNotAutoLinkTwoGovernmentRecords(t *testing.T) // both sources etrade -> review/new, never auto-link
-func TestPublishDoesNotLinkOnNameAlone(t *testing.T) // -> new business + pending candidate
+func TestPublishDoesNotLinkOnNameAlone(t *testing.T) // -> new business, no candidate (below review)
 func TestPublishMiddleBandCreatesReviewCandidate(t *testing.T)
 func TestPublishLinksExactTIN(t *testing.T)
 func TestPublishInvalidEmptyName(t *testing.T) // source record invalid, no business
@@ -916,11 +916,13 @@ The field matrix is the design §10.6 table. The hard rule on top of it: a field
 
 ```go
 func TestEtradeRecordUpgradesDirectoryRow(t *testing.T) {
-    // seed an addisbiz AARAN HOTEL row; publish etrade record with TIN, legal name,
-    // trade name, registration date, active licence status
+    // seed an addisbiz AARAN HOTEL row with a website that matches the etrade record,
+    // so phone+domain+name crosses the auto-link threshold; publish etrade record with
+    // TIN, legal name, trade name, registration date, active licence status
     // expect: tin set, registered_name = legal name, trade_name = directory name
     // (etrade has no trade name), operational_status = active, 2 business_sources,
-    // provenance points legal fields at etrade
+    // provenance points legal fields at etrade.
+    // Note: phone+strong-name+city alone is 0.80 (Review), so the domain is deliberate.
 }
 
 func TestEtradeCreatesBusinessWithLegalFields(t *testing.T) {
