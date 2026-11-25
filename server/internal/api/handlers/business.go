@@ -95,6 +95,7 @@ type BusinessHandler struct {
 	validator      *validator.Validate
 	etrade         TINReader
 	lookupWait     time.Duration
+	workerTTL      time.Duration
 }
 
 // NewBusinessHandler creates a new BusinessHandler instance
@@ -136,6 +137,7 @@ func NewBusinessHandler(businessRepo business.BusinessRepository, businessSearch
 		businessRepo:   businessRepo,
 		businessSearch: businessSearch,
 		validator:      validate,
+		workerTTL:      2 * time.Minute,
 	}
 	for _, opt := range opts {
 		opt(handler)
@@ -283,14 +285,9 @@ func (h *BusinessHandler) GetByTIN(c *fiber.Ctx) error {
 			})
 		}
 		if detail != nil {
-			meta := LookupMeta{Cache: "hit", Source: detail.DataSource, SyncedAt: detail.SourceSyncedAt}
-			if probe, probeErr := h.etrade.GetProbe(c.Context(), tin); probeErr == nil && probe != nil && probe.Status == "partial" {
-				meta.Cache = "partial"
-				meta.MissingLicenseDetails = true
-				meta.NextAttemptAt = probe.NextAttemptAt
-			}
-			return c.JSON(fiber.Map{"data": detail, "meta": meta})
+			return h.registryHit(c, tin, detail)
 		}
+		return h.registryMiss(c, tin)
 	}
 
 	// Query database for business by TIN
@@ -333,6 +330,142 @@ func (h *BusinessHandler) GetByTIN(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"data": biz,
 	})
+}
+
+// registryHit returns the canonical business plus the lookup metadata.
+func (h *BusinessHandler) registryHit(c *fiber.Ctx, tin string, detail *business.Detail) error {
+	meta := LookupMeta{Cache: "hit", Source: detail.DataSource, SyncedAt: detail.SourceSyncedAt}
+	if probe, err := h.etrade.GetProbe(c.Context(), tin); err == nil && probe != nil && probe.Status == "partial" {
+		meta.Cache = "partial"
+		meta.MissingLicenseDetails = true
+		meta.NextAttemptAt = probe.NextAttemptAt
+	}
+	return c.JSON(fiber.Map{"data": detail, "meta": meta})
+}
+
+// registryMiss implements the cache-through policy: the default path stays
+// 404 (queueing when the worker is healthy), while ?wait=true polls briefly.
+func (h *BusinessHandler) registryMiss(c *fiber.Ctx, tin string) error {
+	ctx := c.Context()
+	now := time.Now().UTC()
+
+	probe, err := h.etrade.GetProbe(ctx, tin)
+	if err != nil {
+		log.Warn().Str("tin", tin).Err(err).Msg("Registry probe lookup failed")
+		probe = nil
+	}
+	healthy, err := h.etrade.WorkerHealthy(ctx, h.workerTTL)
+	if err != nil {
+		log.Warn().Str("tin", tin).Err(err).Msg("Registry worker health check failed")
+		healthy = false
+	}
+
+	if probe != nil && probe.Status == "absent" && probe.NextAttemptAt != nil && probe.NextAttemptAt.After(now) {
+		return h.registryMissResponse(c, http.StatusNotFound, "absent", false, probe)
+	}
+
+	if c.QueryBool("wait") && probe != nil &&
+		(probe.Status == "failed" || probe.Status == "skipped") &&
+		probe.NextAttemptAt != nil && probe.NextAttemptAt.After(now) {
+		return h.registryMissResponse(c, http.StatusUnprocessableEntity, "miss", false, probe)
+	}
+
+	if c.QueryBool("wait") && !healthy {
+		c.Set("Retry-After", "2")
+		return c.Status(http.StatusServiceUnavailable).JSON(ErrorResponse{
+			Type:     "https://hubel.dev/errors/service-unavailable",
+			Title:    "Registry Unavailable",
+			Status:   http.StatusServiceUnavailable,
+			Detail:   "The registry worker is not available; retry later",
+			Instance: c.Path(),
+		})
+	}
+
+	queued := false
+	if healthy {
+		if err := h.etrade.EnqueueFetch(ctx, tin); err != nil {
+			log.Warn().Str("tin", tin).Err(err).Msg("Registry fetch enqueue failed")
+		} else {
+			queued = true
+		}
+	}
+
+	if !c.QueryBool("wait") {
+		return h.registryMissResponse(c, http.StatusNotFound, "miss", queued, probe)
+	}
+	return h.waitForRegistry(c, tin)
+}
+
+func (h *BusinessHandler) registryMissResponse(c *fiber.Ctx, status int, cache string, queued bool, probe *business.RegistryProbe) error {
+	meta := LookupMeta{Cache: cache, FetchQueued: queued}
+	if probe != nil {
+		meta.NextAttemptAt = probe.NextAttemptAt
+	}
+
+	response := ErrorResponse{
+		Type:     "https://hubel.dev/errors/not-found",
+		Title:    "Business Not Found",
+		Status:   status,
+		Detail:   "No business found with the provided TIN",
+		Instance: c.Path(),
+	}
+	if status == http.StatusUnprocessableEntity {
+		response.Type = "https://hubel.dev/errors/unprocessable-entity"
+		response.Title = "Registry Fetch Failed"
+		response.Detail = "The registry could not fetch this TIN; retry after next_attempt_at"
+	}
+
+	return c.Status(status).JSON(fiber.Map{
+		"type":     response.Type,
+		"title":    response.Title,
+		"status":   response.Status,
+		"detail":   response.Detail,
+		"instance": response.Instance,
+		"meta":     meta,
+	})
+}
+
+// waitForRegistry polls Postgres, never the portal, for up to the configured
+// wait budget.
+func (h *BusinessHandler) waitForRegistry(c *fiber.Ctx, tin string) error {
+	wait := h.lookupWait
+	if wait <= 0 {
+		wait = 3 * time.Second
+	}
+
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.Context().Done():
+			return c.Context().Err()
+		case <-deadline.C:
+			c.Set("Retry-After", "2")
+			return c.Status(http.StatusAccepted).JSON(fiber.Map{
+				"status":              "fetching",
+				"tin":                 tin,
+				"retry_after_seconds": 2,
+			})
+		case <-ticker.C:
+			detail, err := h.etrade.GetDetail(c.Context(), tin)
+			if err != nil && !errors.Is(err, business.ErrNotFound) {
+				log.Error().Str("tin", tin).Err(err).Msg("Registry poll failed")
+				return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+					Type:     "https://hubel.dev/errors/internal-server-error",
+					Title:    "Internal Server Error",
+					Status:   http.StatusInternalServerError,
+					Detail:   "Failed to retrieve business information",
+					Instance: c.Path(),
+				})
+			}
+			if detail != nil {
+				return h.registryHit(c, tin, detail)
+			}
+		}
+	}
 }
 
 // SearchByName handles GET requests for business search by name

@@ -375,7 +375,53 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Business not found
+          description: |
+            Business not found. The default miss queues a priority fetch when
+            the crawler is healthy; the body carries `meta.cache` and
+            `meta.fetch_queued`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '202':
+          description: |
+            Only with `?wait=true`: the fetch is still queued or running after
+            the wait budget. Retry after the `Retry-After` header.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                example: '2'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, tin, retry_after_seconds]
+                properties:
+                  status:
+                    type: string
+                    enum: [fetching]
+                  tin:
+                    type: string
+                  retry_after_seconds:
+                    type: integer
+                    example: 2
+        '422':
+          description: |
+            Only with `?wait=true`: the last fetch failed or was skipped.
+            Retry after `meta.next_attempt_at`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Only with `?wait=true`: the registry worker is not available.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                example: '2'
           content:
             application/json:
               schema:
