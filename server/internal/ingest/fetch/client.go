@@ -59,6 +59,7 @@ type Config struct {
 type Client struct {
 	cfg        Config
 	httpClient *http.Client
+	transport  http.RoundTripper
 	now        func() time.Time
 	sleep      func(context.Context, time.Duration) error
 
@@ -113,9 +114,15 @@ func New(cfg Config) *Client {
 		httpClient.Timeout = cfg.Timeout
 	}
 
+	transport := httpClient.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+
 	return &Client{
 		cfg:        cfg,
 		httpClient: httpClient,
+		transport:  transport,
 		now:        now,
 		sleep:      sleep,
 		robots:     make(map[string][]robotsRule),
@@ -143,17 +150,15 @@ func (c *Client) Get(ctx context.Context, rawURL string) (ingest.Response, error
 		return resp, err
 	}
 
-	attempts := 0
+	logicalAttempts := 0
+	httpCalls := 0
 	for {
 		if err := c.waitPause(ctx); err != nil {
 			return resp, err
 		}
-		if err := c.pace(ctx); err != nil {
-			return resp, err
-		}
 
-		attempts++
-		result, err := c.doOnce(ctx, target)
+		logicalAttempts++
+		result, err := c.doOnce(ctx, target, &httpCalls)
 		if err != nil {
 			if ctx.Err() != nil {
 				return resp, ctx.Err()
@@ -168,67 +173,67 @@ func (c *Client) Get(ctx context.Context, rawURL string) (ingest.Response, error
 			}
 
 			c.record(true, false)
-			if isRetryableError(err) && attempts < c.cfg.MaxAttempts {
-				if sleepErr := c.sleep(ctx, c.retryDelay(attempts, 0)); sleepErr != nil {
+			if isRetryableError(err) && logicalAttempts < c.cfg.MaxAttempts {
+				if sleepErr := c.sleep(ctx, c.retryDelay(logicalAttempts, 0)); sleepErr != nil {
 					return resp, sleepErr
 				}
 				continue
 			}
-			return resp, fmt.Errorf("fetch %s after %d attempts: %v: %w", target, attempts, err, ingest.ErrTransient)
+			return resp, fmt.Errorf("fetch %s after %d HTTP attempts: %v: %w", target, httpCalls, err, ingest.ErrTransient)
 		}
 
-		if result.offsite != nil {
+		if result.redirect != nil {
 			c.record(true, false)
 			return resp, &permanentHTTPError{HTTPError: &ingest.HTTPError{
 				Code:     result.status,
 				URL:      result.finalURL,
-				Body:     "off-site redirect rejected",
-				Attempts: attempts,
+				Body:     result.redirect.reason,
+				Attempts: httpCalls,
 			}}
 		}
 
 		switch {
 		case result.status == http.StatusUnauthorized || result.status == http.StatusForbidden:
 			c.record(true, true)
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 
 		case result.status == http.StatusExpectationFailed:
 			c.record(true, true)
 			c.pauseFor(result.retryAfter)
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 
 		case result.status == http.StatusTooManyRequests:
 			c.record(true, true)
-			if attempts < c.cfg.MaxAttempts {
-				if sleepErr := c.sleep(ctx, c.retryDelay(attempts, result.retryAfter)); sleepErr != nil {
+			if logicalAttempts < c.cfg.MaxAttempts {
+				if sleepErr := c.sleep(ctx, c.retryDelay(logicalAttempts, result.retryAfter)); sleepErr != nil {
 					return resp, sleepErr
 				}
 				continue
 			}
 			c.pauseFor(result.retryAfter)
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 
 		case result.status >= 500 && result.status <= 599:
 			c.record(true, false)
-			if attempts < c.cfg.MaxAttempts {
-				if sleepErr := c.sleep(ctx, c.retryDelay(attempts, result.retryAfter)); sleepErr != nil {
+			if logicalAttempts < c.cfg.MaxAttempts {
+				if sleepErr := c.sleep(ctx, c.retryDelay(logicalAttempts, result.retryAfter)); sleepErr != nil {
 					return resp, sleepErr
 				}
 				continue
 			}
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 
 		case result.status == http.StatusNoContent || result.status == http.StatusNotFound || result.status == http.StatusGone:
 			c.record(false, false)
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 
 		case result.status >= 300 && result.status <= 399:
 			c.record(true, false)
-			return resp, &permanentHTTPError{HTTPError: c.httpError(result, attempts)}
+			return resp, &permanentHTTPError{HTTPError: c.httpError(result, httpCalls)}
 
 		case result.status >= 400 && result.status <= 499:
 			c.record(true, false)
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 
 		case result.status >= 200 && result.status <= 299:
 			c.record(false, false)
@@ -237,12 +242,12 @@ func (c *Client) Get(ctx context.Context, rawURL string) (ingest.Response, error
 				Body:        result.body,
 				ContentType: result.contentType,
 				FinalURL:    result.finalURL,
-				Attempts:    attempts,
+				Attempts:    httpCalls,
 			}, nil
 
 		default:
 			c.record(true, false)
-			return resp, c.httpError(result, attempts)
+			return resp, c.httpError(result, httpCalls)
 		}
 	}
 }
@@ -275,10 +280,27 @@ type attemptResult struct {
 	contentType string
 	finalURL    string
 	retryAfter  time.Duration
-	offsite     *offsiteRedirectError
+	redirect    *redirectRejection
 }
 
-func (c *Client) doOnce(ctx context.Context, target *url.URL) (attemptResult, error) {
+// pacingTransport applies the start-to-start interval and counts every actual
+// HTTP request, including each same-host redirect hop, at the transport
+// boundary. Requests issued by robots.txt use the unwrapped transport.
+type pacingTransport struct {
+	client *Client
+	base   http.RoundTripper
+	calls  *int
+}
+
+func (t *pacingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := t.client.pace(req.Context()); err != nil {
+		return nil, err
+	}
+	*t.calls = *t.calls + 1
+	return t.base.RoundTrip(req)
+}
+
+func (c *Client) doOnce(ctx context.Context, target *url.URL, httpCalls *int) (attemptResult, error) {
 	attemptCtx := ctx
 	if c.cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -295,28 +317,37 @@ func (c *Client) doOnce(ctx context.Context, target *url.URL) (attemptResult, er
 	req.Header.Set("Accept-Encoding", "gzip")
 
 	httpClient := *c.httpClient
+	httpClient.Transport = &pacingTransport{client: c, base: c.transport, calls: httpCalls}
 	httpClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		code := http.StatusMovedPermanently
+		if next.Response != nil {
+			code = next.Response.StatusCode
+		}
 		if len(via) >= maxRedirects {
-			return fmt.Errorf("fetch: stopped after %d redirects: %w", maxRedirects, ingest.ErrPermanent)
+			return &redirectRejection{
+				code:   code,
+				to:     next.URL.String(),
+				reason: fmt.Sprintf("stopped after %d redirects", maxRedirects),
+			}
 		}
 		if !sameHost(next.URL.Host, target.Host) {
-			code := http.StatusMovedPermanently
-			if next.Response != nil {
-				code = next.Response.StatusCode
+			return &redirectRejection{
+				code:   code,
+				to:     next.URL.String(),
+				reason: "off-site redirect rejected",
 			}
-			return &offsiteRedirectError{code: code, to: next.URL.String()}
 		}
 		return nil
 	}
 
 	httpResp, err := httpClient.Do(req)
 	if err != nil {
-		var offsite *offsiteRedirectError
-		if errors.As(err, &offsite) {
+		var redirect *redirectRejection
+		if errors.As(err, &redirect) {
 			return attemptResult{
-				status:   offsite.code,
-				finalURL: offsite.to,
-				offsite:  offsite,
+				status:   redirect.code,
+				finalURL: redirect.to,
+				redirect: redirect,
 			}, nil
 		}
 		return attemptResult{}, err
@@ -535,13 +566,17 @@ func sameHost(a, b string) bool {
 	return a == b
 }
 
-type offsiteRedirectError struct {
-	code int
-	to   string
+// redirectRejection reports a redirect the client refuses to follow. It is
+// surfaced as a permanent HTTPError carrying the redirect status code and the
+// true HTTP call count.
+type redirectRejection struct {
+	code   int
+	to     string
+	reason string
 }
 
-func (e *offsiteRedirectError) Error() string {
-	return fmt.Sprintf("off-site redirect to %s", e.to)
+func (e *redirectRejection) Error() string {
+	return fmt.Sprintf("%s: %s", e.reason, e.to)
 }
 
 // permanentHTTPError pairs an HTTP response with ErrPermanent for statuses that

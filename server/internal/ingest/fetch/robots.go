@@ -52,7 +52,9 @@ func parseRobots(r io.Reader) (*robotsFile, error) {
 		}
 		line = strings.TrimSpace(line)
 		if line == "" {
-			flush()
+			// RFC 9309 allows empty lines and comments between a group's
+			// user-agent lines and its rules, and between rules. A group ends
+			// only when the next user-agent line arrives or at EOF.
 			continue
 		}
 

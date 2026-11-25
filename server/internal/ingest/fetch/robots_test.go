@@ -149,6 +149,36 @@ func TestRobotsServerErrorIsTransient(t *testing.T) {
 	assert.Equal(t, int32(0), pageCalls.Load(), "page must not be fetched without robots policy")
 }
 
+func TestRobotsCommentsAndBlankLinesInsideGroup(t *testing.T) {
+	file := parseRobotsText(t, `
+User-agent: *
+# section comment
+
+Disallow: /admin
+
+# another comment
+Disallow: /private
+`)
+
+	assert.False(t, file.allowed("/admin", "hubelbot"), "rules after comments and blank lines must apply")
+	assert.False(t, file.allowed("/private", "hubelbot"), "blank lines between rules must not end the group")
+	assert.True(t, file.allowed("/public", "hubelbot"))
+}
+
+func TestRobotsMultipleUserAgentsSeparatedByComment(t *testing.T) {
+	file := parseRobotsText(t, `
+User-agent: AlphaBot
+# shared policy
+User-agent: HubelBot
+
+Disallow: /shared
+`)
+
+	assert.False(t, file.allowed("/shared", "alphabot"), "both user-agent lines belong to one group")
+	assert.False(t, file.allowed("/shared", "hubelbot"))
+	assert.True(t, file.allowed("/shared", "otherbot"), "no wildcard group applies")
+}
+
 func TestRobotsFetchedOncePerHost(t *testing.T) {
 	var robotsCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

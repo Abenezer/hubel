@@ -94,12 +94,17 @@ func gzipBody(t *testing.T, body string) []byte {
 }
 
 func containsDuration(values []time.Duration, want time.Duration) bool {
+	return countDuration(values, want) > 0
+}
+
+func countDuration(values []time.Duration, want time.Duration) int {
+	count := 0
 	for _, v := range values {
 		if v == want {
-			return true
+			count++
 		}
 	}
-	return false
+	return count
 }
 
 func TestSendsHonestUserAgentAndAcceptsGzip(t *testing.T) {
@@ -319,6 +324,65 @@ func TestNonHTMLIsReturnedForCallerToReject(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, payload, string(resp.Body))
 	assert.Contains(t, resp.ContentType, "application/json")
+}
+
+func TestSameHostRedirectCountsAttemptsAndPaces(t *testing.T) {
+	var startCalls, finalCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/robots.txt":
+			http.NotFound(w, r)
+		case "/start":
+			startCalls.Add(1)
+			http.Redirect(w, r, "/final", http.StatusMovedPermanently)
+		case "/final":
+			finalCalls.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html>ok</html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, clock := newTestClient(t, srv, func(cfg *Config) {
+		cfg.MinInterval = 3 * time.Second
+	})
+
+	resp, err := client.Get(context.Background(), srv.URL+"/start")
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, resp.Attempts, "redirect hop must count as an HTTP attempt")
+	assert.Equal(t, int32(1), startCalls.Load())
+	assert.Equal(t, int32(1), finalCalls.Load())
+	// One pacing sleep precedes /start (after robots.txt) and one precedes
+	// /final, so the redirect hop is paced too.
+	assert.Equal(t, 2, countDuration(clock.Sleeps(), 3*time.Second),
+		"redirect hop must wait the minimum start interval, slept %v", clock.Sleeps())
+}
+
+func TestTooManyRedirectsReturnsPermanentWithAttempts(t *testing.T) {
+	var pageCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		pageCalls.Add(1)
+		http.Redirect(w, r, "/loop", http.StatusMovedPermanently)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	_, err := client.Get(context.Background(), srv.URL+"/loop")
+	require.Error(t, err)
+
+	assert.True(t, errors.Is(err, ingest.ErrPermanent), "got %v", err)
+	var httpErr *ingest.HTTPError
+	require.True(t, errors.As(err, &httpErr))
+	assert.Equal(t, http.StatusMovedPermanently, httpErr.Code)
+	assert.Equal(t, 10, httpErr.Attempts)
+	assert.Equal(t, int32(10), pageCalls.Load())
 }
 
 func TestResponseCountsAttempts(t *testing.T) {
