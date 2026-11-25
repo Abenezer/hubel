@@ -219,47 +219,78 @@ SET last_seen_at = now()
 WHERE source = @source AND kind = @kind AND external_key = @external_key;
 
 -- name: LockBusiness :one
-SELECT id, deleted_at, merged_into
+SELECT id, tin, deleted_at, merged_into
 FROM businesses
 WHERE id = @id
 FOR UPDATE;
 
 -- name: FindBusinessByTIN :one
-SELECT id, deleted_at, merged_into
+SELECT id, tin, deleted_at, merged_into
 FROM businesses
-WHERE tin = @tin
-ORDER BY deleted_at NULLS FIRST, id
+WHERE tin = @tin AND deleted_at IS NULL
+ORDER BY id
 LIMIT 1;
 
--- name: FindMatchCandidates :many
+-- name: FindDeletedBusinessByTIN :one
+SELECT id, deleted_at
+FROM businesses
+WHERE tin = @tin AND deleted_at IS NOT NULL
+ORDER BY id
+LIMIT 1;
+
+-- name: FindBusinessBySourceTIN :one
+SELECT b.id, b.tin, b.deleted_at, b.merged_into
+FROM business_source_records sr
+JOIN businesses b ON b.id = sr.business_id
+WHERE sr.source = 'etrade'
+  AND sr.tin = @tin::char(10)
+ORDER BY b.id
+LIMIT 1;
+
+-- name: FindPhoneCandidates :many
+WITH matched AS MATERIALIZED (
+    SELECT b.id,
+           COALESCE(similarity(b.normalized_name, @name::text), 0)::float8 AS name_similarity
+    FROM businesses b
+    WHERE b.deleted_at IS NULL
+      AND b.merged_into IS NULL
+      AND b.id IN (
+          SELECT bp.business_id
+          FROM business_phones bp
+          WHERE right(bp.normalized, 9) = ANY(@phones::text[])
+      )
+    ORDER BY name_similarity DESC, b.id
+    LIMIT 50
+)
 SELECT b.id,
        b.tin,
-       b.registered_name,
-       b.trade_name,
        b.address,
-       b.website,
-       b.normalized_name,
-       b.data_source,
-       COALESCE(similarity(b.normalized_name, @name::text), 0)::float8 AS name_similarity,
-       EXISTS (
-           SELECT 1 FROM business_phones bp
-           WHERE bp.business_id = b.id
-             AND right(bp.normalized, 9) = ANY(@phones::text[])
-       ) AS phone_exact,
+       COALESCE((
+           SELECT btrim(sr.tin)
+           FROM business_source_records sr
+           WHERE sr.business_id = b.id
+             AND sr.source = 'etrade'
+             AND sr.tin IS NOT NULL
+           ORDER BY sr.id
+           LIMIT 1
+       ), '')::text AS source_tin,
+       matched.name_similarity,
+       true::boolean AS phone_exact,
        (b.website IS NOT NULL AND @domain::text <> '' AND
         split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = @domain::text
-       ) AS domain_exact,
+       )::boolean AS domain_exact,
        EXISTS (
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = @source::text
-       ) AS same_source,
+       )::boolean AS same_source,
        (@category_slug::text <> '' AND EXISTS (
            SELECT 1 FROM business_categories bc
            WHERE bc.business_id = b.id AND bc.category_slug = @category_slug::text
-       )) AS same_category,
+       ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
-FROM businesses b
+FROM matched
+JOIN businesses b ON b.id = matched.id
 LEFT JOIN LATERAL (
     SELECT sr.source, sr.external_key
     FROM business_source_records sr
@@ -267,22 +298,115 @@ LEFT JOIN LATERAL (
     ORDER BY sr.id
     LIMIT 1
 ) anchor ON true
-WHERE b.deleted_at IS NULL
-  AND b.merged_into IS NULL
-  AND (
-      EXISTS (
-          SELECT 1 FROM business_phones bp2
-          WHERE bp2.business_id = b.id
-            AND right(bp2.normalized, 9) = ANY(@phones::text[])
-      )
-      OR (b.website IS NOT NULL AND @domain::text <> '' AND
-          split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = @domain::text)
-      OR (b.normalized_name IS NOT NULL
-          AND similarity(b.normalized_name, @name::text) >= 0.45
-          AND (@city::text = '' OR b.address ILIKE '%' || @city::text || '%'))
-  )
-ORDER BY name_similarity DESC, b.id
-LIMIT 50;
+ORDER BY matched.name_similarity DESC, b.id;
+
+-- name: FindDomainCandidates :many
+WITH matched AS MATERIALIZED (
+    SELECT b.id,
+           COALESCE(similarity(b.normalized_name, @name::text), 0)::float8 AS name_similarity
+    FROM businesses b
+    WHERE b.deleted_at IS NULL
+      AND b.merged_into IS NULL
+      AND b.website IS NOT NULL
+      AND split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = @domain::text
+    ORDER BY name_similarity DESC, b.id
+    LIMIT 50
+)
+SELECT b.id,
+       b.tin,
+       b.address,
+       COALESCE((
+           SELECT btrim(sr.tin)
+           FROM business_source_records sr
+           WHERE sr.business_id = b.id
+             AND sr.source = 'etrade'
+             AND sr.tin IS NOT NULL
+           ORDER BY sr.id
+           LIMIT 1
+       ), '')::text AS source_tin,
+       matched.name_similarity,
+       EXISTS (
+           SELECT 1 FROM business_phones bp
+           WHERE bp.business_id = b.id
+             AND right(bp.normalized, 9) = ANY(@phones::text[])
+       )::boolean AS phone_exact,
+       true::boolean AS domain_exact,
+       EXISTS (
+           SELECT 1 FROM business_sources bs
+           WHERE bs.business_id = b.id AND bs.source = @source::text
+       )::boolean AS same_source,
+       (@category_slug::text <> '' AND EXISTS (
+           SELECT 1 FROM business_categories bc
+           WHERE bc.business_id = b.id AND bc.category_slug = @category_slug::text
+       ))::boolean AS same_category,
+       COALESCE(anchor.source, b.data_source) AS anchor_source,
+       COALESCE(anchor.external_key, b.id::text) AS anchor_key
+FROM matched
+JOIN businesses b ON b.id = matched.id
+LEFT JOIN LATERAL (
+    SELECT sr.source, sr.external_key
+    FROM business_source_records sr
+    WHERE sr.business_id = b.id
+    ORDER BY sr.id
+    LIMIT 1
+) anchor ON true
+ORDER BY matched.name_similarity DESC, b.id;
+
+-- name: FindNameCandidates :many
+WITH matched AS MATERIALIZED (
+    SELECT b.id,
+           COALESCE(similarity(b.normalized_name, @name::text), 0)::float8 AS name_similarity
+    FROM businesses b
+    WHERE b.deleted_at IS NULL
+      AND b.merged_into IS NULL
+      AND b.normalized_name IS NOT NULL
+      AND b.normalized_name % @name::text
+      AND similarity(b.normalized_name, @name::text) >= 0.45
+      AND (@city::text = '' OR b.address ILIKE '%' || @city::text || '%')
+    ORDER BY name_similarity DESC, b.id
+    LIMIT 50
+)
+SELECT b.id,
+       b.tin,
+       b.address,
+       COALESCE((
+           SELECT btrim(sr.tin)
+           FROM business_source_records sr
+           WHERE sr.business_id = b.id
+             AND sr.source = 'etrade'
+             AND sr.tin IS NOT NULL
+           ORDER BY sr.id
+           LIMIT 1
+       ), '')::text AS source_tin,
+       matched.name_similarity,
+       EXISTS (
+           SELECT 1 FROM business_phones bp
+           WHERE bp.business_id = b.id
+             AND right(bp.normalized, 9) = ANY(@phones::text[])
+       )::boolean AS phone_exact,
+       (b.website IS NOT NULL AND @domain::text <> '' AND
+        split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = @domain::text
+       )::boolean AS domain_exact,
+       EXISTS (
+           SELECT 1 FROM business_sources bs
+           WHERE bs.business_id = b.id AND bs.source = @source::text
+       )::boolean AS same_source,
+       (@category_slug::text <> '' AND EXISTS (
+           SELECT 1 FROM business_categories bc
+           WHERE bc.business_id = b.id AND bc.category_slug = @category_slug::text
+       ))::boolean AS same_category,
+       COALESCE(anchor.source, b.data_source) AS anchor_source,
+       COALESCE(anchor.external_key, b.id::text) AS anchor_key
+FROM matched
+JOIN businesses b ON b.id = matched.id
+LEFT JOIN LATERAL (
+    SELECT sr.source, sr.external_key
+    FROM business_source_records sr
+    WHERE sr.business_id = b.id
+    ORDER BY sr.id
+    LIMIT 1
+) anchor ON true
+ORDER BY matched.name_similarity DESC, b.id;
 
 -- name: GetMatchCandidate :one
 SELECT id, status, updated_at

@@ -270,3 +270,36 @@ func TestSharedIngestionBackfill(t *testing.T) {
 	assert.Equal(t, 10, ownerRank)
 	assert.Equal(t, "claim", ownerMethod)
 }
+
+func TestSharedIngestionBlockingIndexes(t *testing.T) {
+	pool := newMigratedSharedPool(t)
+	ctx := context.Background()
+
+	indexes := []string{
+		"idx_business_phones_normalized_last9",
+		"idx_businesses_website_domain",
+		"idx_businesses_tin_lookup",
+	}
+	for _, name := range indexes {
+		var resolved *string
+		err := pool.QueryRow(ctx, "SELECT to_regclass($1)::text", "public."+name).Scan(&resolved)
+		require.NoError(t, err, "to_regclass failed for %s", name)
+		require.NotNil(t, resolved, "index %s should exist", name)
+	}
+
+	// The two expression indexes must be built on the exact predicates the
+	// publisher blocks on, otherwise the planner silently falls back to a scan.
+	var definition string
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT indexdef FROM pg_indexes
+		WHERE schemaname = 'public' AND indexname = 'idx_business_phones_normalized_last9'`,
+	).Scan(&definition))
+	assert.Contains(t, definition, `"right"(normalized, 9)`)
+
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT indexdef FROM pg_indexes
+		WHERE schemaname = 'public' AND indexname = 'idx_businesses_website_domain'`,
+	).Scan(&definition))
+	assert.Contains(t, definition, "split_part(")
+	assert.Contains(t, definition, "regexp_replace(")
+}

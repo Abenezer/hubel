@@ -103,6 +103,14 @@ func (s store) findBusinessByTIN(ctx context.Context, q *database.Queries, tin s
 	return q.FindBusinessByTIN(ctx, pgtype.Text{String: tin, Valid: true})
 }
 
+func (s store) findDeletedBusinessByTIN(ctx context.Context, q *database.Queries, tin string) (database.FindDeletedBusinessByTINRow, error) {
+	return q.FindDeletedBusinessByTIN(ctx, pgtype.Text{String: tin, Valid: true})
+}
+
+func (s store) findBusinessBySourceTIN(ctx context.Context, q *database.Queries, tin string) (database.FindBusinessBySourceTINRow, error) {
+	return q.FindBusinessBySourceTIN(ctx, tin)
+}
+
 func (s store) insertBusiness(ctx context.Context, q *database.Queries, m businessMapping) (uuid.UUID, error) {
 	var normalized pgtype.Text
 	if m.NormalizedName != "" {
@@ -144,13 +152,16 @@ func (s store) upsertBusinessSource(ctx context.Context, q *database.Queries, bu
 }
 
 // replacePhones deletes only this source's rows, inserts the record's phones,
-// and recomputes the single primary phone across every source.
-func (s store) replacePhones(ctx context.Context, q *database.Queries, businessID uuid.UUID, phones []ingest.Phone) (phoneChoice, error) {
+// and recomputes the single primary phone across every source. Whenever it
+// writes businesses.contact_phone it records provenance for that field using
+// the primary phone's owning source; a source that does not own the primary
+// phone has no source record to point at, so source_record_id is NULL.
+func (s store) replacePhones(ctx context.Context, q *database.Queries, businessID uuid.UUID, sourceRecordID int64, phones []ingest.Phone) error {
 	if err := q.DeleteBusinessPhonesBySource(ctx, database.DeleteBusinessPhonesBySourceParams{
 		BusinessID: toPgUUID(businessID),
 		Source:     s.source,
 	}); err != nil {
-		return phoneChoice{}, fmt.Errorf("publish: delete phones for %s: %w", businessID, err)
+		return fmt.Errorf("publish: delete phones for %s: %w", businessID, err)
 	}
 
 	seen := make(map[string]bool, len(phones))
@@ -183,12 +194,12 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 			Number:     number,
 			Normalized: normalized,
 		}); err != nil {
-			return phoneChoice{}, fmt.Errorf("publish: insert phone for %s: %w", businessID, err)
+			return fmt.Errorf("publish: insert phone for %s: %w", businessID, err)
 		}
 	}
 
 	if err := q.ClearPrimaryPhones(ctx, toPgUUID(businessID)); err != nil {
-		return phoneChoice{}, fmt.Errorf("publish: clear primary phone for %s: %w", businessID, err)
+		return fmt.Errorf("publish: clear primary phone for %s: %w", businessID, err)
 	}
 
 	primary, err := q.SelectPrimaryPhone(ctx, toPgUUID(businessID))
@@ -196,22 +207,30 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 		if errors.Is(err, pgx.ErrNoRows) {
 			// No phone rows at all. Leave any legacy contact_phone in place
 			// rather than erasing a manually entered value.
-			return phoneChoice{}, nil
+			return nil
 		}
-		return phoneChoice{}, fmt.Errorf("publish: select primary phone for %s: %w", businessID, err)
+		return fmt.Errorf("publish: select primary phone for %s: %w", businessID, err)
 	}
 
 	if err := q.SetPrimaryPhone(ctx, primary.ID); err != nil {
-		return phoneChoice{}, fmt.Errorf("publish: set primary phone for %s: %w", businessID, err)
+		return fmt.Errorf("publish: set primary phone for %s: %w", businessID, err)
 	}
 	if err := q.UpdateBusinessContactPhone(ctx, database.UpdateBusinessContactPhoneParams{
 		ContactPhone: primary.Number,
 		ID:           toPgUUID(businessID),
 	}); err != nil {
-		return phoneChoice{}, fmt.Errorf("publish: update contact phone for %s: %w", businessID, err)
+		return fmt.Errorf("publish: update contact phone for %s: %w", businessID, err)
 	}
 
-	return phoneChoice{source: primary.Source, number: primary.Number}, nil
+	var recordID pgtype.Int8
+	if primary.Source == s.source && sourceRecordID != 0 {
+		recordID = pgtype.Int8{Int64: sourceRecordID, Valid: true}
+	}
+	if err := s.upsertProvenanceFor(ctx, q, businessID, "contact_phone", primary.Source, recordID, primary.Number); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // replaceCategories swaps only this source's category rows.
@@ -261,6 +280,13 @@ func (s store) replaceCategories(ctx context.Context, q *database.Queries, busin
 }
 
 func (s store) upsertProvenance(ctx context.Context, q *database.Queries, businessID uuid.UUID, field string, recordID int64, value any) error {
+	return s.upsertProvenanceFor(ctx, q, businessID, field, s.source, pgtype.Int8{Int64: recordID, Valid: true}, value)
+}
+
+// upsertProvenanceFor records the winning source for a field. source is not
+// always s.source: the primary phone can belong to another source, and the
+// publisher still owns the contact_phone write.
+func (s store) upsertProvenanceFor(ctx context.Context, q *database.Queries, businessID uuid.UUID, field, source string, recordID pgtype.Int8, value any) error {
 	hash, err := canonicalHash(value)
 	if err != nil {
 		return fmt.Errorf("publish: hash provenance for field %q: %w", field, err)
@@ -268,8 +294,8 @@ func (s store) upsertProvenance(ctx context.Context, q *database.Queries, busine
 	err = q.UpsertFieldProvenance(ctx, database.UpsertFieldProvenanceParams{
 		BusinessID:     toPgUUID(businessID),
 		Field:          field,
-		Source:         s.source,
-		SourceRecordID: pgtype.Int8{Int64: recordID, Valid: true},
+		Source:         source,
+		SourceRecordID: recordID,
 		ValueHash:      hash,
 	})
 	if err != nil {

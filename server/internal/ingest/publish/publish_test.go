@@ -228,6 +228,38 @@ func TestPublishCreatesDirectoryBusiness(t *testing.T) {
 		res.BusinessID).Scan(&provSource, &provRecord))
 	assert.Equal(t, "addisbiz", provSource)
 	assert.Equal(t, record.ID, provRecord)
+
+	var phoneSource string
+	var phoneRecord pgtype.Int8
+	require.NoError(t, testPool.QueryRow(context.Background(),
+		`SELECT source, source_record_id FROM business_field_provenance WHERE business_id = $1 AND field = 'contact_phone'`,
+		res.BusinessID).Scan(&phoneSource, &phoneRecord))
+	assert.Equal(t, "addisbiz", phoneSource)
+	require.True(t, phoneRecord.Valid)
+	assert.Equal(t, record.ID, phoneRecord.Int64)
+}
+
+func TestPublishWritesContactPhoneProvenance(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+
+	rec := directoryRecord("1003", "AARAN HOTEL")
+	rec.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911234567"}}
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+
+	record, err := testQueries.GetSourceRecord(context.Background(), database.GetSourceRecordParams{
+		Source: "addisbiz", Kind: "listing", ExternalKey: "1003",
+	})
+	require.NoError(t, err)
+
+	var source string
+	var recordID pgtype.Int8
+	require.NoError(t, testPool.QueryRow(context.Background(),
+		`SELECT source, source_record_id FROM business_field_provenance WHERE business_id = $1 AND field = 'contact_phone'`,
+		res.BusinessID).Scan(&source, &recordID))
+	assert.Equal(t, "addisbiz", source)
+	require.True(t, recordID.Valid)
+	assert.Equal(t, record.ID, recordID.Int64)
 }
 
 func TestPublishIsIdempotent(t *testing.T) {
@@ -541,4 +573,199 @@ func TestPublishManualCandidateLeavesFieldsUntouched(t *testing.T) {
 	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_sources WHERE business_id = $1`, res.BusinessID))
 	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_phones WHERE business_id = $1`, res.BusinessID))
 	assert.Equal(t, 0, scalarInt(t, `SELECT count(*) FROM business_field_provenance WHERE business_id = $1 AND field IN ('registered_name', 'trade_name', 'address', 'business_type', 'operational_status')`, res.BusinessID))
+
+	var phoneSource string
+	var phoneRecord pgtype.Int8
+	require.NoError(t, testPool.QueryRow(context.Background(),
+		`SELECT source, source_record_id FROM business_field_provenance WHERE business_id = $1 AND field = 'contact_phone'`,
+		res.BusinessID).Scan(&phoneSource, &phoneRecord))
+	assert.Equal(t, "manual", phoneSource)
+	assert.False(t, phoneRecord.Valid, "the addisbiz record does not own the primary phone")
+}
+
+func insertBusinessRaw(t *testing.T, dataSource, name, normalizedName, tin, website string, deleted bool) uuid.UUID {
+	t.Helper()
+
+	tinValue := pgtype.Text{}
+	if tin != "" {
+		tinValue = pgtype.Text{String: tin, Valid: true}
+	}
+	websiteValue := pgtype.Text{}
+	if website != "" {
+		websiteValue = pgtype.Text{String: website, Valid: true}
+	}
+	deletedAt := pgtype.Timestamptz{}
+	if deleted {
+		deletedAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
+	}
+
+	var id pgtype.UUID
+	require.NoError(t, testPool.QueryRow(context.Background(), `
+		INSERT INTO businesses (
+			tin, registered_name, business_type, operational_status, registration_date,
+			address, website, data_source, quality_flags, normalized_name, deleted_at
+		) VALUES ($1, $2, 'other', 'unknown', NULL, 'Addis Ababa, Ethiopia', $3, $4, '{}'::jsonb, $5, $6)
+		RETURNING id`,
+		tinValue, name, websiteValue, dataSource, normalizedName, deletedAt).Scan(&id))
+	require.True(t, id.Valid)
+	return uuid.UUID(id.Bytes)
+}
+
+func insertPhoneRaw(t *testing.T, businessID uuid.UUID, source, kind, number string) {
+	t.Helper()
+	_, err := testPool.Exec(context.Background(), `
+		INSERT INTO business_phones (business_id, source, kind, number, normalized, is_primary)
+		VALUES ($1, $2, $3, $4, $4, false)`, businessID, source, kind, number)
+	require.NoError(t, err)
+}
+
+func insertCategoryRaw(t *testing.T, businessID uuid.UUID, source, sectorSlug, categorySlug string) {
+	t.Helper()
+	_, err := testPool.Exec(context.Background(), `
+		INSERT INTO business_categories (
+			business_id, source, sector_slug, category_slug, sector_label, category_label
+		) VALUES ($1, $2, $3, $4, $3, $4)`, businessID, source, sectorSlug, categorySlug)
+	require.NoError(t, err)
+}
+
+func insertSourceRecordRaw(t *testing.T, source, kind, key, tin string, businessID uuid.UUID) {
+	t.Helper()
+	_, err := testPool.Exec(context.Background(), `
+		INSERT INTO business_source_records (
+			source, kind, external_key, tin, business_id, source_url, payload, payload_hash,
+			publish_status, first_seen_at, last_seen_at, applied_at
+		) VALUES ($1, $2, $3, NULLIF($4::text, '')::char(10), $5, $6, '{}'::jsonb, 'seed', 'linked', now(), now(), now())`,
+		source, kind, key, tin, businessID, "https://example.test/"+key)
+	require.NoError(t, err)
+}
+
+func TestPublishTINLookupDistinguishesLiveAndDeleted(t *testing.T) {
+	p := setupPublisher(t, "etrade")
+
+	deletedID := insertBusinessRaw(t, "etrade", "DELETED TIN", "deleted tin", "0077777777", "", true)
+	liveID := insertBusinessRaw(t, "etrade", "LIVE TIN", "live tin", "0077777777", "", false)
+
+	liveRec := etradeRecord("tin-live-pick", "DIFFERENT NAME")
+	liveRec.TIN = "0077777777"
+	liveResult := publishRecord(t, p, liveRec)
+	require.True(t, liveResult.Linked)
+	assert.Equal(t, liveID, liveResult.BusinessID)
+	assert.NotEqual(t, deletedID, liveResult.BusinessID)
+
+	onlyDeletedID := insertBusinessRaw(t, "etrade", "ONLY DELETED TIN", "only deleted tin", "0088888888", "", true)
+	deletedRec := etradeRecord("tin-deleted-only", "DIFFERENT NAME")
+	deletedRec.TIN = "0088888888"
+	deletedResult := publishRecord(t, p, deletedRec)
+	assert.Equal(t, "skipped_deleted", deletedResult.Status)
+	assert.Equal(t, onlyDeletedID, deletedResult.BusinessID)
+
+	assert.Equal(t, 3, scalarInt(t, `SELECT count(*) FROM businesses`))
+	record, err := testQueries.GetSourceRecord(context.Background(), database.GetSourceRecordParams{
+		Source: "etrade", Kind: "listing", ExternalKey: "tin-deleted-only",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "skipped_deleted", record.PublishStatus)
+}
+
+func TestPublishLinksSourceRecordTIN(t *testing.T) {
+	p := setupPublisher(t, "etrade")
+
+	businessID := insertBusinessRaw(t, "addisbiz", "AARAN HOTEL", "aaran hotel", "", "", false)
+	insertSourceRecordRaw(t, "etrade", "listing", "seed-tin", "0012345678", businessID)
+
+	rec := etradeRecord("source-tin-new", "TOTALLY DIFFERENT NAME")
+	rec.TIN = "0012345678"
+	res := publishRecord(t, p, rec)
+
+	assert.True(t, res.Linked)
+	assert.False(t, res.Created)
+	assert.Equal(t, businessID, res.BusinessID)
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM businesses`))
+
+	b := mustBusiness(t, businessID)
+	assert.Equal(t, "addisbiz", b.DataSource, "origin must not change on link")
+
+	record, err := testQueries.GetSourceRecord(context.Background(), database.GetSourceRecordParams{
+		Source: "etrade", Kind: "listing", ExternalKey: "source-tin-new",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "linked", record.PublishStatus)
+	require.True(t, record.BusinessID.Valid)
+	assert.Equal(t, businessID, uuid.UUID(record.BusinessID.Bytes))
+}
+
+func TestPublishSourceRecordTINMismatchIsHardReject(t *testing.T) {
+	p := setupPublisher(t, "etrade")
+
+	businessID := insertBusinessRaw(t, "addisbiz", "AARAN HOTEL", "aaran hotel", "", "https://aaranhotel.example", false)
+	insertPhoneRaw(t, businessID, "addisbiz", "mobile", "+251911234567")
+	insertCategoryRaw(t, businessID, "addisbiz", "hospitality", "hotels")
+	insertSourceRecordRaw(t, "etrade", "listing", "seed-tin-mismatch", "0012345678", businessID)
+
+	rec := etradeRecord("source-tin-mismatch", "AARAN HOTEL")
+	rec.TIN = "0087654321"
+	rec.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911234567"}}
+	rec.Website = "https://aaranhotel.example"
+	rec.Sector, rec.SectorSlug = "Hospitality", "hospitality"
+	rec.Category, rec.CategorySlug = "Hotels", "hotels"
+
+	res := publishRecord(t, p, rec)
+	assert.True(t, res.Created)
+	assert.False(t, res.Linked)
+	assert.NotEqual(t, businessID, res.BusinessID)
+	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM businesses`))
+
+	var status string
+	require.NoError(t, testPool.QueryRow(context.Background(), `
+		SELECT status FROM business_match_candidates
+		WHERE left_source = 'etrade' AND left_key = 'source-tin-mismatch'`,
+	).Scan(&status))
+	assert.Equal(t, "rejected", status)
+}
+
+func TestPublishExactBlockingCandidatesSurviveLimit(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+	ctx := context.Background()
+
+	// Fifty-five name-only lookalikes fill the trigram cap. The exact phone and
+	// domain candidates must still be returned and queued.
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO businesses (
+			registered_name, business_type, operational_status, address, data_source,
+			quality_flags, normalized_name
+		)
+		SELECT 'AARAN HOTEL', 'other', 'unknown', 'Addis Ababa, Ethiopia', 'addisbiz',
+		       '{}'::jsonb, 'aaran hotel'
+		FROM generate_series(1, 55)`)
+	require.NoError(t, err)
+
+	phoneID := insertBusinessRaw(t, "addisbiz", "AARAN HOTELS", "aaran hotels", "", "", false)
+	insertPhoneRaw(t, phoneID, "addisbiz", "mobile", "+251911000001")
+	insertCategoryRaw(t, phoneID, "addisbiz", "hospitality", "hotels")
+
+	domainID := insertBusinessRaw(t, "addisbiz", "AARAN HOTEL", "aaran hotel", "", "https://aaranhotel.example", false)
+	insertCategoryRaw(t, domainID, "addisbiz", "hospitality", "hotels")
+
+	rec := directoryRecord("limit-1", "AARAN HOTEL")
+	rec.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911000001"}}
+	rec.Website = "https://aaranhotel.example"
+
+	res := publishRecord(t, p, rec)
+	assert.True(t, res.Created)
+	assert.False(t, res.Linked)
+	assert.Equal(t, 58, scalarInt(t, `SELECT count(*) FROM businesses`))
+	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_match_candidates`))
+
+	var status string
+	require.NoError(t, testPool.QueryRow(ctx, `
+		SELECT status FROM business_match_candidates
+		WHERE left_source = 'addisbiz' AND left_key = 'limit-1' AND business_id = $1`,
+		phoneID).Scan(&status))
+	assert.Equal(t, "pending", status, "exact phone candidate must survive the 50-row cap")
+
+	require.NoError(t, testPool.QueryRow(ctx, `
+		SELECT status FROM business_match_candidates
+		WHERE left_source = 'addisbiz' AND left_key = 'limit-1' AND business_id = $1`,
+		domainID).Scan(&status))
+	assert.Equal(t, "pending", status, "exact domain candidate must survive the 50-row cap")
 }

@@ -203,16 +203,46 @@ func (q *Queries) DeleteBusinessPhonesBySource(ctx context.Context, arg DeleteBu
 	return err
 }
 
+const findBusinessBySourceTIN = `-- name: FindBusinessBySourceTIN :one
+SELECT b.id, b.tin, b.deleted_at, b.merged_into
+FROM business_source_records sr
+JOIN businesses b ON b.id = sr.business_id
+WHERE sr.source = 'etrade'
+  AND sr.tin = $1::char(10)
+ORDER BY b.id
+LIMIT 1
+`
+
+type FindBusinessBySourceTINRow struct {
+	ID         pgtype.UUID        `json:"id"`
+	Tin        pgtype.Text        `json:"tin"`
+	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
+	MergedInto pgtype.UUID        `json:"merged_into"`
+}
+
+func (q *Queries) FindBusinessBySourceTIN(ctx context.Context, tin string) (FindBusinessBySourceTINRow, error) {
+	row := q.db.QueryRow(ctx, findBusinessBySourceTIN, tin)
+	var i FindBusinessBySourceTINRow
+	err := row.Scan(
+		&i.ID,
+		&i.Tin,
+		&i.DeletedAt,
+		&i.MergedInto,
+	)
+	return i, err
+}
+
 const findBusinessByTIN = `-- name: FindBusinessByTIN :one
-SELECT id, deleted_at, merged_into
+SELECT id, tin, deleted_at, merged_into
 FROM businesses
-WHERE tin = $1
-ORDER BY deleted_at NULLS FIRST, id
+WHERE tin = $1 AND deleted_at IS NULL
+ORDER BY id
 LIMIT 1
 `
 
 type FindBusinessByTINRow struct {
 	ID         pgtype.UUID        `json:"id"`
+	Tin        pgtype.Text        `json:"tin"`
 	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
 	MergedInto pgtype.UUID        `json:"merged_into"`
 }
@@ -220,39 +250,78 @@ type FindBusinessByTINRow struct {
 func (q *Queries) FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error) {
 	row := q.db.QueryRow(ctx, findBusinessByTIN, tin)
 	var i FindBusinessByTINRow
-	err := row.Scan(&i.ID, &i.DeletedAt, &i.MergedInto)
+	err := row.Scan(
+		&i.ID,
+		&i.Tin,
+		&i.DeletedAt,
+		&i.MergedInto,
+	)
 	return i, err
 }
 
-const findMatchCandidates = `-- name: FindMatchCandidates :many
+const findDeletedBusinessByTIN = `-- name: FindDeletedBusinessByTIN :one
+SELECT id, deleted_at
+FROM businesses
+WHERE tin = $1 AND deleted_at IS NOT NULL
+ORDER BY id
+LIMIT 1
+`
+
+type FindDeletedBusinessByTINRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+}
+
+func (q *Queries) FindDeletedBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindDeletedBusinessByTINRow, error) {
+	row := q.db.QueryRow(ctx, findDeletedBusinessByTIN, tin)
+	var i FindDeletedBusinessByTINRow
+	err := row.Scan(&i.ID, &i.DeletedAt)
+	return i, err
+}
+
+const findDomainCandidates = `-- name: FindDomainCandidates :many
+WITH matched AS MATERIALIZED (
+    SELECT b.id,
+           COALESCE(similarity(b.normalized_name, $4::text), 0)::float8 AS name_similarity
+    FROM businesses b
+    WHERE b.deleted_at IS NULL
+      AND b.merged_into IS NULL
+      AND b.website IS NOT NULL
+      AND split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $5::text
+    ORDER BY name_similarity DESC, b.id
+    LIMIT 50
+)
 SELECT b.id,
        b.tin,
-       b.registered_name,
-       b.trade_name,
        b.address,
-       b.website,
-       b.normalized_name,
-       b.data_source,
-       COALESCE(similarity(b.normalized_name, $1::text), 0)::float8 AS name_similarity,
+       COALESCE((
+           SELECT btrim(sr.tin)
+           FROM business_source_records sr
+           WHERE sr.business_id = b.id
+             AND sr.source = 'etrade'
+             AND sr.tin IS NOT NULL
+           ORDER BY sr.id
+           LIMIT 1
+       ), '')::text AS source_tin,
+       matched.name_similarity,
        EXISTS (
            SELECT 1 FROM business_phones bp
            WHERE bp.business_id = b.id
-             AND right(bp.normalized, 9) = ANY($2::text[])
-       ) AS phone_exact,
-       (b.website IS NOT NULL AND $3::text <> '' AND
-        split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $3::text
-       ) AS domain_exact,
+             AND right(bp.normalized, 9) = ANY($1::text[])
+       )::boolean AS phone_exact,
+       true::boolean AS domain_exact,
        EXISTS (
            SELECT 1 FROM business_sources bs
-           WHERE bs.business_id = b.id AND bs.source = $4::text
-       ) AS same_source,
-       ($5::text <> '' AND EXISTS (
+           WHERE bs.business_id = b.id AND bs.source = $2::text
+       )::boolean AS same_source,
+       ($3::text <> '' AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = $5::text
-       )) AS same_category,
+           WHERE bc.business_id = b.id AND bc.category_slug = $3::text
+       ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
-FROM businesses b
+FROM matched
+JOIN businesses b ON b.id = matched.id
 LEFT JOIN LATERAL (
     SELECT sr.source, sr.external_key
     FROM business_source_records sr
@@ -260,76 +329,284 @@ LEFT JOIN LATERAL (
     ORDER BY sr.id
     LIMIT 1
 ) anchor ON true
-WHERE b.deleted_at IS NULL
-  AND b.merged_into IS NULL
-  AND (
-      EXISTS (
-          SELECT 1 FROM business_phones bp2
-          WHERE bp2.business_id = b.id
-            AND right(bp2.normalized, 9) = ANY($2::text[])
-      )
-      OR (b.website IS NOT NULL AND $3::text <> '' AND
-          split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $3::text)
-      OR (b.normalized_name IS NOT NULL
-          AND similarity(b.normalized_name, $1::text) >= 0.45
-          AND ($6::text = '' OR b.address ILIKE '%' || $6::text || '%'))
-  )
-ORDER BY name_similarity DESC, b.id
-LIMIT 50
+ORDER BY matched.name_similarity DESC, b.id
 `
 
-type FindMatchCandidatesParams struct {
-	Name         string   `json:"name"`
+type FindDomainCandidatesParams struct {
 	Phones       []string `json:"phones"`
-	Domain       string   `json:"domain"`
 	Source       string   `json:"source"`
 	CategorySlug string   `json:"category_slug"`
-	City         string   `json:"city"`
+	Name         string   `json:"name"`
+	Domain       string   `json:"domain"`
 }
 
-type FindMatchCandidatesRow struct {
+type FindDomainCandidatesRow struct {
 	ID             pgtype.UUID `json:"id"`
 	Tin            pgtype.Text `json:"tin"`
-	RegisteredName string      `json:"registered_name"`
-	TradeName      pgtype.Text `json:"trade_name"`
 	Address        string      `json:"address"`
-	Website        pgtype.Text `json:"website"`
-	NormalizedName pgtype.Text `json:"normalized_name"`
-	DataSource     string      `json:"data_source"`
+	SourceTin      string      `json:"source_tin"`
 	NameSimilarity float64     `json:"name_similarity"`
 	PhoneExact     bool        `json:"phone_exact"`
-	DomainExact    pgtype.Bool `json:"domain_exact"`
+	DomainExact    bool        `json:"domain_exact"`
 	SameSource     bool        `json:"same_source"`
-	SameCategory   pgtype.Bool `json:"same_category"`
+	SameCategory   bool        `json:"same_category"`
 	AnchorSource   string      `json:"anchor_source"`
 	AnchorKey      string      `json:"anchor_key"`
 }
 
-func (q *Queries) FindMatchCandidates(ctx context.Context, arg FindMatchCandidatesParams) ([]FindMatchCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, findMatchCandidates,
+func (q *Queries) FindDomainCandidates(ctx context.Context, arg FindDomainCandidatesParams) ([]FindDomainCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, findDomainCandidates,
+		arg.Phones,
+		arg.Source,
+		arg.CategorySlug,
 		arg.Name,
+		arg.Domain,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindDomainCandidatesRow{}
+	for rows.Next() {
+		var i FindDomainCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tin,
+			&i.Address,
+			&i.SourceTin,
+			&i.NameSimilarity,
+			&i.PhoneExact,
+			&i.DomainExact,
+			&i.SameSource,
+			&i.SameCategory,
+			&i.AnchorSource,
+			&i.AnchorKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findNameCandidates = `-- name: FindNameCandidates :many
+WITH matched AS MATERIALIZED (
+    SELECT b.id,
+           COALESCE(similarity(b.normalized_name, $5::text), 0)::float8 AS name_similarity
+    FROM businesses b
+    WHERE b.deleted_at IS NULL
+      AND b.merged_into IS NULL
+      AND b.normalized_name IS NOT NULL
+      AND b.normalized_name % $5::text
+      AND similarity(b.normalized_name, $5::text) >= 0.45
+      AND ($6::text = '' OR b.address ILIKE '%' || $6::text || '%')
+    ORDER BY name_similarity DESC, b.id
+    LIMIT 50
+)
+SELECT b.id,
+       b.tin,
+       b.address,
+       COALESCE((
+           SELECT btrim(sr.tin)
+           FROM business_source_records sr
+           WHERE sr.business_id = b.id
+             AND sr.source = 'etrade'
+             AND sr.tin IS NOT NULL
+           ORDER BY sr.id
+           LIMIT 1
+       ), '')::text AS source_tin,
+       matched.name_similarity,
+       EXISTS (
+           SELECT 1 FROM business_phones bp
+           WHERE bp.business_id = b.id
+             AND right(bp.normalized, 9) = ANY($1::text[])
+       )::boolean AS phone_exact,
+       (b.website IS NOT NULL AND $2::text <> '' AND
+        split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $2::text
+       )::boolean AS domain_exact,
+       EXISTS (
+           SELECT 1 FROM business_sources bs
+           WHERE bs.business_id = b.id AND bs.source = $3::text
+       )::boolean AS same_source,
+       ($4::text <> '' AND EXISTS (
+           SELECT 1 FROM business_categories bc
+           WHERE bc.business_id = b.id AND bc.category_slug = $4::text
+       ))::boolean AS same_category,
+       COALESCE(anchor.source, b.data_source) AS anchor_source,
+       COALESCE(anchor.external_key, b.id::text) AS anchor_key
+FROM matched
+JOIN businesses b ON b.id = matched.id
+LEFT JOIN LATERAL (
+    SELECT sr.source, sr.external_key
+    FROM business_source_records sr
+    WHERE sr.business_id = b.id
+    ORDER BY sr.id
+    LIMIT 1
+) anchor ON true
+ORDER BY matched.name_similarity DESC, b.id
+`
+
+type FindNameCandidatesParams struct {
+	Phones       []string `json:"phones"`
+	Domain       string   `json:"domain"`
+	Source       string   `json:"source"`
+	CategorySlug string   `json:"category_slug"`
+	Name         string   `json:"name"`
+	City         string   `json:"city"`
+}
+
+type FindNameCandidatesRow struct {
+	ID             pgtype.UUID `json:"id"`
+	Tin            pgtype.Text `json:"tin"`
+	Address        string      `json:"address"`
+	SourceTin      string      `json:"source_tin"`
+	NameSimilarity float64     `json:"name_similarity"`
+	PhoneExact     bool        `json:"phone_exact"`
+	DomainExact    bool        `json:"domain_exact"`
+	SameSource     bool        `json:"same_source"`
+	SameCategory   bool        `json:"same_category"`
+	AnchorSource   string      `json:"anchor_source"`
+	AnchorKey      string      `json:"anchor_key"`
+}
+
+func (q *Queries) FindNameCandidates(ctx context.Context, arg FindNameCandidatesParams) ([]FindNameCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, findNameCandidates,
 		arg.Phones,
 		arg.Domain,
 		arg.Source,
 		arg.CategorySlug,
+		arg.Name,
 		arg.City,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []FindMatchCandidatesRow{}
+	items := []FindNameCandidatesRow{}
 	for rows.Next() {
-		var i FindMatchCandidatesRow
+		var i FindNameCandidatesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Tin,
-			&i.RegisteredName,
-			&i.TradeName,
 			&i.Address,
-			&i.Website,
-			&i.NormalizedName,
-			&i.DataSource,
+			&i.SourceTin,
+			&i.NameSimilarity,
+			&i.PhoneExact,
+			&i.DomainExact,
+			&i.SameSource,
+			&i.SameCategory,
+			&i.AnchorSource,
+			&i.AnchorKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findPhoneCandidates = `-- name: FindPhoneCandidates :many
+WITH matched AS MATERIALIZED (
+    SELECT b.id,
+           COALESCE(similarity(b.normalized_name, $4::text), 0)::float8 AS name_similarity
+    FROM businesses b
+    WHERE b.deleted_at IS NULL
+      AND b.merged_into IS NULL
+      AND b.id IN (
+          SELECT bp.business_id
+          FROM business_phones bp
+          WHERE right(bp.normalized, 9) = ANY($5::text[])
+      )
+    ORDER BY name_similarity DESC, b.id
+    LIMIT 50
+)
+SELECT b.id,
+       b.tin,
+       b.address,
+       COALESCE((
+           SELECT btrim(sr.tin)
+           FROM business_source_records sr
+           WHERE sr.business_id = b.id
+             AND sr.source = 'etrade'
+             AND sr.tin IS NOT NULL
+           ORDER BY sr.id
+           LIMIT 1
+       ), '')::text AS source_tin,
+       matched.name_similarity,
+       true::boolean AS phone_exact,
+       (b.website IS NOT NULL AND $1::text <> '' AND
+        split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $1::text
+       )::boolean AS domain_exact,
+       EXISTS (
+           SELECT 1 FROM business_sources bs
+           WHERE bs.business_id = b.id AND bs.source = $2::text
+       )::boolean AS same_source,
+       ($3::text <> '' AND EXISTS (
+           SELECT 1 FROM business_categories bc
+           WHERE bc.business_id = b.id AND bc.category_slug = $3::text
+       ))::boolean AS same_category,
+       COALESCE(anchor.source, b.data_source) AS anchor_source,
+       COALESCE(anchor.external_key, b.id::text) AS anchor_key
+FROM matched
+JOIN businesses b ON b.id = matched.id
+LEFT JOIN LATERAL (
+    SELECT sr.source, sr.external_key
+    FROM business_source_records sr
+    WHERE sr.business_id = b.id
+    ORDER BY sr.id
+    LIMIT 1
+) anchor ON true
+ORDER BY matched.name_similarity DESC, b.id
+`
+
+type FindPhoneCandidatesParams struct {
+	Domain       string   `json:"domain"`
+	Source       string   `json:"source"`
+	CategorySlug string   `json:"category_slug"`
+	Name         string   `json:"name"`
+	Phones       []string `json:"phones"`
+}
+
+type FindPhoneCandidatesRow struct {
+	ID             pgtype.UUID `json:"id"`
+	Tin            pgtype.Text `json:"tin"`
+	Address        string      `json:"address"`
+	SourceTin      string      `json:"source_tin"`
+	NameSimilarity float64     `json:"name_similarity"`
+	PhoneExact     bool        `json:"phone_exact"`
+	DomainExact    bool        `json:"domain_exact"`
+	SameSource     bool        `json:"same_source"`
+	SameCategory   bool        `json:"same_category"`
+	AnchorSource   string      `json:"anchor_source"`
+	AnchorKey      string      `json:"anchor_key"`
+}
+
+func (q *Queries) FindPhoneCandidates(ctx context.Context, arg FindPhoneCandidatesParams) ([]FindPhoneCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, findPhoneCandidates,
+		arg.Domain,
+		arg.Source,
+		arg.CategorySlug,
+		arg.Name,
+		arg.Phones,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindPhoneCandidatesRow{}
+	for rows.Next() {
+		var i FindPhoneCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tin,
+			&i.Address,
+			&i.SourceTin,
 			&i.NameSimilarity,
 			&i.PhoneExact,
 			&i.DomainExact,
@@ -706,7 +983,7 @@ func (q *Queries) ListSourceRegistry(ctx context.Context) ([]ListSourceRegistryR
 }
 
 const lockBusiness = `-- name: LockBusiness :one
-SELECT id, deleted_at, merged_into
+SELECT id, tin, deleted_at, merged_into
 FROM businesses
 WHERE id = $1
 FOR UPDATE
@@ -714,6 +991,7 @@ FOR UPDATE
 
 type LockBusinessRow struct {
 	ID         pgtype.UUID        `json:"id"`
+	Tin        pgtype.Text        `json:"tin"`
 	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
 	MergedInto pgtype.UUID        `json:"merged_into"`
 }
@@ -721,7 +999,12 @@ type LockBusinessRow struct {
 func (q *Queries) LockBusiness(ctx context.Context, id pgtype.UUID) (LockBusinessRow, error) {
 	row := q.db.QueryRow(ctx, lockBusiness, id)
 	var i LockBusinessRow
-	err := row.Scan(&i.ID, &i.DeletedAt, &i.MergedInto)
+	err := row.Scan(
+		&i.ID,
+		&i.Tin,
+		&i.DeletedAt,
+		&i.MergedInto,
+	)
 	return i, err
 }
 

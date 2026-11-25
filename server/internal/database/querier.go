@@ -28,8 +28,12 @@ type Querier interface {
 	DeleteMembershipClaim(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
 	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
+	FindBusinessBySourceTIN(ctx context.Context, tin string) (FindBusinessBySourceTINRow, error)
 	FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error)
-	FindMatchCandidates(ctx context.Context, arg FindMatchCandidatesParams) ([]FindMatchCandidatesRow, error)
+	FindDeletedBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindDeletedBusinessByTINRow, error)
+	FindDomainCandidates(ctx context.Context, arg FindDomainCandidatesParams) ([]FindDomainCandidatesRow, error)
+	FindNameCandidates(ctx context.Context, arg FindNameCandidatesParams) ([]FindNameCandidatesRow, error)
+	FindPhoneCandidates(ctx context.Context, arg FindPhoneCandidatesParams) ([]FindPhoneCandidatesRow, error)
 	GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business, error)
 	GetBusinessByTIN(ctx context.Context, tin pgtype.Text) (Business, error)
 	GetMatchCandidate(ctx context.Context, arg GetMatchCandidateParams) (GetMatchCandidateRow, error)

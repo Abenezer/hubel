@@ -148,30 +148,23 @@ func (p *Publisher) Publish(ctx context.Context, tx pgx.Tx, rec *ingest.Record) 
 		return p.republish(ctx, q, rec, payload, payloadHash, businessID)
 	}
 
-	// An exact TIN is the strongest identity signal. Look it up before any
-	// blocking so a registry record links directly even when names differ.
+	// An exact TIN is the strongest identity signal. Resolve a live business
+	// first, then a deleted row (kept as skipped_deleted), then an etrade
+	// source record that carries the TIN but whose business row does not.
 	if tin := strings.TrimSpace(rec.TIN); tin != "" {
-		row, err := p.store.findBusinessByTIN(ctx, q, tin)
-		switch {
-		case err == nil:
-			biz, err := p.store.lockLiveBusiness(ctx, q, fromPgUUID(row.ID))
-			if err != nil {
-				return ingest.PublishResult{}, err
-			}
-			businessID := fromPgUUID(biz.ID)
-			if biz.DeletedAt.Valid {
-				if _, err := p.store.saveSourceRecord(ctx, q, rec, payload, payloadHash, biz.ID, "skipped_deleted"); err != nil {
-					return ingest.PublishResult{}, err
-				}
-				return ingest.PublishResult{BusinessID: businessID, Status: "skipped_deleted"}, nil
-			}
-			return p.linkBusiness(ctx, q, rec, payload, payloadHash, businessID, "tin", 1.0)
-		case errors.Is(err, pgx.ErrNoRows):
-			// Fall through to blocking: the record may enrich a business that
-			// does not carry the TIN yet.
-		default:
-			return ingest.PublishResult{}, fmt.Errorf("publish: find business by TIN: %w", err)
+		res, handled, err := p.resolveTIN(ctx, q, rec, payload, payloadHash, tin)
+		if err != nil {
+			return ingest.PublishResult{}, err
 		}
+		if handled {
+			return res, nil
+		}
+	}
+
+	// The name blocking query uses the pg_trgm % operator so the GIN index is
+	// usable; its exact similarity >= 0.45 filter is applied in SQL as well.
+	if _, err := tx.Exec(ctx, "SET LOCAL pg_trgm.similarity_threshold = 0.45"); err != nil {
+		return ingest.PublishResult{}, fmt.Errorf("publish: set trigram threshold: %w", err)
 	}
 
 	scored, err := p.scoreCandidates(ctx, q, rec)
@@ -198,6 +191,70 @@ func (p *Publisher) Publish(ctx context.Context, tx pgx.Tx, rec *ingest.Record) 
 	return res, nil
 }
 
+// resolveTIN links by an exact TIN when it can. The live lookup uses the
+// partial unique index; the deleted probe keeps soft-deleted matches terminal
+// instead of silently creating a duplicate; the source-record probe is design
+// §10.4's fallback for a business whose own tin column is still NULL.
+//
+// It returns handled=false when a TIN-bearing business was found but its final
+// (post-merge) tin conflicts with the record. Blocking then hard-rejects it.
+func (p *Publisher) resolveTIN(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash, tin string) (ingest.PublishResult, bool, error) {
+	live, err := p.store.findBusinessByTIN(ctx, q, tin)
+	switch {
+	case err == nil:
+		res, handled, err := p.tryTINBusiness(ctx, q, rec, payload, payloadHash, tin, fromPgUUID(live.ID))
+		if err != nil || handled {
+			return res, handled, err
+		}
+		// The live row merged into a business with a different TIN. Fall
+		// through to blocking rather than treating the old TIN as deleted.
+	case errors.Is(err, pgx.ErrNoRows):
+		deleted, derr := p.store.findDeletedBusinessByTIN(ctx, q, tin)
+		switch {
+		case derr == nil:
+			res, handled, err := p.tryTINBusiness(ctx, q, rec, payload, payloadHash, tin, fromPgUUID(deleted.ID))
+			if err != nil || handled {
+				return res, handled, err
+			}
+		case !errors.Is(derr, pgx.ErrNoRows):
+			return ingest.PublishResult{}, false, fmt.Errorf("publish: find deleted business by TIN: %w", derr)
+		}
+	default:
+		return ingest.PublishResult{}, false, fmt.Errorf("publish: find business by TIN: %w", err)
+	}
+
+	sourceRecord, err := p.store.findBusinessBySourceTIN(ctx, q, tin)
+	switch {
+	case err == nil:
+		return p.tryTINBusiness(ctx, q, rec, payload, payloadHash, tin, fromPgUUID(sourceRecord.ID))
+	case errors.Is(err, pgx.ErrNoRows):
+		return ingest.PublishResult{}, false, nil
+	default:
+		return ingest.PublishResult{}, false, fmt.Errorf("publish: find business by source-record TIN: %w", err)
+	}
+}
+
+func (p *Publisher) tryTINBusiness(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash, tin string, businessID uuid.UUID) (ingest.PublishResult, bool, error) {
+	biz, err := p.store.lockLiveBusiness(ctx, q, businessID)
+	if err != nil {
+		return ingest.PublishResult{}, false, err
+	}
+	if biz.DeletedAt.Valid {
+		if _, err := p.store.saveSourceRecord(ctx, q, rec, payload, payloadHash, biz.ID, "skipped_deleted"); err != nil {
+			return ingest.PublishResult{}, false, err
+		}
+		return ingest.PublishResult{BusinessID: fromPgUUID(biz.ID), Status: "skipped_deleted"}, true, nil
+	}
+	if tinConflicts(biz.Tin, tin) {
+		return ingest.PublishResult{}, false, nil
+	}
+	res, err := p.linkBusiness(ctx, q, rec, payload, payloadHash, fromPgUUID(biz.ID), "tin", 1.0)
+	if err != nil {
+		return ingest.PublishResult{}, false, err
+	}
+	return res, true, nil
+}
+
 func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash string) (ingest.PublishResult, error) {
 	mapping := p.mapping(rec)
 	businessID, err := p.store.insertBusiness(ctx, q, mapping)
@@ -216,11 +273,10 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, rec
 	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	primary, err := p.store.replacePhones(ctx, q, businessID, rec.Phones)
-	if err != nil {
+	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.writeCreateProvenance(ctx, q, businessID, recordID, mapping, primary.number); err != nil {
+	if err := p.store.writeCreateProvenance(ctx, q, businessID, recordID, mapping); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
@@ -242,17 +298,11 @@ func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, rec *
 	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	primary, err := p.store.replacePhones(ctx, q, businessID, rec.Phones)
-	if err != nil {
+	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.touchBusinessSync(ctx, q, businessID); err != nil {
 		return ingest.PublishResult{}, err
-	}
-	if primary.source == p.cfg.Source && primary.number != "" {
-		if err := p.store.upsertProvenance(ctx, q, businessID, "contact_phone", recordID, primary.number); err != nil {
-			return ingest.PublishResult{}, err
-		}
 	}
 
 	return ingest.PublishResult{BusinessID: businessID, Linked: true, Status: "linked"}, nil
@@ -271,24 +321,35 @@ func (p *Publisher) republish(ctx context.Context, q *database.Queries, rec *ing
 	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	primary, err := p.store.replacePhones(ctx, q, businessID, rec.Phones)
-	if err != nil {
+	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.touchBusinessSync(ctx, q, businessID); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if primary.source == p.cfg.Source && primary.number != "" {
-		if err := p.store.upsertProvenance(ctx, q, businessID, "contact_phone", recordID, primary.number); err != nil {
-			return ingest.PublishResult{}, err
-		}
-	}
 
 	return ingest.PublishResult{BusinessID: businessID, Status: "updated"}, nil
 }
 
+// candidateRow is the shared shape of the three blocking queries. Keeping one
+// local type lets the publisher merge exact-phone, exact-domain, and trigram
+// results without exposing sqlc's per-query row structs.
+type candidateRow struct {
+	ID             pgtype.UUID
+	Tin            pgtype.Text
+	Address        string
+	SourceTin      string
+	NameSimilarity float64
+	PhoneExact     bool
+	DomainExact    bool
+	SameSource     bool
+	SameCategory   bool
+	AnchorSource   string
+	AnchorKey      string
+}
+
 type scoredCandidate struct {
-	row       database.FindMatchCandidatesRow
+	row       candidateRow
 	features  identity.Features
 	score     float64
 	decision  identity.Decision
@@ -296,22 +357,99 @@ type scoredCandidate struct {
 	currentID int64 // existing business_match_candidates row, 0 when new
 }
 
-func (p *Publisher) scoreCandidates(ctx context.Context, q *database.Queries, rec *ingest.Record) ([]*scoredCandidate, error) {
+// findCandidates runs each blocking key separately so the planner can use an
+// index for every one. Exact phone and domain matches are collected first and
+// cap at 50 before name candidates fill the remainder, so a strong exact match
+// can never be evicted by a long list of name lookalikes.
+func (p *Publisher) findCandidates(ctx context.Context, q *database.Queries, rec *ingest.Record) ([]candidateRow, error) {
+	const limit = 50
+
+	name := identity.NormalizeName(rec.Name)
+	phones := last9Phones(rec.Phones)
+	domain := identity.NormalizeDomain(rec.Website)
+	city := strings.TrimSpace(rec.Address.City)
+
 	categorySlug := strings.TrimSpace(rec.CategorySlug)
 	if categorySlug == "" {
 		categorySlug = slugify(rec.Category)
 	}
 
-	rows, err := q.FindMatchCandidates(ctx, database.FindMatchCandidatesParams{
-		Name:         identity.NormalizeName(rec.Name),
-		Phones:       last9Phones(rec.Phones),
-		Domain:       identity.NormalizeDomain(rec.Website),
+	exact := make([]candidateRow, 0, 2)
+	if len(phones) > 0 {
+		rows, err := q.FindPhoneCandidates(ctx, database.FindPhoneCandidatesParams{
+			Name:         name,
+			Phones:       phones,
+			Domain:       domain,
+			Source:       p.cfg.Source,
+			CategorySlug: categorySlug,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("publish: find phone candidates: %w", err)
+		}
+		for _, row := range rows {
+			exact = append(exact, candidateFromPhone(row))
+		}
+	}
+	if domain != "" {
+		rows, err := q.FindDomainCandidates(ctx, database.FindDomainCandidatesParams{
+			Name:         name,
+			Phones:       phones,
+			Domain:       domain,
+			Source:       p.cfg.Source,
+			CategorySlug: categorySlug,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("publish: find domain candidates: %w", err)
+		}
+		for _, row := range rows {
+			exact = append(exact, candidateFromDomain(row))
+		}
+	}
+
+	exact = dedupeCandidates(exact)
+	sortCandidates(exact)
+	if len(exact) > limit {
+		exact = exact[:limit]
+	}
+	if name == "" || len(exact) >= limit {
+		return exact, nil
+	}
+
+	rows, err := q.FindNameCandidates(ctx, database.FindNameCandidatesParams{
+		Name:         name,
+		Phones:       phones,
+		Domain:       domain,
 		Source:       p.cfg.Source,
 		CategorySlug: categorySlug,
-		City:         strings.TrimSpace(rec.Address.City),
+		City:         city,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("publish: find match candidates: %w", err)
+		return nil, fmt.Errorf("publish: find name candidates: %w", err)
+	}
+
+	seen := make(map[uuid.UUID]bool, len(exact))
+	for _, row := range exact {
+		seen[fromPgUUID(row.ID)] = true
+	}
+	for _, row := range rows {
+		candidate := candidateFromName(row)
+		id := fromPgUUID(candidate.ID)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		exact = append(exact, candidate)
+		if len(exact) >= limit {
+			break
+		}
+	}
+	return exact, nil
+}
+
+func (p *Publisher) scoreCandidates(ctx context.Context, q *database.Queries, rec *ingest.Record) ([]*scoredCandidate, error) {
+	rows, err := p.findCandidates(ctx, q, rec)
+	if err != nil {
+		return nil, err
 	}
 
 	thresholds := identity.Thresholds{AutoLink: p.cfg.AutoLink, Review: p.cfg.Review}
@@ -328,18 +466,24 @@ func (p *Publisher) scoreCandidates(ctx context.Context, q *database.Queries, re
 			continue
 		}
 
+		// A business can carry a TIN only on its etrade source record while
+		// businesses.tin is still NULL. That secondary TIN must participate in
+		// match/mismatch exactly like the canonical column.
 		candidateTIN := ""
 		if row.Tin.Valid {
 			candidateTIN = strings.TrimSpace(row.Tin.String)
+		}
+		if candidateTIN == "" {
+			candidateTIN = strings.TrimSpace(row.SourceTin)
 		}
 		features := identity.Features{
 			TINMatch:       recTIN != "" && candidateTIN != "" && candidateTIN == recTIN,
 			TINMismatch:    recTIN != "" && candidateTIN != "" && candidateTIN != recTIN,
 			PhoneExact:     row.PhoneExact,
-			DomainExact:    row.DomainExact.Bool,
+			DomainExact:    row.DomainExact,
 			NameSimilarity: row.NameSimilarity,
 			SameCity:       sameCity(row.Address, rec.Address.City),
-			SameCategory:   row.SameCategory.Bool,
+			SameCategory:   row.SameCategory,
 		}
 		score, decision := identity.Score(features, thresholds)
 
@@ -357,6 +501,79 @@ func (p *Publisher) scoreCandidates(ctx context.Context, q *database.Queries, re
 		})
 	}
 	return out, nil
+}
+
+func candidateFromPhone(row database.FindPhoneCandidatesRow) candidateRow {
+	return candidateRow{
+		ID:             row.ID,
+		Tin:            row.Tin,
+		Address:        row.Address,
+		SourceTin:      row.SourceTin,
+		NameSimilarity: row.NameSimilarity,
+		PhoneExact:     row.PhoneExact,
+		DomainExact:    row.DomainExact,
+		SameSource:     row.SameSource,
+		SameCategory:   row.SameCategory,
+		AnchorSource:   row.AnchorSource,
+		AnchorKey:      row.AnchorKey,
+	}
+}
+
+func candidateFromDomain(row database.FindDomainCandidatesRow) candidateRow {
+	return candidateRow{
+		ID:             row.ID,
+		Tin:            row.Tin,
+		Address:        row.Address,
+		SourceTin:      row.SourceTin,
+		NameSimilarity: row.NameSimilarity,
+		PhoneExact:     row.PhoneExact,
+		DomainExact:    row.DomainExact,
+		SameSource:     row.SameSource,
+		SameCategory:   row.SameCategory,
+		AnchorSource:   row.AnchorSource,
+		AnchorKey:      row.AnchorKey,
+	}
+}
+
+func candidateFromName(row database.FindNameCandidatesRow) candidateRow {
+	return candidateRow{
+		ID:             row.ID,
+		Tin:            row.Tin,
+		Address:        row.Address,
+		SourceTin:      row.SourceTin,
+		NameSimilarity: row.NameSimilarity,
+		PhoneExact:     row.PhoneExact,
+		DomainExact:    row.DomainExact,
+		SameSource:     row.SameSource,
+		SameCategory:   row.SameCategory,
+		AnchorSource:   row.AnchorSource,
+		AnchorKey:      row.AnchorKey,
+	}
+}
+
+// dedupeCandidates keeps the first entry for each business. Exact phone/domain
+// entries are appended before name entries, so their richer feature flags win.
+func dedupeCandidates(rows []candidateRow) []candidateRow {
+	seen := make(map[uuid.UUID]bool, len(rows))
+	out := rows[:0]
+	for _, row := range rows {
+		id := fromPgUUID(row.ID)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, row)
+	}
+	return out
+}
+
+func sortCandidates(rows []candidateRow) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].NameSimilarity != rows[j].NameSimilarity {
+			return rows[i].NameSimilarity > rows[j].NameSimilarity
+		}
+		return fromPgUUID(rows[i].ID).String() < fromPgUUID(rows[j].ID).String()
+	})
 }
 
 // chooseCandidate returns the single candidate to auto-link, or nil when the
@@ -503,7 +720,7 @@ func (p *Publisher) mapping(rec *ingest.Record) businessMapping {
 	return m
 }
 
-func (s store) writeCreateProvenance(ctx context.Context, q *database.Queries, businessID uuid.UUID, recordID int64, m businessMapping, contactPhone string) error {
+func (s store) writeCreateProvenance(ctx context.Context, q *database.Queries, businessID uuid.UUID, recordID int64, m businessMapping) error {
 	values := map[string]any{
 		"registered_name":    m.RegisteredName,
 		"normalized_name":    m.NormalizedName,
@@ -525,9 +742,8 @@ func (s store) writeCreateProvenance(ctx context.Context, q *database.Queries, b
 	if m.Website != "" {
 		values["website"] = m.Website
 	}
-	if contactPhone != "" {
-		values["contact_phone"] = contactPhone
-	}
+	// contact_phone is written by replacePhones, which knows the primary
+	// phone's owning source.
 
 	for field, value := range values {
 		if err := s.upsertProvenance(ctx, q, businessID, field, recordID, value); err != nil {
@@ -718,6 +934,16 @@ func allowedOr(value, fallback string, allowed map[string]bool) string {
 	return fallback
 }
 
+// tinConflicts reports whether a resolved business carries a different
+// non-empty TIN. Two non-empty TINs that disagree are never linked.
+func tinConflicts(businessTIN pgtype.Text, recTIN string) bool {
+	if !businessTIN.Valid {
+		return false
+	}
+	businessTINValue := strings.TrimSpace(businessTIN.String)
+	return businessTINValue != "" && recTIN != "" && businessTINValue != recTIN
+}
+
 var validBusinessTypes = map[string]bool{
 	"sole_proprietorship":     true,
 	"partnership":             true,
@@ -734,9 +960,4 @@ var validOperationalStatuses = map[string]bool{
 	"suspended": true,
 	"closed":    true,
 	"unknown":   true,
-}
-
-type phoneChoice struct {
-	source string
-	number string
 }
