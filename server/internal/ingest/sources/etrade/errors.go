@@ -1,6 +1,7 @@
 package etrade
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,11 @@ var (
 	ErrRateLimited = ingest.ErrRateLimited
 	ErrTransient   = ingest.ErrTransient
 	ErrPermanent   = ingest.ErrPermanent
+
+	// ErrInvalidRecord marks a portal payload that cannot become a business
+	// (empty name or registration number, unparseable date). The worker records
+	// the TIN as skipped rather than retrying forever.
+	ErrInvalidRecord = errors.New("invalid etrade record")
 )
 
 // StatusError carries the portal's HTTP status and a short body while still

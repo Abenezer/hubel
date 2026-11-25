@@ -1,0 +1,39 @@
+{
+  "Tin": "0036747459",
+  "LegalCondtion": "1",
+  "RegNo": "AA/BO/01/1/0003563/2012",
+  "RegDate": "4/15/2020",
+  "BusinessName": "ASSEFA DEMISSE WELDEMARIAM",
+  "BusinessNameAmh": "አሰፋ ደምሴ ወልደማርያም",
+  "PaidUpCapital": 80000.0,
+  "AssociateShortInfos": [
+    {
+      "Position": null,
+      "ManagerName": "አሰፋ ደምሴ",
+      "ManagerNameEng": "ASSEFA DEMISSE",
+      "MobilePhone": null,
+      "RegularPhone": null,
+      "Photo": "BASE64PHOTO"
+    }
+  ],
+  "Businesses": [
+    {
+      "MainGuid": "b59da822-62b5-46f9-a7a2-ba73c17792cc",
+      "OwnerTIN": "0036747459",
+      "DateRegistered": "10/20/2025",
+      "TradeNameAmh": "አሰፋ ደምሴ ወልደማርያም",
+      "TradesName": "ASSEFA DEMISSE WELDEMARIAM",
+      "LicenceNumber": "AACATB/14/673/43371532/2018",
+      "RenewalDate": "10/20/2025",
+      "RenewedFrom": "10/20/2025",
+      "RenewedTo": "7/7/2026",
+      "BusinessLicensingGroupMain": null,
+      "SubGroups": [
+        {
+          "Code": 71113,
+          "Description": "(71113) Land transport and related services"
+        }
+      ]
+    }
+  ]
+}

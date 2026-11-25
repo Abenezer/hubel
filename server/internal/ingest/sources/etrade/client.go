@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	defaultBaseURL  = "https://etrade.gov.et"
 	defaultClientID = "hubel-crawler"
 	defaultReferer  = "https://etrade.gov.et/business-license-checker"
 
@@ -40,6 +41,11 @@ type PortalConfig struct {
 	MinInterval        time.Duration
 	Timeout            time.Duration
 	MaxAttempts        int
+}
+
+// RegistrationURL is the canonical provenance URL for a registration record.
+func RegistrationURL(tin string) string {
+	return defaultBaseURL + fmt.Sprintf(registrationPath, url.PathEscape(tin))
 }
 
 // NewFetcher builds the shared fetcher with etrade's headers and TLS roots.
