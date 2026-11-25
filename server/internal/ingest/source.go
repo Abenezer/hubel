@@ -19,6 +19,20 @@ type Source interface {
 	Run(ctx context.Context, deps Deps) error
 }
 
+// Reporter is an optional Source capability: the source can describe one of
+// its runs. The CLI returns a usage error rather than panicking when a source
+// does not implement it.
+type Reporter interface {
+	Status(ctx context.Context, runID uuid.UUID) (any, error)
+}
+
+// Retryer is an optional Source capability: the source can requeue the failed
+// work items of one of its runs. The CLI branches on this capability and never
+// special-cases a source name.
+type Retryer interface {
+	Retry(ctx context.Context, runID uuid.UUID) (int64, error)
+}
+
 // PageSource is the pure adapter half of a page-based source. It never fetches
 // and never writes: the driver owns HTTP and persistence.
 type PageSource interface {
@@ -157,9 +171,9 @@ type Config struct {
 
 // Run is one crawl_runs row.
 type Run struct {
-	ID     uuid.UUID
-	Source string
-	Status string
+	ID     uuid.UUID `json:"id"`
+	Source string    `json:"source"`
+	Status string    `json:"status"`
 }
 
 // Work is one claimed crawl_work row.
@@ -189,12 +203,12 @@ type WorkOutcome struct {
 
 // RunCounters is the aggregate progress of a run.
 type RunCounters struct {
-	IndexDone  int64
-	DetailDone int64
-	New        int64
-	Updated    int64
-	Skipped    int64
-	Invalid    int64
-	Requests   int64
-	Errors     int64
+	IndexDone  int64 `json:"index_done"`
+	DetailDone int64 `json:"detail_done"`
+	New        int64 `json:"new"`
+	Updated    int64 `json:"updated"`
+	Skipped    int64 `json:"skipped"`
+	Invalid    int64 `json:"invalid"`
+	Requests   int64 `json:"requests"`
+	Errors     int64 `json:"errors"`
 }

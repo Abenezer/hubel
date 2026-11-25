@@ -19,6 +19,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"hubel/server/internal/ingest"
+	ingeststore "hubel/server/internal/ingest/store"
 )
 
 const (
@@ -88,6 +89,8 @@ type driver struct {
 }
 
 var _ ingest.Source = (*driver)(nil)
+var _ ingest.Reporter = (*driver)(nil)
+var _ ingest.Retryer = (*driver)(nil)
 
 func newDriver(ps ingest.PageSource, st Store, opts Options, out io.Writer) *driver {
 	if out == nil {
@@ -112,6 +115,30 @@ func (d *driver) Name() string {
 		return ""
 	}
 	return d.ps.Name()
+}
+
+// Status delegates the run-status report to the concrete store. A store that
+// cannot report status is an error, never a panic.
+func (d *driver) Status(ctx context.Context, runID uuid.UUID) (any, error) {
+	st, ok := d.st.(interface {
+		RunStatus(ctx context.Context, runID uuid.UUID) (ingeststore.RunStatus, error)
+	})
+	if !ok || st == nil {
+		return nil, errors.New("pagecrawl: store does not support run status")
+	}
+	return st.RunStatus(ctx, runID)
+}
+
+// Retry delegates the failed-item reset to the concrete store. A store that
+// cannot reset work is an error, never a panic.
+func (d *driver) Retry(ctx context.Context, runID uuid.UUID) (int64, error) {
+	st, ok := d.st.(interface {
+		ResetFailed(ctx context.Context, runID uuid.UUID) (int64, error)
+	})
+	if !ok || st == nil {
+		return 0, errors.New("pagecrawl: store does not support retry")
+	}
+	return st.ResetFailed(ctx, runID)
 }
 
 // Run executes (or resumes) one crawl. A cancelled context is a clean pause:

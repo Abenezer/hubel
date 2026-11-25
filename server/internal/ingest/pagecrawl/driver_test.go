@@ -1016,6 +1016,54 @@ func TestLockedSourceRefusesRun(t *testing.T) {
 	assert.Equal(t, int64(0), countRows(t, `SELECT count(*) FROM crawl_runs`))
 }
 
+func TestSourceReportsStatusAndRetriesFailedWork(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.SeedWork(ctx, run.ID, []ingest.WorkItem{
+		{Kind: "detail", URL: "https://example.test/failed", Key: "failed", Depth: 1, Priority: 10},
+		{Kind: "detail", URL: "https://example.test/done", Key: "done", Depth: 1, Priority: 10},
+		{Kind: "detail", URL: "https://example.test/skipped", Key: "skipped", Depth: 1, Priority: 10},
+	}))
+	_, err = testPool.Exec(ctx, `
+		UPDATE crawl_work
+		SET status = CASE external_key
+			WHEN 'failed' THEN 'failed'
+			WHEN 'done' THEN 'done'
+			WHEN 'skipped' THEN 'skipped'
+		END,
+		last_error = CASE WHEN external_key = 'failed' THEN 'http 500' ELSE NULL END,
+		attempts = CASE WHEN external_key = 'failed' THEN 3 ELSE 1 END
+		WHERE run_id = $1
+	`, run.ID)
+	require.NoError(t, err)
+
+	src := New(newFakeSource("", nil), st, Options{})
+	reporter, ok := src.(ingest.Reporter)
+	require.True(t, ok, "pagecrawl sources must expose status")
+
+	reported, err := reporter.Status(ctx, run.ID)
+	require.NoError(t, err)
+	status, ok := reported.(ingeststore.RunStatus)
+	require.True(t, ok)
+	assert.Equal(t, run.ID, status.Run.ID)
+	assert.Equal(t, int64(1), status.Failed)
+	assert.Equal(t, int64(1), status.Skipped)
+	assert.Equal(t, map[string]int64{"http 500": 1}, status.Errors)
+
+	retryer, ok := src.(ingest.Retryer)
+	require.True(t, ok, "pagecrawl sources must expose retry")
+
+	reset, err := retryer.Retry(ctx, run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), reset, "only the failed item is requeued")
+	assert.Equal(t, "queued", workByKey(t, run.ID, "detail", "failed").Status)
+	assert.Equal(t, "done", workByKey(t, run.ID, "detail", "done").Status)
+	assert.Equal(t, "skipped", workByKey(t, run.ID, "detail", "skipped").Status)
+}
+
 // --- small assertions -------------------------------------------------------
 
 func requestCount(t *testing.T, server *testSite, path string) int {
