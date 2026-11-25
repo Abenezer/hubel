@@ -35,6 +35,66 @@ const (
 	Unknown OperationalStatus = "unknown"
 )
 
+// ClaimState is the relationship between a registry row and Hubel users. It is
+// derived from memberships and profiles, never stored on businesses.
+type ClaimState string
+
+const (
+	ClaimUnclaimed ClaimState = "unclaimed"
+	ClaimClaimed   ClaimState = "claimed"
+	ClaimPublished ClaimState = "published"
+)
+
+// ActivityGroup is one licence activity/subgroup from the portal.
+type ActivityGroup struct {
+	Code        int64  `json:"code,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// BusinessLicense is one government licence attached to a business. A TIN can
+// have many. DetailFetchedAt is nil when only the registration summary is known.
+type BusinessLicense struct {
+	ID                uuid.UUID       `json:"id,omitempty"`
+	BusinessID        uuid.UUID       `json:"business_id,omitempty"`
+	MainGUID          *uuid.UUID      `json:"main_guid,omitempty"`
+	LicenseNumber     string          `json:"license_number"`
+	TradeName         *string         `json:"trade_name,omitempty"`
+	Status            int             `json:"status"`
+	StatusDescription *string         `json:"status_description,omitempty"`
+	Capital           *float64        `json:"capital,omitempty"`
+	Region            *string         `json:"region,omitempty"`
+	Zone              *string         `json:"zone,omitempty"`
+	Woreda            *string         `json:"woreda,omitempty"`
+	Kebele            *string         `json:"kebele,omitempty"`
+	HouseNo           *string         `json:"house_no,omitempty"`
+	MobilePhone       *string         `json:"mobile_phone,omitempty"`
+	RegularPhone      *string         `json:"regular_phone,omitempty"`
+	RenewedFrom       *string         `json:"renewed_from,omitempty"`
+	RenewedTo         *string         `json:"renewed_to,omitempty"`
+	CancellationDate  *string         `json:"cancellation_date,omitempty"`
+	ActivityGroups    []ActivityGroup `json:"activity_groups,omitempty"`
+	DetailFetchedAt   *time.Time      `json:"detail_fetched_at,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+}
+
+// Manager is a public manager/owner name from the registration payload. Photos
+// and manager phones are never stored or returned.
+type Manager struct {
+	Position *string `json:"position,omitempty"`
+	Name     *string `json:"name,omitempty"`
+	NameEN   *string `json:"name_en,omitempty"`
+}
+
+// Detail is the enriched TIN lookup response: the canonical business plus the
+// registry-only licence, manager, and claim information.
+type Detail struct {
+	Business
+	ClaimState ClaimState        `json:"claim_state"`
+	Licenses   []BusinessLicense `json:"licenses"`
+	Managers   []Manager         `json:"managers"`
+}
+
 // Business represents an officially registered business entity or a
 // directory-sourced business. Directory rows may have no TIN, registration
 // date, legal form, or contact method.

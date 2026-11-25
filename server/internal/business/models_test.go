@@ -18,6 +18,36 @@ func TestBusinessJSONNullTINAndDate(t *testing.T) {
 	assert.Contains(t, string(raw), `"registration_date":null`)
 }
 
+func TestDetailJSONShape(t *testing.T) {
+	tin := "0036747459"
+	nameEN := "ASSEFA DEMISSE"
+
+	d := Detail{
+		Business: Business{
+			TIN:            &tin,
+			RegisteredName: "ASSEFA",
+			DataSource:     "etrade",
+		},
+		ClaimState: ClaimUnclaimed,
+		Licenses: []BusinessLicense{{
+			LicenseNumber: "AACATB/14/673/43371532/2018",
+			Status:        1,
+		}},
+		Managers: []Manager{{NameEN: &nameEN}},
+	}
+
+	raw, err := json.Marshal(d)
+	require.NoError(t, err)
+
+	// Business fields are embedded and flattened next to the registry detail.
+	assert.Contains(t, string(raw), `"registered_name":"ASSEFA"`)
+	assert.Contains(t, string(raw), `"claim_state":"unclaimed"`)
+	assert.Contains(t, string(raw), `"licenses":[{`)
+	assert.Contains(t, string(raw), `"managers":[{`)
+	assert.Contains(t, string(raw), `"name_en":"ASSEFA DEMISSE"`)
+	assert.NotContains(t, string(raw), `"Business":{`)
+}
+
 func TestBusinessJSONTINAndSourcesWhenSet(t *testing.T) {
 	tin := "1234567890"
 
