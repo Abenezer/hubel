@@ -37,12 +37,12 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Original Business PLC",
 			TradeName:         helpers.StringPtr("Original Co"),
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Original Street, Addis Ababa",
 			ContactPhone:      helpers.StringPtr("+251911234567"),
 			ContactEmail:      helpers.StringPtr("original@business.et"),
@@ -103,7 +103,8 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Verify returned business data
 		assert.Equal(t, existingBusiness.ID.String(), updatedBusiness.ID.String())
-		assert.Equal(t, "1234567890", updatedBusiness.TIN) // TIN should remain unchanged
+		require.NotNil(t, updatedBusiness.TIN)
+		assert.Equal(t, "1234567890", *updatedBusiness.TIN) // TIN should remain unchanged
 		assert.Equal(t, "Updated Business PLC", updatedBusiness.RegisteredName)
 		assert.Equal(t, "Updated Co", *updatedBusiness.TradeName)
 		assert.Equal(t, "456 Updated Street, Addis Ababa", updatedBusiness.Address)
@@ -184,11 +185,11 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Original Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Original Street, Addis Ababa",
 			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
@@ -260,11 +261,11 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Original Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Original Street, Addis Ababa",
 			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
@@ -340,11 +341,11 @@ func TestUpdateBusiness_Contract(t *testing.T) {
 
 		// Create existing business first
 		existingBusiness := &business.Business{
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Original Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Original Street, Addis Ababa",
 			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}

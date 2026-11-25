@@ -27,13 +27,18 @@ func strPtr(s string) *string {
 	return &s
 }
 
+// timePtr returns a pointer to the time value
+func timePtr(t time.Time) *time.Time {
+	return &t
+}
+
 // MockRepository is a mock business repository for testing
 type MockRepository struct{}
 
 func (m *MockRepository) BulkCreate(ctx context.Context, businesses []*business.Business) []error {
 	results := make([]error, len(businesses))
 	for i, b := range businesses {
-		if b.TIN == "1234567890" {
+		if b.TIN != nil && *b.TIN == "1234567890" {
 			results[i] = business.ErrDuplicateTIN
 		} else {
 			results[i] = nil
@@ -44,7 +49,7 @@ func (m *MockRepository) BulkCreate(ctx context.Context, businesses []*business.
 
 func (m *MockRepository) GetByTIN(ctx context.Context, tin string) (*business.Business, error) {
 	if tin == "1234567890" {
-		return &business.Business{TIN: tin}, nil
+		return &business.Business{TIN: strPtr(tin)}, nil
 	}
 	return nil, business.ErrNotFound
 }
@@ -125,20 +130,20 @@ func TestBulkImportContract(t *testing.T) {
 		csvData := createTestCSV(t, []business.Business{
 			{
 				RegisteredName:    "Test Business 1",
-				TIN:               "1234567890",
+				TIN:               strPtr("1234567890"),
 				BusinessType:      "sole_proprietorship",
 				OperationalStatus: "active",
-				RegistrationDate:  time.Now(),
+				RegistrationDate:  timePtr(time.Now()),
 				Address:           "123 Main St, Addis Ababa",
 				ContactPhone:      strPtr("+251912345678"),
 				ContactEmail:      strPtr("test1@example.com"),
 			},
 			{
 				RegisteredName:    "Test Business 2",
-				TIN:               "1234567891",
+				TIN:               strPtr("1234567891"),
 				BusinessType:      "private_limited_company",
 				OperationalStatus: "active",
-				RegistrationDate:  time.Now(),
+				RegistrationDate:  timePtr(time.Now()),
 				Address:           "456 Oak Ave, Addis Ababa",
 				ContactPhone:      strPtr("+251987654321"),
 				ContactEmail:      strPtr("test2@example.com"),
@@ -164,8 +169,8 @@ func TestBulkImportContract(t *testing.T) {
 	t.Run("should return 200 and handle duplicate TINs gracefully", func(t *testing.T) {
 		// Create CSV with duplicate TIN
 		csvData := createTestCSV(t, []business.Business{
-			{RegisteredName: "Test Business 1", TIN: "1234567890", BusinessType: "sole_proprietorship", OperationalStatus: "active"},
-			{RegisteredName: "Test Business 2", TIN: "1234567890", BusinessType: "private_limited_company", OperationalStatus: "active"}, // Duplicate TIN
+			{RegisteredName: "Test Business 1", TIN: strPtr("1234567890"), BusinessType: "sole_proprietorship", OperationalStatus: "active"},
+			{RegisteredName: "Test Business 2", TIN: strPtr("1234567890"), BusinessType: "private_limited_company", OperationalStatus: "active"}, // Duplicate TIN
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/businesses/bulk-import", bytes.NewReader(csvData))
@@ -184,8 +189,8 @@ func TestBulkImportContract(t *testing.T) {
 	t.Run("should return 200 and handle invalid rows with detailed errors", func(t *testing.T) {
 		// Create CSV with some invalid data
 		csvData := createTestCSV(t, []business.Business{
-			{RegisteredName: "Test Business 1", TIN: "1234567890", BusinessType: "sole_proprietorship", OperationalStatus: "active"},
-			{RegisteredName: "", TIN: "invalid-tin", BusinessType: "INVALID", OperationalStatus: "INVALID"}, // Invalid data
+			{RegisteredName: "Test Business 1", TIN: strPtr("1234567890"), BusinessType: "sole_proprietorship", OperationalStatus: "active"},
+			{RegisteredName: "", TIN: strPtr("invalid-tin"), BusinessType: "INVALID", OperationalStatus: "INVALID"}, // Invalid data
 		})
 
 		req := httptest.NewRequest(http.MethodPost, "/businesses/bulk-import", bytes.NewReader(csvData))
@@ -224,13 +229,21 @@ func createTestCSV(t *testing.T, businesses []business.Business) []byte {
 		if b.ContactEmail != nil && *b.ContactEmail != "" {
 			email = *b.ContactEmail
 		}
+		tin := ""
+		if b.TIN != nil {
+			tin = *b.TIN
+		}
+		registrationDate := ""
+		if b.RegistrationDate != nil {
+			registrationDate = b.RegistrationDate.Format("2006-01-02")
+		}
 
 		row := []string{
 			b.RegisteredName,
-			b.TIN,
+			tin,
 			string(b.BusinessType),
 			string(b.OperationalStatus),
-			b.RegistrationDate.Format("2006-01-02"),
+			registrationDate,
 			b.Address,
 			phone,
 			email,

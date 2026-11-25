@@ -366,7 +366,7 @@ func TestBusinessRegistrationJourney(t *testing.T) {
 		mockSearcher.searchResults = []business.BusinessSearchResult{
 			{
 				ID:                businessID, // Use the ID from the created business
-				TIN:               "9876543210",
+				TIN:               strPtr("9876543210"),
 				RegisteredName:    "Ethiopian Coffee Traders PLC",
 				TradeName:         strPtr("ECT Coffee"), //nolint:misspell
 				BusinessType:      business.PrivateLimitedCompany,

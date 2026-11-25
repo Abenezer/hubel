@@ -393,7 +393,11 @@ components:
         - cooperative
         - ngo
         - government_entity
-      description: Legal structure of the business entity
+        - other
+      description: |
+        Legal structure of the business entity. `other` is used for
+        directory-sourced rows that do not expose a legal structure; manual
+        create and CSV import reject it.
 
     OperationalStatus:
       type: string
@@ -402,18 +406,20 @@ components:
         - inactive
         - suspended
         - closed
-      description: Current operational state of the business
+        - unknown
+      description: |
+        Current operational state of the business. `unknown` is used for
+        directory-sourced rows; manual create and CSV import reject it.
 
     Business:
       type: object
       required:
         - id
-        - tin
         - registered_name
         - business_type
         - operational_status
-        - registration_date
         - address
+        - data_source
         - created_at
         - updated_at
       properties:
@@ -424,19 +430,22 @@ components:
           example: 550e8400-e29b-41d4-a716-446655440000
         tin:
           type: string
+          nullable: true
           pattern: '^\d{10}$'
-          description: Tax Identification Number (immutable)
+          description: |
+            Tax Identification Number (immutable). Null for directory-sourced
+            rows such as AddisBiz entries that do not publish a TIN.
           example: '1234567890'
         registered_name:
           type: string
           minLength: 1
-          maxLength: 255
+          maxLength: 512
           description: Full official legal name
           example: Addis Ababa Coffee Export PLC
         trade_name:
           type: string
           nullable: true
-          maxLength: 255
+          maxLength: 512
           description: Alias or "doing business as" name
           example: AA Coffee
         business_type:
@@ -445,8 +454,11 @@ components:
           $ref: '#/components/schemas/OperationalStatus'
         registration_date:
           type: string
+          nullable: true
           format: date
-          description: Official registration date (YYYY-MM-DD)
+          description: |
+            Official registration date (YYYY-MM-DD). Null for directory-sourced
+            rows that do not publish a registration date.
           example: '2020-01-15'
         address:
           type: string
@@ -457,7 +469,7 @@ components:
         contact_phone:
           type: string
           nullable: true
-          maxLength: 20
+          maxLength: 50
           pattern: '^\+?[\d\s\-()]+$'
           description: Primary contact phone number
           example: '+251911234567'
@@ -468,6 +480,43 @@ components:
           maxLength: 100
           description: Primary contact email address
           example: contact@aacoffee.et
+        website:
+          type: string
+          nullable: true
+          format: uri
+          description: Business website, when published by a source
+          example: https://aaranhotel.example.et
+        data_source:
+          type: string
+          enum:
+            - manual
+            - addisbiz
+            - etrade
+          description: |
+            Origin of the canonical row. Contributor provenance is returned in
+            `sources`.
+          example: addisbiz
+        sources:
+          type: array
+          items:
+            type: string
+          description: Sources that contribute to this business record
+          example:
+            - addisbiz
+        quality_flags:
+          type: object
+          additionalProperties: true
+          description: |
+            Ingestion quality notes for this row, keyed by flag name. Empty for
+            complete official records.
+          example:
+            phone_missing: true
+        source_synced_at:
+          type: string
+          nullable: true
+          format: date-time
+          description: Last successful synchronization with the origin source
+          example: '2026-11-20T08:00:00Z'
         created_at:
           type: string
           format: date-time
@@ -630,7 +679,6 @@ components:
       type: object
       required:
         - id
-        - tin
         - registered_name
         - business_type
         - operational_status
@@ -643,7 +691,10 @@ components:
           example: 550e8400-e29b-41d4-a716-446655440000
         tin:
           type: string
-          description: Tax Identification Number
+          nullable: true
+          description: |
+            Tax Identification Number. Null for directory-sourced rows that do
+            not publish a TIN.
           example: '1234567890'
         registered_name:
           type: string
@@ -658,6 +709,21 @@ components:
           $ref: '#/components/schemas/BusinessType'
         operational_status:
           $ref: '#/components/schemas/OperationalStatus'
+        data_source:
+          type: string
+          enum:
+            - manual
+            - addisbiz
+            - etrade
+          description: Origin of the canonical row
+          example: addisbiz
+        sources:
+          type: array
+          items:
+            type: string
+          description: Sources that contribute to this business record
+          example:
+            - addisbiz
         score:
           type: number
           format: float

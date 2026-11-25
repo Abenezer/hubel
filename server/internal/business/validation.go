@@ -84,8 +84,8 @@ func ValidateBusiness(business *Business) ValidationErrors {
 }
 
 // validateTIN validates the Tax Identification Number format
-func validateTIN(tin string) *ValidationError {
-	if tin == "" {
+func validateTIN(tin *string) *ValidationError {
+	if tin == nil || *tin == "" {
 		return &ValidationError{
 			Field:   "tin",
 			Message: "TIN is required",
@@ -95,7 +95,7 @@ func validateTIN(tin string) *ValidationError {
 
 	// Default pattern: 10 digits (may vary by jurisdiction)
 	tinPattern := regexp.MustCompile(`^\d{10}$`)
-	if !tinPattern.MatchString(tin) {
+	if !tinPattern.MatchString(*tin) {
 		return &ValidationError{
 			Field:   "tin",
 			Message: "TIN must be exactly 10 digits",
@@ -116,10 +116,10 @@ func validateRegisteredName(name string) *ValidationError {
 		}
 	}
 
-	if len(name) > 255 {
+	if len(name) > 512 {
 		return &ValidationError{
 			Field:   "registered_name",
-			Message: "Registered name cannot exceed 255 characters",
+			Message: "Registered name cannot exceed 512 characters",
 			Code:    "TOO_LONG",
 		}
 	}
@@ -139,10 +139,10 @@ func validateRegisteredName(name string) *ValidationError {
 
 // validateTradeName validates the trade name (doing business as)
 func validateTradeName(name string) *ValidationError {
-	if len(name) > 255 {
+	if len(name) > 512 {
 		return &ValidationError{
 			Field:   "trade_name",
-			Message: "Trade name cannot exceed 255 characters",
+			Message: "Trade name cannot exceed 512 characters",
 			Code:    "TOO_LONG",
 		}
 	}
@@ -210,8 +210,8 @@ func validateOperationalStatus(status OperationalStatus) *ValidationError {
 }
 
 // validateRegistrationDate validates the registration date
-func validateRegistrationDate(date time.Time) *ValidationError {
-	if date.IsZero() {
+func validateRegistrationDate(date *time.Time) *ValidationError {
+	if date == nil {
 		return &ValidationError{
 			Field:   "registration_date",
 			Message: "Registration date is required",
@@ -363,7 +363,10 @@ func ValidateStateTransition(from, to OperationalStatus) error {
 // NormalizeBusiness normalizes business fields (trim whitespace, etc.)
 func NormalizeBusiness(business *Business) {
 	// Trim whitespace from string fields
-	business.TIN = strings.TrimSpace(business.TIN)
+	if business.TIN != nil {
+		trimmed := strings.TrimSpace(*business.TIN)
+		business.TIN = &trimmed
+	}
 	business.RegisteredName = strings.TrimSpace(business.RegisteredName)
 
 	if business.TradeName != nil {

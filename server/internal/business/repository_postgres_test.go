@@ -68,12 +68,12 @@ func TestPostgresRepository_GetByTIN(t *testing.T) {
 
 	// Create test business for lookup
 	testBusiness := &Business{
-		TIN:               "1234567890",
+		TIN:               stringPtr("1234567890"),
 		RegisteredName:    "Test Business PLC",
 		TradeName:         stringPtr("Test Co"),
 		BusinessType:      PrivateLimitedCompany,
 		OperationalStatus: Active,
-		RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+		RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 		Address:           "123 Test Street, Addis Ababa",
 		ContactPhone:      stringPtr("+251911234567"),
 		ContactEmail:      stringPtr("test@business.et"),
@@ -90,12 +90,14 @@ func TestPostgresRepository_GetByTIN(t *testing.T) {
 		require.NotNil(t, business, "Business should not be nil")
 
 		// Verify all fields match
-		assert.Equal(t, "1234567890", business.TIN)
+		require.NotNil(t, business.TIN)
+		assert.Equal(t, "1234567890", *business.TIN)
 		assert.Equal(t, "Test Business PLC", business.RegisteredName)
 		assert.Equal(t, "Test Co", *business.TradeName)
 		assert.Equal(t, PrivateLimitedCompany, business.BusinessType)
 		assert.Equal(t, Active, business.OperationalStatus)
-		assert.Equal(t, time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC), business.RegistrationDate)
+		require.NotNil(t, business.RegistrationDate)
+		assert.Equal(t, time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC), *business.RegistrationDate)
 		assert.Equal(t, "123 Test Street, Addis Ababa", business.Address)
 		assert.Equal(t, "+251911234567", *business.ContactPhone)
 		assert.Equal(t, "test@business.et", *business.ContactEmail)
@@ -182,12 +184,12 @@ func TestPostgresRepository_Update(t *testing.T) {
 
 	// Create test business for update
 	testBusiness := &Business{
-		TIN:               "1234567890",
+		TIN:               stringPtr("1234567890"),
 		RegisteredName:    "Original Business PLC",
 		TradeName:         stringPtr("Original Co"),
 		BusinessType:      PrivateLimitedCompany,
 		OperationalStatus: Active,
-		RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+		RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 		Address:           "123 Original Street, Addis Ababa",
 		ContactPhone:      stringPtr("+251911234567"),
 		ContactEmail:      stringPtr("original@business.et"),
@@ -218,7 +220,8 @@ func TestPostgresRepository_Update(t *testing.T) {
 		require.NoError(t, err, "Failed to retrieve updated business")
 
 		// Verify all fields were updated correctly
-		assert.Equal(t, "1234567890", updatedBusiness.TIN, "TIN should remain unchanged")
+		require.NotNil(t, updatedBusiness.TIN)
+		assert.Equal(t, "1234567890", *updatedBusiness.TIN, "TIN should remain unchanged")
 		assert.Equal(t, "Updated Business PLC", updatedBusiness.RegisteredName)
 		assert.Equal(t, "Updated Co", *updatedBusiness.TradeName)
 		assert.Equal(t, PrivateLimitedCompany, updatedBusiness.BusinessType)
@@ -234,7 +237,7 @@ func TestPostgresRepository_Update(t *testing.T) {
 
 	t.Run("Update_TINImmutability", func(t *testing.T) {
 		// Try to change the TIN
-		testBusiness.TIN = "9999999999"
+		testBusiness.TIN = stringPtr("9999999999")
 
 		// Update should fail
 		err := repo.Update(ctx, testBusiness)
@@ -244,7 +247,8 @@ func TestPostgresRepository_Update(t *testing.T) {
 		// Verify TIN wasn't actually changed in database
 		unchangedBusiness, err := repo.GetByID(ctx, testBusiness.ID)
 		require.NoError(t, err, "Failed to retrieve business")
-		assert.Equal(t, "1234567890", unchangedBusiness.TIN, "TIN should remain unchanged in database")
+		require.NotNil(t, unchangedBusiness.TIN)
+		assert.Equal(t, "1234567890", *unchangedBusiness.TIN, "TIN should remain unchanged in database")
 	})
 
 	t.Run("Update_NonExistentBusiness", func(t *testing.T) {
@@ -252,11 +256,11 @@ func TestPostgresRepository_Update(t *testing.T) {
 		nonExistentID := uuid.New()
 		nonExistentBusiness := &Business{
 			ID:                nonExistentID,
-			TIN:               "9999999999",
+			TIN:               stringPtr("9999999999"),
 			RegisteredName:    "Non-existent Business",
 			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "Non-existent Address",
 			ContactEmail:      stringPtr("nonexistent@business.et"),
 		}
@@ -302,11 +306,11 @@ func TestPostgresRepository_Update(t *testing.T) {
 		// Try to update with invalid data
 		invalidBusiness := &Business{
 			ID:                testBusiness.ID,
-			TIN:               "1234567890",
+			TIN:               stringPtr("1234567890"),
 			RegisteredName:    "", // Empty required field
 			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "",                         // Empty required field
 			ContactEmail:      stringPtr("invalid-email"), // Invalid email
 		}
@@ -315,6 +319,165 @@ func TestPostgresRepository_Update(t *testing.T) {
 		assert.Error(t, err, "Update should return error for invalid data")
 		assert.Contains(t, err.Error(), "validation", "Error should mention validation")
 	})
+}
+
+func TestRepositoryRoundTripsDirectoryRow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping unit test in short mode")
+	}
+
+	ctx := context.Background()
+
+	pgContainer, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	require.NoError(t, err, "Failed to start PostgreSQL container")
+	defer func() {
+		if err := pgContainer.Terminate(ctx); err != nil {
+			t.Logf("Failed to terminate PostgreSQL container: %v", err)
+		}
+	}()
+
+	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err, "Failed to get connection string")
+
+	db, err := database.NewDatabase(connStr, database.Config{
+		MaxOpenConns:    5,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: 5 * time.Minute,
+	})
+	require.NoError(t, err, "Failed to connect to database")
+	defer db.Close()
+
+	err = database.RunMigrations(db)
+	require.NoError(t, err, "Failed to run migrations")
+
+	conn, err := db.Acquire(ctx)
+	require.NoError(t, err, "Failed to acquire database connection")
+	defer conn.Release()
+
+	repo := NewPostgresRepository(conn.Conn())
+
+	directoryID := uuid.New()
+	_, err = conn.Conn().Exec(ctx, `
+		INSERT INTO businesses (
+			id, tin, registered_name, trade_name, business_type, operational_status,
+			registration_date, address, website, data_source, quality_flags
+		) VALUES ($1, NULL, 'AARAN HOTEL', NULL, 'other', 'unknown', NULL,
+			'Bole, Addis Ababa', 'https://example.test/aaran', 'addisbiz',
+			'{"phone_missing": true}'::jsonb)
+	`, directoryID)
+	require.NoError(t, err, "Failed to insert directory row")
+
+	_, err = conn.Conn().Exec(ctx, `
+		INSERT INTO business_sources (business_id, source, trust_rank_at_link, link_method, status)
+		VALUES ($1, 'addisbiz', 40, 'name', 'active')
+	`, directoryID)
+	require.NoError(t, err, "Failed to insert business source")
+
+	got, err := repo.GetByID(ctx, directoryID)
+	require.NoError(t, err, "GetByID should return the directory row")
+	require.NotNil(t, got)
+
+	assert.Equal(t, directoryID, got.ID)
+	assert.Nil(t, got.TIN, "directory row should have a nil TIN")
+	assert.Nil(t, got.RegistrationDate, "directory row should have a nil registration date")
+	assert.Equal(t, "AARAN HOTEL", got.RegisteredName)
+	assert.Equal(t, Other, got.BusinessType)
+	assert.Equal(t, Unknown, got.OperationalStatus)
+	assert.Equal(t, "Bole, Addis Ababa", got.Address)
+	require.NotNil(t, got.Website)
+	assert.Equal(t, "https://example.test/aaran", *got.Website)
+	assert.Equal(t, "addisbiz", got.DataSource)
+	assert.Equal(t, []string{"addisbiz"}, got.Sources)
+	assert.Equal(t, true, got.QualityFlags["phone_missing"])
+	assert.Nil(t, got.PaidUpCapital)
+	assert.Nil(t, got.MergedInto)
+}
+
+func TestRepositoryFollowsMergedInto(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping unit test in short mode")
+	}
+
+	ctx := context.Background()
+
+	pgContainer, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	require.NoError(t, err, "Failed to start PostgreSQL container")
+	defer func() {
+		if err := pgContainer.Terminate(ctx); err != nil {
+			t.Logf("Failed to terminate PostgreSQL container: %v", err)
+		}
+	}()
+
+	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err, "Failed to get connection string")
+
+	db, err := database.NewDatabase(connStr, database.Config{
+		MaxOpenConns:    5,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: 5 * time.Minute,
+	})
+	require.NoError(t, err, "Failed to connect to database")
+	defer db.Close()
+
+	err = database.RunMigrations(db)
+	require.NoError(t, err, "Failed to run migrations")
+
+	conn, err := db.Acquire(ctx)
+	require.NoError(t, err, "Failed to acquire database connection")
+	defer conn.Release()
+
+	repo := NewPostgresRepository(conn.Conn())
+
+	survivorID := uuid.New()
+	loserID := uuid.New()
+
+	_, err = conn.Conn().Exec(ctx, `
+		INSERT INTO businesses (
+			id, tin, registered_name, business_type, operational_status,
+			registration_date, address, data_source
+		) VALUES ($1, '1234567890', 'Survivor PLC', 'private_limited_company', 'active',
+			'2020-01-15', 'Survivor Address', 'manual')
+	`, survivorID)
+	require.NoError(t, err, "Failed to insert survivor")
+
+	_, err = conn.Conn().Exec(ctx, `
+		INSERT INTO businesses (
+			id, tin, registered_name, business_type, operational_status,
+			registration_date, address, data_source, merged_into
+		) VALUES ($1, '2222222222', 'Loser PLC', 'private_limited_company', 'active',
+			'2020-01-15', 'Loser Address', 'manual', $2)
+	`, loserID, survivorID)
+	require.NoError(t, err, "Failed to insert merged loser")
+
+	byID, err := repo.GetByID(ctx, loserID)
+	require.NoError(t, err, "GetByID should follow merged_into")
+	require.NotNil(t, byID)
+	assert.Equal(t, survivorID, byID.ID)
+
+	byTIN, err := repo.GetByTIN(ctx, "2222222222")
+	require.NoError(t, err, "GetByTIN should follow merged_into")
+	require.NotNil(t, byTIN)
+	assert.Equal(t, survivorID, byTIN.ID)
 }
 
 // stringPtr is a helper function to create string pointers

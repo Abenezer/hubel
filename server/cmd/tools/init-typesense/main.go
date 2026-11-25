@@ -69,11 +69,13 @@ func main() {
 		Name: "businesses",
 		Fields: []TypesenseFieldDefinition{
 			{Name: "id", Type: "string", Facet: false},
-			{Name: "tin", Type: "string", Facet: true},
+			{Name: "tin", Type: "string", Facet: true, Optional: true},
 			{Name: "registered_name", Type: "string", Facet: false},
 			{Name: "trade_name", Type: "string", Facet: false, Optional: true},
 			{Name: "business_type", Type: "string", Facet: true},
 			{Name: "operational_status", Type: "string", Facet: true},
+			{Name: "data_source", Type: "string", Facet: true},
+			{Name: "sources", Type: "string[]", Optional: true},
 		},
 	}
 
@@ -271,9 +273,14 @@ func indexBusinessData(client HTTPClient, databaseURL, typesenseURL, apiKey, col
 
 	// Query businesses
 	rows, err := conn.Query(context.Background(), `
-		SELECT id, tin, registered_name, trade_name, business_type, operational_status
+		SELECT id, tin, registered_name, trade_name, business_type, operational_status, data_source,
+			COALESCE((
+				SELECT array_agg(bs.source ORDER BY bs.source)
+				FROM business_sources bs
+				WHERE bs.business_id = businesses.id
+			), '{}') AS sources
 		FROM businesses
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL AND merged_into IS NULL
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to query businesses: %w", err)
@@ -284,24 +291,33 @@ func indexBusinessData(client HTTPClient, databaseURL, typesenseURL, apiKey, col
 	count := 0
 
 	for rows.Next() {
-		var id, tin, registeredName, businessType, operationalStatus string
-		var tradeName *string
+		var id, registeredName, businessType, operationalStatus, dataSource string
+		var tin, tradeName *string
+		var sources []string
 
-		err := rows.Scan(&id, &tin, &registeredName, &tradeName, &businessType, &operationalStatus)
+		err := rows.Scan(&id, &tin, &registeredName, &tradeName, &businessType, &operationalStatus, &dataSource, &sources)
 		if err != nil {
 			return fmt.Errorf("failed to scan business row: %w", err)
 		}
 
 		doc := map[string]interface{}{
 			"id":                 id,
-			"tin":                tin,
 			"registered_name":    registeredName,
 			"business_type":      businessType,
 			"operational_status": operationalStatus,
+			"data_source":        dataSource,
+		}
+
+		if tin != nil {
+			doc["tin"] = *tin
 		}
 
 		if tradeName != nil {
 			doc["trade_name"] = *tradeName
+		}
+
+		if len(sources) > 0 {
+			doc["sources"] = sources
 		}
 
 		documents = append(documents, doc)

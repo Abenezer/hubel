@@ -10,33 +10,40 @@ import (
 
 func TestValidateTIN(t *testing.T) {
 	t.Run("valid TIN", func(t *testing.T) {
-		err := validateTIN("1234567890")
+		err := validateTIN(stringPtr("1234567890"))
 		assert.Nil(t, err)
 	})
 
 	t.Run("empty TIN", func(t *testing.T) {
-		err := validateTIN("")
+		err := validateTIN(stringPtr(""))
+		require.NotNil(t, err)
+		assert.Equal(t, "REQUIRED", err.Code)
+		assert.Equal(t, "tin", err.Field)
+	})
+
+	t.Run("nil TIN", func(t *testing.T) {
+		err := validateTIN(nil)
 		require.NotNil(t, err)
 		assert.Equal(t, "REQUIRED", err.Code)
 		assert.Equal(t, "tin", err.Field)
 	})
 
 	t.Run("TIN too short", func(t *testing.T) {
-		err := validateTIN("123456789")
+		err := validateTIN(stringPtr("123456789"))
 		require.NotNil(t, err)
 		assert.Equal(t, "INVALID_FORMAT", err.Code)
 		assert.Equal(t, "tin", err.Field)
 	})
 
 	t.Run("TIN too long", func(t *testing.T) {
-		err := validateTIN("12345678901")
+		err := validateTIN(stringPtr("12345678901"))
 		require.NotNil(t, err)
 		assert.Equal(t, "INVALID_FORMAT", err.Code)
 		assert.Equal(t, "tin", err.Field)
 	})
 
 	t.Run("TIN with letters", func(t *testing.T) {
-		err := validateTIN("123456789A")
+		err := validateTIN(stringPtr("123456789A"))
 		require.NotNil(t, err)
 		assert.Equal(t, "INVALID_FORMAT", err.Code)
 		assert.Equal(t, "tin", err.Field)
@@ -58,7 +65,7 @@ func TestValidateRegisteredName(t *testing.T) {
 
 	t.Run("name too long", func(t *testing.T) {
 		longName := ""
-		for i := 0; i < 256; i++ {
+		for i := 0; i < 513; i++ {
 			longName += "a"
 		}
 		err := validateRegisteredName(longName)
@@ -93,7 +100,7 @@ func TestValidateTradeName(t *testing.T) {
 
 	t.Run("trade name too long", func(t *testing.T) {
 		longName := ""
-		for i := 0; i < 256; i++ {
+		for i := 0; i < 513; i++ {
 			longName += "a"
 		}
 		err := validateTradeName(longName)
@@ -161,12 +168,12 @@ func TestValidateOperationalStatus(t *testing.T) {
 func TestValidateRegistrationDate(t *testing.T) {
 	t.Run("valid registration date", func(t *testing.T) {
 		date := time.Now().AddDate(-1, 0, 0) // 1 year ago
-		err := validateRegistrationDate(date)
+		err := validateRegistrationDate(&date)
 		assert.Nil(t, err)
 	})
 
 	t.Run("zero date", func(t *testing.T) {
-		date := time.Time{}
+		var date *time.Time
 		err := validateRegistrationDate(date)
 		require.NotNil(t, err)
 		assert.Equal(t, "REQUIRED", err.Code)
@@ -175,7 +182,7 @@ func TestValidateRegistrationDate(t *testing.T) {
 
 	t.Run("future date", func(t *testing.T) {
 		date := time.Now().AddDate(0, 0, 1) // Tomorrow
-		err := validateRegistrationDate(date)
+		err := validateRegistrationDate(&date)
 		require.NotNil(t, err)
 		assert.Equal(t, "FUTURE_DATE", err.Code)
 		assert.Equal(t, "registration_date", err.Field)
@@ -183,7 +190,7 @@ func TestValidateRegistrationDate(t *testing.T) {
 
 	t.Run("date too far in past", func(t *testing.T) {
 		date := time.Date(1899, 12, 31, 0, 0, 0, 0, time.UTC)
-		err := validateRegistrationDate(date)
+		err := validateRegistrationDate(&date)
 		require.NotNil(t, err)
 		assert.Equal(t, "INVALID_DATE", err.Code)
 		assert.Equal(t, "registration_date", err.Field)
@@ -191,7 +198,7 @@ func TestValidateRegistrationDate(t *testing.T) {
 
 	t.Run("valid old date", func(t *testing.T) {
 		date := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
-		err := validateRegistrationDate(date)
+		err := validateRegistrationDate(&date)
 		assert.Nil(t, err)
 	})
 }
@@ -322,12 +329,12 @@ func TestValidateContact(t *testing.T) {
 func TestValidateBusiness(t *testing.T) {
 	t.Run("valid business", func(t *testing.T) {
 		business := &Business{
-			TIN:               "1234567890",
+			TIN:               stringPtr("1234567890"),
 			RegisteredName:    "Addis Ababa Coffee Export PLC",
 			TradeName:         stringPtr("AA Coffee"),
 			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate:  time.Now().AddDate(-1, 0, 0),
+			RegistrationDate:  timePtr(time.Now().AddDate(-1, 0, 0)),
 			Address:           "Bole Road, Addis Ababa, Ethiopia",
 			ContactPhone:      stringPtr("+251911234567"),
 			ContactEmail:      stringPtr("contact@example.com"),
@@ -339,14 +346,14 @@ func TestValidateBusiness(t *testing.T) {
 
 	t.Run("business with multiple validation errors", func(t *testing.T) {
 		business := &Business{
-			TIN:               "",                                  // Invalid: empty
-			RegisteredName:    "",                                  // Invalid: empty
-			TradeName:         stringPtr("AA@Coffee"),              // Invalid: invalid chars
-			BusinessType:      BusinessType("invalid_type"),        // Invalid: not in enum
-			OperationalStatus: OperationalStatus("invalid_status"), // Invalid: not in enum
-			RegistrationDate:  time.Now().AddDate(0, 0, 1),         // Invalid: future date
-			Address:           "",                                  // Invalid: empty
-			ContactPhone:      nil,                                 // Invalid: no contact methods
+			TIN:               stringPtr(""),                        // Invalid: empty
+			RegisteredName:    "",                                   // Invalid: empty
+			TradeName:         stringPtr("AA@Coffee"),               // Invalid: invalid chars
+			BusinessType:      BusinessType("invalid_type"),         // Invalid: not in enum
+			OperationalStatus: OperationalStatus("invalid_status"),  // Invalid: not in enum
+			RegistrationDate:  timePtr(time.Now().AddDate(0, 0, 1)), // Invalid: future date
+			Address:           "",                                   // Invalid: empty
+			ContactPhone:      nil,                                  // Invalid: no contact methods
 			ContactEmail:      nil,
 		}
 
@@ -371,12 +378,12 @@ func TestValidateBusiness(t *testing.T) {
 
 	t.Run("business with valid optional fields missing", func(t *testing.T) {
 		business := &Business{
-			TIN:               "1234567890",
+			TIN:               stringPtr("1234567890"),
 			RegisteredName:    "Addis Ababa Coffee Export PLC",
 			TradeName:         nil, // Optional: can be nil
 			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
-			RegistrationDate:  time.Now().AddDate(-1, 0, 0),
+			RegistrationDate:  timePtr(time.Now().AddDate(-1, 0, 0)),
 			Address:           "Bole Road, Addis Ababa, Ethiopia",
 			ContactPhone:      stringPtr("+251911234567"),
 			ContactEmail:      nil, // Optional: can be nil if phone is provided
@@ -385,6 +392,14 @@ func TestValidateBusiness(t *testing.T) {
 		errors := ValidateBusiness(business)
 		assert.Empty(t, errors)
 	})
+}
+
+func TestValidateBusinessRequiresTIN(t *testing.T) {
+	b := &Business{RegisteredName: "X", BusinessType: Other, OperationalStatus: Unknown}
+
+	errs := ValidateBusiness(b)
+
+	assert.Contains(t, errs.Error(), "TIN is required")
 }
 
 func TestValidateStateTransition(t *testing.T) {
@@ -436,7 +451,7 @@ func TestValidateStateTransition(t *testing.T) {
 func TestNormalizeBusiness(t *testing.T) {
 	t.Run("normalizes business fields", func(t *testing.T) {
 		business := &Business{
-			TIN:            "  1234567890  ",
+			TIN:            stringPtr("  1234567890  "),
 			RegisteredName: "  Addis Ababa Coffee Export PLC  ",
 			TradeName:      stringPtr("  AA Coffee  "),
 			Address:        "  Bole Road, Addis Ababa, Ethiopia  ",
@@ -446,7 +461,8 @@ func TestNormalizeBusiness(t *testing.T) {
 
 		NormalizeBusiness(business)
 
-		assert.Equal(t, "1234567890", business.TIN)
+		require.NotNil(t, business.TIN)
+		assert.Equal(t, "1234567890", *business.TIN)
 		assert.Equal(t, "Addis Ababa Coffee Export PLC", business.RegisteredName)
 		assert.Equal(t, "AA Coffee", *business.TradeName)
 		assert.Equal(t, "Bole Road, Addis Ababa, Ethiopia", business.Address)
@@ -456,7 +472,7 @@ func TestNormalizeBusiness(t *testing.T) {
 
 	t.Run("handles nil optional fields", func(t *testing.T) {
 		business := &Business{
-			TIN:            "1234567890",
+			TIN:            stringPtr("1234567890"),
 			RegisteredName: "Addis Ababa Coffee Export PLC",
 			TradeName:      nil,
 			Address:        "Bole Road, Addis Ababa, Ethiopia",
@@ -466,11 +482,17 @@ func TestNormalizeBusiness(t *testing.T) {
 
 		NormalizeBusiness(business)
 
-		assert.Equal(t, "1234567890", business.TIN)
+		require.NotNil(t, business.TIN)
+		assert.Equal(t, "1234567890", *business.TIN)
 		assert.Equal(t, "Addis Ababa Coffee Export PLC", business.RegisteredName)
 		assert.Nil(t, business.TradeName)
 		assert.Equal(t, "Bole Road, Addis Ababa, Ethiopia", business.Address)
 		assert.Nil(t, business.ContactPhone)
 		assert.Nil(t, business.ContactEmail)
 	})
+}
+
+// timePtr returns a pointer to the given time.
+func timePtr(t time.Time) *time.Time {
+	return &t
 }

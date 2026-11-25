@@ -75,12 +75,12 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 		// Create test data
 		testBusiness := &business.Business{
 			ID:                uuid.New(),
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Test Business",
 			TradeName:         helpers.StringPtr("Test Trade Name"),
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Now(),
+			RegistrationDate:  timePtr(time.Now()),
 			Address:           "Test Address",
 			ContactPhone:      helpers.StringPtr("1234567890"),
 			ContactEmail:      helpers.StringPtr("test@example.com"),
@@ -118,7 +118,9 @@ func TestGetBusinessByTIN_Contract(t *testing.T) {
 
 		responseBusiness := responseWrapper.Data
 
-		assert.Equal(t, testBusiness.TIN, responseBusiness.TIN)
+		require.NotNil(t, responseBusiness.TIN)
+		require.NotNil(t, testBusiness.TIN)
+		assert.Equal(t, *testBusiness.TIN, *responseBusiness.TIN)
 		assert.Equal(t, testBusiness.RegisteredName, responseBusiness.RegisteredName)
 		if testBusiness.TradeName != nil {
 			assert.Equal(t, *testBusiness.TradeName, *responseBusiness.TradeName)
@@ -237,12 +239,12 @@ func TestGetBusinessByTIN_ResponseStructure(t *testing.T) {
 		// Create test data
 		testBusiness := &business.Business{
 			ID:                uuid.New(),
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Test Business",
 			TradeName:         helpers.StringPtr("Test Trade Name"),
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Now(),
+			RegistrationDate:  timePtr(time.Now()),
 			Address:           "Test Address",
 			ContactPhone:      helpers.StringPtr("1234567890"),
 			ContactEmail:      helpers.StringPtr("test@example.com"),
@@ -282,7 +284,8 @@ func TestGetBusinessByTIN_ResponseStructure(t *testing.T) {
 
 		// Verify all required fields are present
 		assert.NotEmpty(t, responseBusiness.ID)
-		assert.Equal(t, "1234567890", responseBusiness.TIN)
+		require.NotNil(t, responseBusiness.TIN)
+		assert.Equal(t, "1234567890", *responseBusiness.TIN)
 		assert.Equal(t, "Test Business", responseBusiness.RegisteredName)
 		if responseBusiness.TradeName != nil {
 			assert.Equal(t, "Test Trade Name", *responseBusiness.TradeName)

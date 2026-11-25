@@ -69,11 +69,11 @@ func TestDeleteBusiness_Contract(t *testing.T) {
 		// Create test business
 		testBusiness := &business.Business{
 			ID:                uuid.New(),
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Test Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Test Street, Addis Ababa",
 			ContactPhone:      helpers.StringPtr("+251911234567"),
 			ContactEmail:      helpers.StringPtr("contact@test.et"),
@@ -231,11 +231,11 @@ func TestDeleteBusiness_Contract(t *testing.T) {
 		// Create test business
 		testBusiness := &business.Business{
 			ID:                uuid.New(),
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Test Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Test Street, Addis Ababa",
 			ContactPhone:      helpers.StringPtr("+251911234567"),
 		}

@@ -64,11 +64,13 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 		Name: "businesses",
 		Fields: []api.Field{
 			{Name: "id", Type: "string"},
-			{Name: "tin", Type: "string"},
+			{Name: "tin", Type: "string", Optional: &optional},
 			{Name: "registered_name", Type: "string"},
 			{Name: "trade_name", Type: "string", Optional: &optional},
 			{Name: "business_type", Type: "string"},
 			{Name: "operational_status", Type: "string"},
+			{Name: "data_source", Type: "string", Optional: &optional},
+			{Name: "sources", Type: "string[]", Optional: &optional},
 		},
 	}
 
@@ -98,7 +100,9 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 	testBusinesses := []*Business{
 		{
 			ID:                uuid.New(),
-			TIN:               "1234567890",
+			TIN:               stringPtr("1234567890"),
+			DataSource:        "manual",
+			Sources:           []string{"manual"},
 			RegisteredName:    "Addis Ababa Coffee Export PLC",
 			TradeName:         stringPtr("AA Coffee"),
 			BusinessType:      PrivateLimitedCompany,
@@ -106,7 +110,9 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 		},
 		{
 			ID:                uuid.New(),
-			TIN:               "0987654321",
+			TIN:               stringPtr("0987654321"),
+			DataSource:        "manual",
+			Sources:           []string{"manual"},
 			RegisteredName:    "Ethiopian Coffee Traders Ltd",
 			TradeName:         stringPtr("ETC Coffee"),
 			BusinessType:      PrivateLimitedCompany,
@@ -114,11 +120,21 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 		},
 		{
 			ID:                uuid.New(),
-			TIN:               "1111111111",
+			TIN:               stringPtr("1111111111"),
+			DataSource:        "manual",
+			Sources:           []string{"manual"},
 			RegisteredName:    "Dire Dawa Textile Manufacturing Company",
 			TradeName:         stringPtr("DD Textile"),
 			BusinessType:      PrivateLimitedCompany,
 			OperationalStatus: Active,
+		},
+		{
+			ID:                uuid.New(),
+			RegisteredName:    "AARAN HOTEL",
+			BusinessType:      Other,
+			OperationalStatus: Unknown,
+			DataSource:        "addisbiz",
+			Sources:           []string{"addisbiz"},
 		},
 	}
 
@@ -139,7 +155,7 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 		// Verify result structure
 		for _, result := range results {
 			assert.NotEqual(t, uuid.Nil, result.ID, "ID should not be nil")
-			assert.NotEmpty(t, result.TIN, "TIN should not be empty")
+			assert.NotNil(t, result.TIN, "TIN should not be nil")
 			assert.NotEmpty(t, result.RegisteredName, "RegisteredName should not be empty")
 			assert.NotEqual(t, BusinessType(""), result.BusinessType, "BusinessType should not be empty")
 			assert.NotEqual(t, OperationalStatus(""), result.OperationalStatus, "OperationalStatus should not be empty")
@@ -158,6 +174,25 @@ func TestTypesenseSearcher_SearchByName(t *testing.T) {
 			}
 		}
 		assert.True(t, foundCoffee || foundECT, "Should find at least one coffee-related business")
+	})
+
+	t.Run("SearchByName_DirectoryRowHasNilTIN", func(t *testing.T) {
+		results, err := searcher.SearchByName(ctx, "AARAN", 10)
+
+		require.NoError(t, err, "SearchByName should not return error")
+		require.NotNil(t, results, "Results should not be nil")
+
+		var found *BusinessSearchResult
+		for i := range results {
+			if results[i].RegisteredName == "AARAN HOTEL" {
+				found = &results[i]
+				break
+			}
+		}
+		require.NotNil(t, found, "Should find the directory row")
+		assert.Nil(t, found.TIN, "directory row TIN should be nil")
+		assert.Equal(t, "addisbiz", found.DataSource)
+		assert.Equal(t, []string{"addisbiz"}, found.Sources)
 	})
 
 	t.Run("SearchByName_PartialMatch", func(t *testing.T) {

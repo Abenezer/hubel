@@ -91,20 +91,20 @@ func TestBulkImportIntegration(t *testing.T) {
 		csvData := createTestCSV(t, []business.Business{
 			{
 				RegisteredName:    "Test Business 1",
-				TIN:               "1234567890",
+				TIN:               strPtr("1234567890"),
 				BusinessType:      "sole_proprietorship",
 				OperationalStatus: "active",
-				RegistrationDate:  time.Now(),
+				RegistrationDate:  timePtr(time.Now()),
 				Address:           "123 Main St, Addis Ababa",
 				ContactPhone:      helpers.StringPtr("+251912345678"),
 				ContactEmail:      helpers.StringPtr("test1@example.com"),
 			},
 			{
 				RegisteredName:    "Test Business 2",
-				TIN:               "1234567891",
+				TIN:               strPtr("1234567891"),
 				BusinessType:      "private_limited_company",
 				OperationalStatus: "active",
-				RegistrationDate:  time.Now(),
+				RegistrationDate:  timePtr(time.Now()),
 				Address:           "456 Oak Ave, Addis Ababa",
 				ContactPhone:      helpers.StringPtr("+251987654321"),
 				ContactEmail:      helpers.StringPtr("test2@example.com"),
@@ -159,10 +159,10 @@ func TestBulkImportIntegration(t *testing.T) {
 		// First, create a business with a known TIN
 		testBusiness := &business.Business{
 			RegisteredName:    "Existing Business",
-			TIN:               "9999999999",
+			TIN:               strPtr("9999999999"),
 			BusinessType:      "sole_proprietorship",
 			OperationalStatus: "active",
-			RegistrationDate:  time.Now(),
+			RegistrationDate:  timePtr(time.Now()),
 			Address:           "789 Existing St, Addis Ababa",
 			ContactPhone:      helpers.StringPtr("+251912345678"),
 			ContactEmail:      helpers.StringPtr("existing@example.com"),
@@ -174,10 +174,10 @@ func TestBulkImportIntegration(t *testing.T) {
 		csvData := createTestCSV(t, []business.Business{
 			{
 				RegisteredName:    "Duplicate Business",
-				TIN:               "9999999999", // Duplicate TIN
+				TIN:               strPtr("9999999999"), // Duplicate TIN
 				BusinessType:      "private_limited_company",
 				OperationalStatus: "active",
-				RegistrationDate:  time.Now(),
+				RegistrationDate:  timePtr(time.Now()),
 				Address:           "123 Duplicate St, Addis Ababa",
 			},
 		})
@@ -220,10 +220,10 @@ func TestBulkImportIntegration(t *testing.T) {
 		csvData := createTestCSV(t, []business.Business{
 			{
 				RegisteredName:    "",               // Invalid: empty name
-				TIN:               "123",            // Invalid: too short
+				TIN:               strPtr("123"),    // Invalid: too short
 				BusinessType:      "invalid_type",   // Invalid: not a valid type
 				OperationalStatus: "invalid_status", // Invalid: not a valid status
-				RegistrationDate:  time.Now(),
+				RegistrationDate:  timePtr(time.Now()),
 				Address:           "", // Invalid: empty address
 			},
 		})
@@ -345,13 +345,21 @@ func createTestCSV(t *testing.T, businesses []business.Business) []byte {
 		if b.ContactEmail != nil {
 			email = *b.ContactEmail
 		}
+		tin := ""
+		if b.TIN != nil {
+			tin = *b.TIN
+		}
+		registrationDate := ""
+		if b.RegistrationDate != nil {
+			registrationDate = b.RegistrationDate.Format("2006-01-02")
+		}
 
 		row := []string{
 			b.RegisteredName,
-			b.TIN,
+			tin,
 			string(b.BusinessType),
 			string(b.OperationalStatus),
-			b.RegistrationDate.Format("2006-01-02"),
+			registrationDate,
 			b.Address,
 			phone,
 			email,

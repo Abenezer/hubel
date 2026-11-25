@@ -71,11 +71,11 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		_, _ = db.Exec(ctx, "DELETE FROM businesses WHERE tin = $1", "1234567890")
 
 		existingBusiness := &business.Business{
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Original Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "123 Original Street, Addis Ababa",
 			ContactEmail:      helpers.StringPtr("original@business.et"),
 		}
@@ -216,11 +216,11 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		_, _ = db.Exec(ctx, "DELETE FROM businesses WHERE tin = $1", "9876543210")
 
 		existingBusiness := &business.Business{
-			TIN:               "9876543210",
+			TIN:               strPtr("9876543210"),
 			RegisteredName:    "Concurrent Test Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2021, 2, 20, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2021, 2, 20, 0, 0, 0, 0, time.UTC)),
 			Address:           "100 Concurrent Street, Addis Ababa",
 			ContactEmail:      helpers.StringPtr("concurrent@business.et"),
 		}
@@ -330,11 +330,11 @@ func TestBusinessConcurrentUpdate_Integration(t *testing.T) {
 		_, _ = db.Exec(ctx, "DELETE FROM businesses WHERE tin = $1", "5555555555")
 
 		existingBusiness := &business.Business{
-			TIN:               "5555555555",
+			TIN:               strPtr("5555555555"),
 			RegisteredName:    "Timestamp Test Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2022, 3, 25, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2022, 3, 25, 0, 0, 0, 0, time.UTC)),
 			Address:           "555 Timestamp Street, Addis Ababa",
 			ContactEmail:      helpers.StringPtr("timestamp@business.et"),
 		}

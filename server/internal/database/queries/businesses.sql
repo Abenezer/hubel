@@ -11,17 +11,17 @@ INSERT INTO businesses (
     contact_email
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
-) RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at;
+) RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital;
 
 -- name: GetBusinessByID :one
-SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses
 WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetBusinessByTIN :one
-SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses
-WHERE tin = $1 AND deleted_at IS NULL;
+WHERE tin = $1 AND tin IS NOT NULL AND deleted_at IS NULL;
 
 -- name: UpdateBusiness :one
 UPDATE businesses
@@ -36,7 +36,7 @@ SET
     contact_email = $9,
     updated_at = NOW()
 WHERE id = $1 AND updated_at = $10 AND deleted_at IS NULL
-RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at;
+RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital;
 
 -- name: SoftDeleteBusiness :exec
 UPDATE businesses
@@ -44,10 +44,11 @@ SET deleted_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListBusinesses :many
-SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses
 WHERE
     (@include_deleted::boolean OR deleted_at IS NULL) AND
+    merged_into IS NULL AND
     (@operational_status::text IS NULL OR @operational_status = '' OR operational_status = @operational_status)
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2;
@@ -57,6 +58,7 @@ SELECT COUNT(*)
 FROM businesses
 WHERE
     (@include_deleted::boolean OR deleted_at IS NULL) AND
+    merged_into IS NULL AND
     (@operational_status::text IS NULL OR @operational_status = '' OR operational_status = @operational_status);
 
 -- name: BulkCreateBusinesses :copyfrom

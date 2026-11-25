@@ -67,7 +67,7 @@ func (s *TypesenseSearcher) SearchByName(ctx context.Context, query string, limi
 		}
 
 		if tin, ok := doc["tin"].(string); ok {
-			result.TIN = tin
+			result.TIN = &tin
 		}
 
 		if name, ok := doc["registered_name"].(string); ok {
@@ -76,6 +76,18 @@ func (s *TypesenseSearcher) SearchByName(ctx context.Context, query string, limi
 
 		if tradeName, ok := doc["trade_name"].(string); ok {
 			result.TradeName = &tradeName
+		}
+
+		if dataSource, ok := doc["data_source"].(string); ok {
+			result.DataSource = dataSource
+		}
+
+		if sources, ok := doc["sources"].([]interface{}); ok {
+			for _, source := range sources {
+				if sourceName, ok := source.(string); ok {
+					result.Sources = append(result.Sources, sourceName)
+				}
+			}
 		}
 
 		if businessType, ok := doc["business_type"].(string); ok {
@@ -94,17 +106,7 @@ func (s *TypesenseSearcher) SearchByName(ctx context.Context, query string, limi
 
 // Index adds or updates a business in the search index
 func (s *TypesenseSearcher) Index(ctx context.Context, business *Business) error {
-	doc := map[string]interface{}{
-		"id":                 business.ID.String(),
-		"tin":                business.TIN,
-		"registered_name":    business.RegisteredName,
-		"business_type":      string(business.BusinessType),
-		"operational_status": string(business.OperationalStatus),
-	}
-
-	if business.TradeName != nil {
-		doc["trade_name"] = *business.TradeName
-	}
+	doc := businessSearchDocument(business)
 
 	_, err := s.client.Collection(s.collection).Documents().Upsert(ctx, doc)
 	if err != nil {
@@ -119,19 +121,7 @@ func (s *TypesenseSearcher) BulkIndex(ctx context.Context, businesses []*Busines
 	docs := make([]interface{}, len(businesses))
 
 	for i, business := range businesses {
-		doc := map[string]interface{}{
-			"id":                 business.ID.String(),
-			"tin":                business.TIN,
-			"registered_name":    business.RegisteredName,
-			"business_type":      string(business.BusinessType),
-			"operational_status": string(business.OperationalStatus),
-		}
-
-		if business.TradeName != nil {
-			doc["trade_name"] = *business.TradeName
-		}
-
-		docs[i] = doc
+		docs[i] = businessSearchDocument(business)
 	}
 
 	action := "upsert"
@@ -144,6 +134,35 @@ func (s *TypesenseSearcher) BulkIndex(ctx context.Context, businesses []*Busines
 	}
 
 	return nil
+}
+
+// businessSearchDocument builds a Typesense document. Optional fields are
+// omitted rather than written as null so schema fields can be optional.
+func businessSearchDocument(business *Business) map[string]interface{} {
+	doc := map[string]interface{}{
+		"id":                 business.ID.String(),
+		"registered_name":    business.RegisteredName,
+		"business_type":      string(business.BusinessType),
+		"operational_status": string(business.OperationalStatus),
+	}
+
+	if business.TIN != nil {
+		doc["tin"] = *business.TIN
+	}
+
+	if business.TradeName != nil {
+		doc["trade_name"] = *business.TradeName
+	}
+
+	if business.DataSource != "" {
+		doc["data_source"] = business.DataSource
+	}
+
+	if len(business.Sources) > 0 {
+		doc["sources"] = business.Sources
+	}
+
+	return doc
 }
 
 // Delete removes a business from the search index

@@ -12,7 +12,7 @@ import (
 )
 
 type BulkCreateBusinessesParams struct {
-	Tin               string      `json:"tin"`
+	Tin               pgtype.Text `json:"tin"`
 	RegisteredName    string      `json:"registered_name"`
 	TradeName         pgtype.Text `json:"trade_name"`
 	BusinessType      string      `json:"business_type"`
@@ -28,6 +28,7 @@ SELECT COUNT(*)
 FROM businesses
 WHERE
     ($1::boolean OR deleted_at IS NULL) AND
+    merged_into IS NULL AND
     ($2::text IS NULL OR $2 = '' OR operational_status = $2)
 `
 
@@ -56,11 +57,11 @@ INSERT INTO businesses (
     contact_email
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
-) RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+) RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 `
 
 type CreateBusinessParams struct {
-	Tin               string      `json:"tin"`
+	Tin               pgtype.Text `json:"tin"`
 	RegisteredName    string      `json:"registered_name"`
 	TradeName         pgtype.Text `json:"trade_name"`
 	BusinessType      string      `json:"business_type"`
@@ -98,12 +99,21 @@ func (q *Queries) CreateBusiness(ctx context.Context, arg CreateBusinessParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Website,
+		&i.DataSource,
+		&i.SourceSyncedAt,
+		&i.QualityFlags,
+		&i.MergedInto,
+		&i.NormalizedName,
+		&i.RegisteredNameAm,
+		&i.SourceRegNo,
+		&i.PaidUpCapital,
 	)
 	return i, err
 }
 
 const getBusinessByID = `-- name: GetBusinessByID :one
-SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses
 WHERE id = $1 AND deleted_at IS NULL
 `
@@ -125,17 +135,26 @@ func (q *Queries) GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Website,
+		&i.DataSource,
+		&i.SourceSyncedAt,
+		&i.QualityFlags,
+		&i.MergedInto,
+		&i.NormalizedName,
+		&i.RegisteredNameAm,
+		&i.SourceRegNo,
+		&i.PaidUpCapital,
 	)
 	return i, err
 }
 
 const getBusinessByTIN = `-- name: GetBusinessByTIN :one
-SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses
-WHERE tin = $1 AND deleted_at IS NULL
+WHERE tin = $1 AND tin IS NOT NULL AND deleted_at IS NULL
 `
 
-func (q *Queries) GetBusinessByTIN(ctx context.Context, tin string) (Business, error) {
+func (q *Queries) GetBusinessByTIN(ctx context.Context, tin pgtype.Text) (Business, error) {
 	row := q.db.QueryRow(ctx, getBusinessByTIN, tin)
 	var i Business
 	err := row.Scan(
@@ -152,15 +171,25 @@ func (q *Queries) GetBusinessByTIN(ctx context.Context, tin string) (Business, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Website,
+		&i.DataSource,
+		&i.SourceSyncedAt,
+		&i.QualityFlags,
+		&i.MergedInto,
+		&i.NormalizedName,
+		&i.RegisteredNameAm,
+		&i.SourceRegNo,
+		&i.PaidUpCapital,
 	)
 	return i, err
 }
 
 const listBusinesses = `-- name: ListBusinesses :many
-SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses
 WHERE
     ($3::boolean OR deleted_at IS NULL) AND
+    merged_into IS NULL AND
     ($4::text IS NULL OR $4 = '' OR operational_status = $4)
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2
@@ -201,6 +230,15 @@ func (q *Queries) ListBusinesses(ctx context.Context, arg ListBusinessesParams) 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.Website,
+			&i.DataSource,
+			&i.SourceSyncedAt,
+			&i.QualityFlags,
+			&i.MergedInto,
+			&i.NormalizedName,
+			&i.RegisteredNameAm,
+			&i.SourceRegNo,
+			&i.PaidUpCapital,
 		); err != nil {
 			return nil, err
 		}
@@ -236,7 +274,7 @@ SET
     contact_email = $9,
     updated_at = NOW()
 WHERE id = $1 AND updated_at = $10 AND deleted_at IS NULL
-RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at
+RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 `
 
 type UpdateBusinessParams struct {
@@ -280,6 +318,15 @@ func (q *Queries) UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Website,
+		&i.DataSource,
+		&i.SourceSyncedAt,
+		&i.QualityFlags,
+		&i.MergedInto,
+		&i.NormalizedName,
+		&i.RegisteredNameAm,
+		&i.SourceRegNo,
+		&i.PaidUpCapital,
 	)
 	return i, err
 }

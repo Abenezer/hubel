@@ -92,7 +92,8 @@ func (p *CSVParser) parseCSVRow(rowNumber int, row []string) (*Business, []*CSVP
 		})
 	}
 
-	business.TIN = strings.TrimSpace(row[1])
+	tin := strings.TrimSpace(row[1])
+	business.TIN = &tin
 	if tinErr := validateTIN(business.TIN); tinErr != nil {
 		errors = append(errors, &CSVParseError{
 			Row:     rowNumber,
@@ -154,7 +155,7 @@ func (p *CSVParser) parseCSVRow(rowNumber int, row []string) (*Business, []*CSVP
 				Message: "registration date must be in YYYY-MM-DD format",
 			})
 		} else {
-			business.RegistrationDate = regDate
+			business.RegistrationDate = &regDate
 		}
 	}
 

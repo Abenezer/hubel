@@ -87,7 +87,8 @@ func TestCreateBusiness_Contract(t *testing.T) {
 
 		// Verify returned business data
 		assert.NotEmpty(t, createdBusiness.ID)
-		assert.Equal(t, "1234567890", createdBusiness.TIN)
+		require.NotNil(t, createdBusiness.TIN)
+		assert.Equal(t, "1234567890", *createdBusiness.TIN)
 		assert.Equal(t, "Test Business PLC", createdBusiness.RegisteredName)
 		assert.Equal(t, "Test Biz", *createdBusiness.TradeName)
 		assert.Equal(t, "123 Test Street, Addis Ababa", createdBusiness.Address)
@@ -229,11 +230,11 @@ func TestCreateBusiness_Contract(t *testing.T) {
 		// Create existing business
 		existingBusiness := &business.Business{
 			ID:                uuid.New(),
-			TIN:               "1234567890",
+			TIN:               strPtr("1234567890"),
 			RegisteredName:    "Existing Business PLC",
 			BusinessType:      business.PrivateLimitedCompany,
 			OperationalStatus: business.Active,
-			RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+			RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 			Address:           "Existing Address",
 			ContactPhone:      helpers.StringPtr("+251911234567"),
 		}

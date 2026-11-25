@@ -179,7 +179,7 @@ func (h *BusinessHandler) GetByID(c *fiber.Ctx) error {
 
 	log.Info().
 		Str("business_id", businessID.String()).
-		Str("tin", biz.TIN).
+		Str("tin", tinValue(biz.TIN)).
 		Msg("Business found, returning response")
 
 	// Return the business information wrapped in a data response
@@ -590,11 +590,11 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 	business.NormalizeBusiness(businessModel)
 
 	// Check for duplicate TIN
-	log.Info().Str("tin", businessModel.TIN).Msg("Checking for duplicate TIN")
+	log.Info().Str("tin", tinValue(businessModel.TIN)).Msg("Checking for duplicate TIN")
 
-	existingBusiness, err := h.businessRepo.GetByTIN(c.Context(), businessModel.TIN)
+	existingBusiness, err := h.businessRepo.GetByTIN(c.Context(), tinValue(businessModel.TIN))
 	if err == nil && existingBusiness != nil {
-		log.Warn().Str("tin", businessModel.TIN).Msg("Duplicate TIN detected")
+		log.Warn().Str("tin", tinValue(businessModel.TIN)).Msg("Duplicate TIN detected")
 
 		return c.Status(http.StatusConflict).JSON(ErrorResponse{
 			Type:     "https://hubel.dev/errors/conflict",
@@ -605,7 +605,7 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 		})
 	}
 	if err != nil && err != business.ErrNotFound {
-		log.Error().Err(err).Str("tin", businessModel.TIN).Msg("Error checking for duplicate TIN")
+		log.Error().Err(err).Str("tin", tinValue(businessModel.TIN)).Msg("Error checking for duplicate TIN")
 
 		return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
 			Type:     "https://hubel.dev/errors/internal-server-error",
@@ -616,13 +616,13 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Info().Str("tin", businessModel.TIN).Msg("TIN uniqueness verified")
+	log.Info().Str("tin", tinValue(businessModel.TIN)).Msg("TIN uniqueness verified")
 
 	// Create business in database
-	log.Info().Str("tin", businessModel.TIN).Msg("Creating business in database")
+	log.Info().Str("tin", tinValue(businessModel.TIN)).Msg("Creating business in database")
 
 	if err := h.businessRepo.Create(c.Context(), businessModel); err != nil {
-		log.Error().Err(err).Str("tin", businessModel.TIN).Msg("Database creation failed")
+		log.Error().Err(err).Str("tin", tinValue(businessModel.TIN)).Msg("Database creation failed")
 
 		// Handle specific error cases
 		if err == business.ErrDuplicateTIN {
@@ -646,7 +646,7 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 
 	log.Info().
 		Str("business_id", businessModel.ID.String()).
-		Str("tin", businessModel.TIN).
+		Str("tin", tinValue(businessModel.TIN)).
 		Msg("Business created successfully in database")
 
 	// Async Typesense indexing
@@ -659,13 +659,13 @@ func (h *BusinessHandler) CreateBusiness(c *fiber.Ctx) error {
 				log.Error().
 					Err(err).
 					Str("business_id", businessModel.ID.String()).
-					Str("tin", businessModel.TIN).
+					Str("tin", tinValue(businessModel.TIN)).
 					Msg("Failed to index business in Typesense")
 			}
 
 			log.Info().
 				Str("business_id", businessModel.ID.String()).
-				Str("tin", businessModel.TIN).
+				Str("tin", tinValue(businessModel.TIN)).
 				Msg("Business indexed in Typesense")
 		}()
 	}
@@ -758,12 +758,12 @@ func (h *BusinessHandler) BulkImportBusinesses(c *fiber.Ctx) error {
 
 		// Check for duplicates in this batch
 		for _, biz := range batch {
-			existing, err := h.businessRepo.GetByTIN(c.Context(), biz.TIN)
+			existing, err := h.businessRepo.GetByTIN(c.Context(), tinValue(biz.TIN))
 			if err == nil && existing != nil {
 				importErrors = append(importErrors, &business.CSVParseError{
 					Row:     0, // Row number not available in this context
 					Field:   "tin",
-					Message: fmt.Sprintf("TIN %s already exists", biz.TIN),
+					Message: fmt.Sprintf("TIN %s already exists", tinValue(biz.TIN)),
 				})
 				duplicates++
 				continue
@@ -775,7 +775,7 @@ func (h *BusinessHandler) BulkImportBusinesses(c *fiber.Ctx) error {
 		for _, biz := range batch {
 			hasDuplicate := false
 			for _, err := range importErrors {
-				if err.Field == "tin" && strings.Contains(err.Message, biz.TIN) {
+				if err.Field == "tin" && strings.Contains(err.Message, tinValue(biz.TIN)) {
 					hasDuplicate = true
 					break
 				}
@@ -956,10 +956,10 @@ func (h *BusinessHandler) UpdateBusiness(c *fiber.Ctx) error {
 	}
 
 	// Check TIN immutability
-	if request.TIN != nil && *request.TIN != existingBusiness.TIN {
+	if request.TIN != nil && (existingBusiness.TIN == nil || *request.TIN != *existingBusiness.TIN) {
 		log.Warn().
 			Str("business_id", businessID.String()).
-			Str("existing_tin", existingBusiness.TIN).
+			Str("existing_tin", tinValue(existingBusiness.TIN)).
 			Str("attempted_tin", *request.TIN).
 			Msg("TIN immutability violation attempted")
 
@@ -1067,7 +1067,7 @@ func (h *BusinessHandler) UpdateBusiness(c *fiber.Ctx) error {
 
 	log.Info().
 		Str("business_id", businessID.String()).
-		Str("tin", businessModel.TIN).
+		Str("tin", tinValue(businessModel.TIN)).
 		Msg("Business updated successfully in database")
 
 	// Async Typesense re-indexing
@@ -1080,13 +1080,13 @@ func (h *BusinessHandler) UpdateBusiness(c *fiber.Ctx) error {
 				log.Error().
 					Err(err).
 					Str("business_id", businessModel.ID.String()).
-					Str("tin", businessModel.TIN).
+					Str("tin", tinValue(businessModel.TIN)).
 					Msg("Failed to re-index business in Typesense")
 			}
 
 			log.Info().
 				Str("business_id", businessModel.ID.String()).
-				Str("tin", businessModel.TIN).
+				Str("tin", tinValue(businessModel.TIN)).
 				Msg("Business re-indexed in Typesense")
 		}()
 	}
@@ -1198,7 +1198,7 @@ func (h *BusinessHandler) DeleteBusiness(c *fiber.Ctx) error {
 
 	log.Info().
 		Str("business_id", businessID.String()).
-		Str("tin", existingBusiness.TIN).
+		Str("tin", tinValue(existingBusiness.TIN)).
 		Msg("Business soft deleted successfully")
 
 	// Async Typesense removal
@@ -1211,12 +1211,12 @@ func (h *BusinessHandler) DeleteBusiness(c *fiber.Ctx) error {
 				log.Error().
 					Err(err).
 					Str("business_id", businessID.String()).
-					Str("tin", existingBusiness.TIN).
+					Str("tin", tinValue(existingBusiness.TIN)).
 					Msg("Failed to remove business from Typesense")
 			} else {
 				log.Info().
 					Str("business_id", businessID.String()).
-					Str("tin", existingBusiness.TIN).
+					Str("tin", tinValue(existingBusiness.TIN)).
 					Msg("Business removed from Typesense")
 			}
 		}()
@@ -1289,6 +1289,14 @@ func validateSearchLimit(limitStr string) (int, error) {
 	}
 
 	return limit, nil
+}
+
+// tinValue returns the TIN for logging, or an empty string for directory rows.
+func tinValue(tin *string) string {
+	if tin == nil {
+		return ""
+	}
+	return *tin
 }
 
 // isValidOperationalStatus checks if the operational status is valid
@@ -1433,7 +1441,7 @@ func updateRequestToBusinessModel(request *UpdateBusinessRequest, existingBusine
 		TradeName:         request.TradeName,
 		BusinessType:      business.BusinessType(request.BusinessType),
 		OperationalStatus: business.OperationalStatus(request.OperationalStatus),
-		RegistrationDate:  registrationDate,
+		RegistrationDate:  &registrationDate,
 		Address:           request.Address,
 		ContactPhone:      request.ContactPhone,
 		ContactEmail:      request.ContactEmail,
@@ -1444,7 +1452,7 @@ func updateRequestToBusinessModel(request *UpdateBusinessRequest, existingBusine
 
 	// If TIN is provided in request (shouldn't happen due to immutability, but handle it)
 	if request.TIN != nil {
-		businessModel.TIN = *request.TIN
+		businessModel.TIN = request.TIN
 	}
 
 	return businessModel, nil
@@ -1460,12 +1468,12 @@ func requestToBusinessModel(request *CreateBusinessRequest) (*business.Business,
 
 	// Create business model
 	businessModel := &business.Business{
-		TIN:               request.TIN,
+		TIN:               &request.TIN,
 		RegisteredName:    request.RegisteredName,
 		TradeName:         request.TradeName,
 		BusinessType:      business.BusinessType(request.BusinessType),
 		OperationalStatus: business.OperationalStatus(request.OperationalStatus),
-		RegistrationDate:  registrationDate,
+		RegistrationDate:  &registrationDate,
 		Address:           request.Address,
 		ContactPhone:      request.ContactPhone,
 		ContactEmail:      request.ContactEmail,

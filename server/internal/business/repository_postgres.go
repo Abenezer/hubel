@@ -2,7 +2,9 @@ package business
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -11,6 +13,9 @@ import (
 
 	"hubel/server/internal/database"
 )
+
+// maxMergeHops bounds how many merged_into redirects a read will follow.
+const maxMergeHops = 3
 
 // PostgresRepository implements BusinessRepository using PostgreSQL
 type PostgresRepository struct {
@@ -33,8 +38,10 @@ func (r *PostgresRepository) Create(ctx context.Context, business *Business) err
 		return err
 	}
 
+	tin := toPGText(business.TIN)
+
 	// Check if TIN already exists
-	_, err := r.queries.GetBusinessByTIN(ctx, business.TIN)
+	_, err := r.queries.GetBusinessByTIN(ctx, tin)
 	if err == nil {
 		return ErrDuplicateTIN
 	}
@@ -44,26 +51,15 @@ func (r *PostgresRepository) Create(ctx context.Context, business *Business) err
 
 	// Convert to database model
 	params := database.CreateBusinessParams{
-		Tin:               business.TIN,
+		Tin:               tin,
 		RegisteredName:    business.RegisteredName,
+		TradeName:         toPGText(business.TradeName),
 		BusinessType:      string(business.BusinessType),
 		OperationalStatus: string(business.OperationalStatus),
+		RegistrationDate:  toPGDate(business.RegistrationDate),
 		Address:           business.Address,
-	}
-
-	// Handle optional fields
-	if business.TradeName != nil {
-		params.TradeName = pgtype.Text{String: *business.TradeName, Valid: true}
-	}
-
-	params.RegistrationDate = pgtype.Date{Time: business.RegistrationDate, Valid: true}
-
-	if business.ContactPhone != nil {
-		params.ContactPhone = pgtype.Text{String: *business.ContactPhone, Valid: true}
-	}
-
-	if business.ContactEmail != nil {
-		params.ContactEmail = pgtype.Text{String: *business.ContactEmail, Valid: true}
+		ContactPhone:      toPGText(business.ContactPhone),
+		ContactEmail:      toPGText(business.ContactEmail),
 	}
 
 	// Create in database
@@ -73,21 +69,20 @@ func (r *PostgresRepository) Create(ctx context.Context, business *Business) err
 	}
 
 	// Update the business with database-generated fields
-	business.ID = uuid.MustParse(dbBusiness.ID.String())
+	business.ID = fromPGUUID(dbBusiness.ID)
+	business.DataSource = dbBusiness.DataSource
 	business.CreatedAt = dbBusiness.CreatedAt.Time
 	business.UpdatedAt = dbBusiness.UpdatedAt.Time
+	if len(business.Sources) == 0 && business.DataSource != "" {
+		business.Sources = []string{business.DataSource}
+	}
 
 	return nil
 }
 
-// GetByID retrieves a business by internal UUID
+// GetByID retrieves a business by internal UUID, following merged_into redirects
 func (r *PostgresRepository) GetByID(ctx context.Context, id uuid.UUID) (*Business, error) {
-	pgUUID := pgtype.UUID{}
-	if err := pgUUID.Scan(id.String()); err != nil {
-		return nil, err
-	}
-
-	dbBusiness, err := r.queries.GetBusinessByID(ctx, pgUUID)
+	row, err := r.queries.GetBusinessByID(ctx, toPGUUID(id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -95,12 +90,30 @@ func (r *PostgresRepository) GetByID(ctx context.Context, id uuid.UUID) (*Busine
 		return nil, err
 	}
 
-	return convertFromDB(dbBusiness), nil
+	row, err = r.followMerged(ctx, row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	business, err := convertFromDB(row)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.fillSources(ctx, []*Business{business}); err != nil {
+		return nil, err
+	}
+
+	return business, nil
 }
 
-// GetByTIN retrieves a business by Tax Identification Number
+// GetByTIN retrieves a business by Tax Identification Number, following
+// merged_into redirects. Directory rows (tin IS NULL) are never returned.
 func (r *PostgresRepository) GetByTIN(ctx context.Context, tin string) (*Business, error) {
-	dbBusiness, err := r.queries.GetBusinessByTIN(ctx, tin)
+	row, err := r.queries.GetBusinessByTIN(ctx, toPGText(&tin))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -108,7 +121,24 @@ func (r *PostgresRepository) GetByTIN(ctx context.Context, tin string) (*Busines
 		return nil, err
 	}
 
-	return convertFromDB(dbBusiness), nil
+	row, err = r.followMerged(ctx, row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	business, err := convertFromDB(row)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.fillSources(ctx, []*Business{business}); err != nil {
+		return nil, err
+	}
+
+	return business, nil
 }
 
 // Update modifies an existing business record
@@ -125,41 +155,24 @@ func (r *PostgresRepository) Update(ctx context.Context, business *Business) err
 	}
 
 	// Check TIN immutability
-	if existing.TIN != business.TIN {
+	if !sameTIN(existing.TIN, business.TIN) {
 		return ErrImmutableField
 	}
 
 	// Convert to database model
-	pgUUID := pgtype.UUID{}
-	if err := pgUUID.Scan(business.ID.String()); err != nil {
-		return err
-	}
-
 	params := database.UpdateBusinessParams{
-		ID:                pgUUID,
+		ID:                toPGUUID(business.ID),
 		RegisteredName:    business.RegisteredName,
+		TradeName:         toPGText(business.TradeName),
 		BusinessType:      string(business.BusinessType),
 		OperationalStatus: string(business.OperationalStatus),
+		RegistrationDate:  toPGDate(business.RegistrationDate),
 		Address:           business.Address,
+		ContactPhone:      toPGText(business.ContactPhone),
+		ContactEmail:      toPGText(business.ContactEmail),
+		// Set updated_at for optimistic locking
+		UpdatedAt: pgtype.Timestamptz{Time: business.UpdatedAt, Valid: true},
 	}
-
-	// Handle optional fields
-	if business.TradeName != nil {
-		params.TradeName = pgtype.Text{String: *business.TradeName, Valid: true}
-	}
-
-	params.RegistrationDate = pgtype.Date{Time: business.RegistrationDate, Valid: true}
-
-	if business.ContactPhone != nil {
-		params.ContactPhone = pgtype.Text{String: *business.ContactPhone, Valid: true}
-	}
-
-	if business.ContactEmail != nil {
-		params.ContactEmail = pgtype.Text{String: *business.ContactEmail, Valid: true}
-	}
-
-	// Set updated_at for optimistic locking
-	params.UpdatedAt = pgtype.Timestamptz{Time: business.UpdatedAt, Valid: true}
 
 	// Update in database
 	dbBusiness, err := r.queries.UpdateBusiness(ctx, params)
@@ -180,12 +193,7 @@ func (r *PostgresRepository) Update(ctx context.Context, business *Business) err
 
 // SoftDelete marks a business as deleted
 func (r *PostgresRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
-	pgUUID := pgtype.UUID{}
-	if err := pgUUID.Scan(id.String()); err != nil {
-		return err
-	}
-
-	err := r.queries.SoftDeleteBusiness(ctx, pgUUID)
+	err := r.queries.SoftDeleteBusiness(ctx, toPGUUID(id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -210,8 +218,18 @@ func (r *PostgresRepository) List(ctx context.Context, opts ListOptions) ([]Busi
 	}
 
 	businesses := make([]Business, len(dbBusinesses))
-	for i, dbBusiness := range dbBusinesses {
-		businesses[i] = *convertFromDB(dbBusiness)
+	businessPtrs := make([]*Business, len(dbBusinesses))
+	for i := range dbBusinesses {
+		converted, convErr := convertFromDB(dbBusinesses[i])
+		if convErr != nil {
+			return nil, 0, convErr
+		}
+		businesses[i] = *converted
+		businessPtrs[i] = &businesses[i]
+	}
+
+	if err := r.fillSources(ctx, businessPtrs); err != nil {
+		return nil, 0, err
 	}
 
 	// Get total count
@@ -243,61 +261,56 @@ func (r *PostgresRepository) BulkCreate(ctx context.Context, businesses []*Busin
 
 	txQueries := database.New(tx)
 
-	errors := make([]error, len(businesses))
+	errs := make([]error, len(businesses))
 
 	for i, business := range businesses {
 		// Validate business
 		if err := ValidateBusiness(business); err != nil {
-			errors[i] = err
+			errs[i] = err
 			continue
 		}
 
+		tin := toPGText(business.TIN)
+
 		// Check if TIN already exists
-		_, err := txQueries.GetBusinessByTIN(ctx, business.TIN)
+		_, err := txQueries.GetBusinessByTIN(ctx, tin)
 		if err == nil {
-			errors[i] = ErrDuplicateTIN
+			errs[i] = ErrDuplicateTIN
 			continue
 		}
-		if err != pgx.ErrNoRows {
-			errors[i] = err
+		if !errors.Is(err, pgx.ErrNoRows) {
+			errs[i] = err
 			continue
 		}
 
 		// Convert to database model
 		params := database.CreateBusinessParams{
-			Tin:               business.TIN,
+			Tin:               tin,
 			RegisteredName:    business.RegisteredName,
+			TradeName:         toPGText(business.TradeName),
 			BusinessType:      string(business.BusinessType),
 			OperationalStatus: string(business.OperationalStatus),
+			RegistrationDate:  toPGDate(business.RegistrationDate),
 			Address:           business.Address,
-		}
-
-		// Handle optional fields
-		if business.TradeName != nil {
-			params.TradeName = pgtype.Text{String: *business.TradeName, Valid: true}
-		}
-
-		params.RegistrationDate = pgtype.Date{Time: business.RegistrationDate, Valid: true}
-
-		if business.ContactPhone != nil {
-			params.ContactPhone = pgtype.Text{String: *business.ContactPhone, Valid: true}
-		}
-
-		if business.ContactEmail != nil {
-			params.ContactEmail = pgtype.Text{String: *business.ContactEmail, Valid: true}
+			ContactPhone:      toPGText(business.ContactPhone),
+			ContactEmail:      toPGText(business.ContactEmail),
 		}
 
 		// Create in database
 		dbBusiness, err := txQueries.CreateBusiness(ctx, params)
 		if err != nil {
-			errors[i] = err
+			errs[i] = err
 			continue
 		}
 
 		// Update the business with database-generated fields
-		business.ID = uuid.MustParse(dbBusiness.ID.String())
+		business.ID = fromPGUUID(dbBusiness.ID)
+		business.DataSource = dbBusiness.DataSource
 		business.CreatedAt = dbBusiness.CreatedAt.Time
 		business.UpdatedAt = dbBusiness.UpdatedAt.Time
+		if len(business.Sources) == 0 && business.DataSource != "" {
+			business.Sources = []string{business.DataSource}
+		}
 	}
 
 	// Commit transaction
@@ -305,44 +318,176 @@ func (r *PostgresRepository) BulkCreate(ctx context.Context, businesses []*Busin
 		return []error{err}
 	}
 
-	return errors
+	return errs
+}
+
+// followMerged follows merged_into redirects up to maxMergeHops times and
+// returns the surviving row.
+func (r *PostgresRepository) followMerged(ctx context.Context, row database.Business) (database.Business, error) {
+	for hops := 0; hops < maxMergeHops && row.MergedInto.Valid; hops++ {
+		next, err := r.queries.GetBusinessByID(ctx, row.MergedInto)
+		if err != nil {
+			return database.Business{}, err
+		}
+		row = next
+	}
+
+	return row, nil
+}
+
+// fillSources adds the contributing sources to each business. When no source
+// link exists, the business's own data_source is used.
+func (r *PostgresRepository) fillSources(ctx context.Context, businesses []*Business) error {
+	if len(businesses) == 0 {
+		return nil
+	}
+
+	ids := make([]pgtype.UUID, 0, len(businesses))
+	byID := make(map[uuid.UUID]*Business, len(businesses))
+	order := make([]uuid.UUID, 0, len(businesses))
+
+	for _, business := range businesses {
+		if business == nil {
+			continue
+		}
+		ids = append(ids, toPGUUID(business.ID))
+		byID[business.ID] = business
+		order = append(order, business.ID)
+	}
+
+	if len(ids) == 0 {
+		return nil
+	}
+
+	rows, err := r.queries.ListBusinessSources(ctx, ids)
+	if err != nil {
+		return err
+	}
+
+	grouped := make(map[uuid.UUID][]string, len(order))
+	for _, row := range rows {
+		id := fromPGUUID(row.BusinessID)
+		grouped[id] = append(grouped[id], row.Source)
+	}
+
+	for _, id := range order {
+		business := byID[id]
+		sources := grouped[id]
+		if len(sources) == 0 && business.DataSource != "" {
+			sources = []string{business.DataSource}
+		}
+		business.Sources = sources
+	}
+
+	return nil
 }
 
 // convertFromDB converts database model to domain model
-func convertFromDB(dbBusiness database.Business) *Business {
+func convertFromDB(dbBusiness database.Business) (*Business, error) {
 	business := &Business{
-		TIN:               dbBusiness.Tin,
 		RegisteredName:    dbBusiness.RegisteredName,
 		BusinessType:      BusinessType(dbBusiness.BusinessType),
 		OperationalStatus: OperationalStatus(dbBusiness.OperationalStatus),
-		RegistrationDate:  dbBusiness.RegistrationDate.Time,
 		Address:           dbBusiness.Address,
+		DataSource:        dbBusiness.DataSource,
 		CreatedAt:         dbBusiness.CreatedAt.Time,
 		UpdatedAt:         dbBusiness.UpdatedAt.Time,
 	}
 
-	// Convert UUID
 	if dbBusiness.ID.Valid {
-		business.ID = uuid.MustParse(dbBusiness.ID.String())
+		business.ID = fromPGUUID(dbBusiness.ID)
 	}
 
 	// Handle optional fields
-	if dbBusiness.TradeName.Valid {
-		business.TradeName = &dbBusiness.TradeName.String
-	}
-
-	if dbBusiness.ContactPhone.Valid {
-		business.ContactPhone = &dbBusiness.ContactPhone.String
-	}
-
-	if dbBusiness.ContactEmail.Valid {
-		business.ContactEmail = &dbBusiness.ContactEmail.String
-	}
+	business.TIN = ptrFromPGText(dbBusiness.Tin)
+	business.TradeName = ptrFromPGText(dbBusiness.TradeName)
+	business.RegistrationDate = ptrFromPGDate(dbBusiness.RegistrationDate)
+	business.ContactPhone = ptrFromPGText(dbBusiness.ContactPhone)
+	business.ContactEmail = ptrFromPGText(dbBusiness.ContactEmail)
+	business.Website = ptrFromPGText(dbBusiness.Website)
+	business.SourceSyncedAt = ptrFromPGTimestamptz(dbBusiness.SourceSyncedAt)
+	business.RegisteredNameAm = ptrFromPGText(dbBusiness.RegisteredNameAm)
+	business.SourceRegNo = ptrFromPGText(dbBusiness.SourceRegNo)
 
 	if dbBusiness.DeletedAt.Valid {
 		deletedAt := dbBusiness.DeletedAt.Time
 		business.DeletedAt = &deletedAt
 	}
 
-	return business
+	if dbBusiness.MergedInto.Valid {
+		mergedInto := fromPGUUID(dbBusiness.MergedInto)
+		business.MergedInto = &mergedInto
+	}
+
+	if len(dbBusiness.QualityFlags) > 0 {
+		var flags map[string]any
+		if err := json.Unmarshal(dbBusiness.QualityFlags, &flags); err != nil {
+			return nil, err
+		}
+		business.QualityFlags = flags
+	}
+
+	if dbBusiness.PaidUpCapital.Valid {
+		capital, err := dbBusiness.PaidUpCapital.Float64Value()
+		if err != nil {
+			return nil, err
+		}
+		if capital.Valid {
+			value := capital.Float64
+			business.PaidUpCapital = &value
+		}
+	}
+
+	return business, nil
+}
+
+// sameTIN compares two optional TINs by value.
+func sameTIN(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func toPGUUID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: [16]byte(id), Valid: true}
+}
+
+func fromPGUUID(id pgtype.UUID) uuid.UUID {
+	return uuid.UUID(id.Bytes)
+}
+
+func toPGText(value *string) pgtype.Text {
+	if value == nil {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *value, Valid: true}
+}
+
+func toPGDate(value *time.Time) pgtype.Date {
+	if value == nil {
+		return pgtype.Date{}
+	}
+	return pgtype.Date{Time: *value, Valid: true}
+}
+
+func ptrFromPGText(value pgtype.Text) *string {
+	if !value.Valid {
+		return nil
+	}
+	return &value.String
+}
+
+func ptrFromPGDate(value pgtype.Date) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	return &value.Time
+}
+
+func ptrFromPGTimestamptz(value pgtype.Timestamptz) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	return &value.Time
 }

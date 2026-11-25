@@ -68,24 +68,24 @@ func TestSearchBusinesses_Contract(t *testing.T) {
 		testBusinesses := []*business.Business{
 			{
 				ID:                uuid.New(),
-				TIN:               "1234567890",
+				TIN:               strPtr("1234567890"),
 				RegisteredName:    "Addis Ababa Coffee Export PLC",
 				TradeName:         helpers.StringPtr("AA Coffee"),
 				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
-				RegistrationDate:  time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC),
+				RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
 				Address:           "Bole Road, Addis Ababa",
 				ContactPhone:      helpers.StringPtr("+251911234567"),
 				ContactEmail:      helpers.StringPtr("contact@aacoffee.et"),
 			},
 			{
 				ID:                uuid.New(),
-				TIN:               "0987654321",
+				TIN:               strPtr("0987654321"),
 				RegisteredName:    "Ethiopian Coffee Traders Ltd",
 				TradeName:         helpers.StringPtr("ECT Coffee"), //nolint:misspell
 				BusinessType:      business.PrivateLimitedCompany,
 				OperationalStatus: business.Active,
-				RegistrationDate:  time.Date(2019, 6, 10, 0, 0, 0, 0, time.UTC),
+				RegistrationDate:  timePtr(time.Date(2019, 6, 10, 0, 0, 0, 0, time.UTC)),
 				Address:           "Piassa, Addis Ababa",
 				ContactPhone:      helpers.StringPtr("+251922345678"),
 				ContactEmail:      helpers.StringPtr("info@ect.et"),

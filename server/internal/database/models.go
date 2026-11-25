@@ -10,7 +10,7 @@ import (
 
 type Business struct {
 	ID                pgtype.UUID        `json:"id"`
-	Tin               string             `json:"tin"`
+	Tin               pgtype.Text        `json:"tin"`
 	RegisteredName    string             `json:"registered_name"`
 	TradeName         pgtype.Text        `json:"trade_name"`
 	BusinessType      string             `json:"business_type"`
@@ -22,6 +22,161 @@ type Business struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Website           pgtype.Text        `json:"website"`
+	DataSource        string             `json:"data_source"`
+	SourceSyncedAt    pgtype.Timestamptz `json:"source_synced_at"`
+	QualityFlags      []byte             `json:"quality_flags"`
+	MergedInto        pgtype.UUID        `json:"merged_into"`
+	NormalizedName    pgtype.Text        `json:"normalized_name"`
+	RegisteredNameAm  pgtype.Text        `json:"registered_name_am"`
+	SourceRegNo       pgtype.Text        `json:"source_reg_no"`
+	PaidUpCapital     pgtype.Numeric     `json:"paid_up_capital"`
+}
+
+type BusinessCategory struct {
+	ID            pgtype.UUID        `json:"id"`
+	BusinessID    pgtype.UUID        `json:"business_id"`
+	Source        string             `json:"source"`
+	SectorSlug    string             `json:"sector_slug"`
+	CategorySlug  string             `json:"category_slug"`
+	SectorLabel   string             `json:"sector_label"`
+	CategoryLabel string             `json:"category_label"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type BusinessConflict struct {
+	ID                int64              `json:"id"`
+	BusinessID        pgtype.UUID        `json:"business_id"`
+	Field             string             `json:"field"`
+	CandidateValue    []byte             `json:"candidate_value"`
+	CandidateSource   string             `json:"candidate_source"`
+	CandidateRecordID pgtype.Int8        `json:"candidate_record_id"`
+	ChosenValue       []byte             `json:"chosen_value"`
+	ChosenSource      string             `json:"chosen_source"`
+	Rule              pgtype.Text        `json:"rule"`
+	Status            string             `json:"status"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	ResolvedAt        pgtype.Timestamptz `json:"resolved_at"`
+}
+
+type BusinessFieldProvenance struct {
+	BusinessID     pgtype.UUID        `json:"business_id"`
+	Field          string             `json:"field"`
+	Source         string             `json:"source"`
+	SourceRecordID pgtype.Int8        `json:"source_record_id"`
+	ValueHash      string             `json:"value_hash"`
+	ChosenAt       pgtype.Timestamptz `json:"chosen_at"`
+}
+
+type BusinessMatchCandidate struct {
+	ID          int64              `json:"id"`
+	LeftSource  string             `json:"left_source"`
+	LeftKey     string             `json:"left_key"`
+	RightSource pgtype.Text        `json:"right_source"`
+	RightKey    pgtype.Text        `json:"right_key"`
+	BusinessID  pgtype.UUID        `json:"business_id"`
+	Score       pgtype.Numeric     `json:"score"`
+	Features    []byte             `json:"features"`
+	Status      string             `json:"status"`
+	ReviewedBy  pgtype.Text        `json:"reviewed_by"`
+	ReviewedAt  pgtype.Timestamptz `json:"reviewed_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type BusinessMerge struct {
+	ID               int64              `json:"id"`
+	FromBusinessID   pgtype.UUID        `json:"from_business_id"`
+	IntoBusinessID   pgtype.UUID        `json:"into_business_id"`
+	Reason           string             `json:"reason"`
+	MatchCandidateID pgtype.Int8        `json:"match_candidate_id"`
+	MergedBy         pgtype.Text        `json:"merged_by"`
+	MergedAt         pgtype.Timestamptz `json:"merged_at"`
+}
+
+type BusinessPhone struct {
+	ID         pgtype.UUID        `json:"id"`
+	BusinessID pgtype.UUID        `json:"business_id"`
+	Source     string             `json:"source"`
+	Kind       pgtype.Text        `json:"kind"`
+	Number     string             `json:"number"`
+	Normalized pgtype.Text        `json:"normalized"`
+	IsPrimary  bool               `json:"is_primary"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+type BusinessSource struct {
+	BusinessID      pgtype.UUID        `json:"business_id"`
+	Source          string             `json:"source"`
+	TrustRankAtLink int32              `json:"trust_rank_at_link"`
+	LinkMethod      string             `json:"link_method"`
+	Confidence      pgtype.Numeric     `json:"confidence"`
+	FirstLinkedAt   pgtype.Timestamptz `json:"first_linked_at"`
+	LastSyncedAt    pgtype.Timestamptz `json:"last_synced_at"`
+	Status          string             `json:"status"`
+}
+
+type BusinessSourceRecord struct {
+	ID            int64              `json:"id"`
+	Source        string             `json:"source"`
+	Kind          string             `json:"kind"`
+	ExternalKey   string             `json:"external_key"`
+	Tin           pgtype.Text        `json:"tin"`
+	BusinessID    pgtype.UUID        `json:"business_id"`
+	SourceUrl     string             `json:"source_url"`
+	Payload       []byte             `json:"payload"`
+	PayloadHash   string             `json:"payload_hash"`
+	PublishStatus string             `json:"publish_status"`
+	ConflictNote  pgtype.Text        `json:"conflict_note"`
+	FirstSeenAt   pgtype.Timestamptz `json:"first_seen_at"`
+	LastSeenAt    pgtype.Timestamptz `json:"last_seen_at"`
+	AppliedAt     pgtype.Timestamptz `json:"applied_at"`
+	IndexedAt     pgtype.Timestamptz `json:"indexed_at"`
+}
+
+type CrawlRun struct {
+	ID              pgtype.UUID        `json:"id"`
+	Source          string             `json:"source"`
+	Status          pgtype.Text        `json:"status"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+	LastHeartbeatAt pgtype.Timestamptz `json:"last_heartbeat_at"`
+	IndexPagesDone  pgtype.Int8        `json:"index_pages_done"`
+	DetailPagesDone pgtype.Int8        `json:"detail_pages_done"`
+	RecordsNew      pgtype.Int8        `json:"records_new"`
+	RecordsUpdated  pgtype.Int8        `json:"records_updated"`
+	RecordsSkipped  pgtype.Int8        `json:"records_skipped"`
+	RecordsInvalid  pgtype.Int8        `json:"records_invalid"`
+	HttpRequests    pgtype.Int8        `json:"http_requests"`
+	HttpErrors      pgtype.Int8        `json:"http_errors"`
+	Config          []byte             `json:"config"`
+}
+
+type CrawlUsage struct {
+	Day          pgtype.Date        `json:"day"`
+	Source       string             `json:"source"`
+	HttpRequests int64              `json:"http_requests"`
+	Details      []byte             `json:"details"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type CrawlWork struct {
+	ID             int64              `json:"id"`
+	RunID          pgtype.UUID        `json:"run_id"`
+	Source         string             `json:"source"`
+	Kind           pgtype.Text        `json:"kind"`
+	Url            string             `json:"url"`
+	ExternalKey    string             `json:"external_key"`
+	Depth          int32              `json:"depth"`
+	Priority       int32              `json:"priority"`
+	Status         pgtype.Text        `json:"status"`
+	Attempts       int32              `json:"attempts"`
+	LastHttpStatus pgtype.Int4        `json:"last_http_status"`
+	LastError      pgtype.Text        `json:"last_error"`
+	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
+	StartedAt      pgtype.Timestamptz `json:"started_at"`
+	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
 }
 
 type Membership struct {
@@ -63,4 +218,14 @@ type Profile struct {
 	CompletionUpdatedAt         pgtype.Timestamptz `json:"completion_updated_at"`
 	CreatedAt                   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt                   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SourceRegistry struct {
+	Source      string             `json:"source"`
+	DisplayName string             `json:"display_name"`
+	Kind        string             `json:"kind"`
+	TrustRank   int32              `json:"trust_rank"`
+	Enabled     bool               `json:"enabled"`
+	Notes       pgtype.Text        `json:"notes"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }

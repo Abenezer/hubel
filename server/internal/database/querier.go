@@ -22,7 +22,7 @@ type Querier interface {
 	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
 	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
 	GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business, error)
-	GetBusinessByTIN(ctx context.Context, tin string) (Business, error)
+	GetBusinessByTIN(ctx context.Context, tin pgtype.Text) (Business, error)
 	GetMembershipByBusinessAndUser(ctx context.Context, arg GetMembershipByBusinessAndUserParams) (Membership, error)
 	GetMembershipByID(ctx context.Context, id pgtype.UUID) (Membership, error)
 	GetMembershipClaimByBusinessID(ctx context.Context, businessID pgtype.UUID) (MembershipClaim, error)
@@ -34,6 +34,7 @@ type Querier interface {
 	GetMembershipsByUser(ctx context.Context, userID string) ([]Membership, error)
 	GetProfileByBusinessID(ctx context.Context, businessID pgtype.UUID) (Profile, error)
 	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
+	ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListBusinessSourcesRow, error)
 	ListBusinesses(ctx context.Context, arg ListBusinessesParams) ([]Business, error)
 	RevokeMembershipClaim(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)
 	SoftDeleteBusiness(ctx context.Context, id pgtype.UUID) error
