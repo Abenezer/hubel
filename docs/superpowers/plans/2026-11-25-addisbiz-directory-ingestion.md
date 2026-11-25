@@ -1158,6 +1158,7 @@ type Options struct {
     MaxDetails int
     MaxRequests int
     Now        func() time.Time
+    Sleep      func(context.Context, time.Duration) error // optional; tests inject a fake
 }
 
 type Store interface {
@@ -1170,6 +1171,8 @@ type Store interface {
     Begin(ctx context.Context) (pgx.Tx, error)
     CompleteWork(ctx context.Context, tx pgx.Tx, runID uuid.UUID, workID int64, out ingest.WorkOutcome) error
     HasRunning(ctx context.Context, runID uuid.UUID) (bool, error)
+    HasPending(ctx context.Context, runID uuid.UUID) (bool, error)       // queued or running
+    NextQueuedAt(ctx context.Context, runID uuid.UUID) (*time.Time, error)
     MarkRun(ctx context.Context, runID uuid.UUID, status string) error
     Heartbeat(ctx context.Context, runID uuid.UUID) error
     Counters(ctx context.Context, runID uuid.UUID) (ingest.RunCounters, error)
@@ -1177,6 +1180,8 @@ type Store interface {
 
 func New(ps ingest.PageSource, st Store, opts Options) ingest.Source
 ```
+
+Retry semantics: `CRAWLER_MAX_ATTEMPTS` is total work-item attempts, aligned with `fetch.Client`. Retry only while `work.Attempts < MaxAttempts`. The completion condition requires no due work, no running item, and no pending queued item; future retries sleep until the earliest `next_attempt_at` (capped at 5 minutes) instead of marking the run completed.
 
 - [ ] **Step 1: Write the failing driver tests**
 
@@ -1190,6 +1195,8 @@ func TestDuplicateLinksAreFetchedOnce(t *testing.T)
 func TestPermanent404SkipsAndContinues(t *testing.T)
 func TestRetryableErrorRequeuesThenFailsAtMaxAttempts(t *testing.T)
 func TestRestartReclaimsStaleRunningItem(t *testing.T)
+func TestResumeBeforeLeaseExpiresReclaimsAndContinues(t *testing.T)
+func TestFutureRetryIsNotMarkedCompleted(t *testing.T)
 func TestBudgetPauseAndNextDayResume(t *testing.T)
 func TestContextCancelMarksRunPaused(t *testing.T)
 func TestDisabledCrawlerStartsPaused(t *testing.T)
@@ -1212,12 +1219,12 @@ Follow design §10.1:
 5. `ReclaimStale` before seeding; then `SeedWork(ps.Seeds())`.
 6. Loop until ctx cancelled:
    - Check budget: `Usage(source, utcToday) >= DailyRequestBudget` → `MarkRun("paused")`, log, return nil.
-   - `ClaimWork`; nil and `HasRunning==false` → `MarkRun("completed")`, return nil. If `HasRunning==true`, sleep 1s and continue (another in-flight item or a stale row being reclaimed).
+   - `ClaimWork`; nil and `HasPending==false` → `MarkRun("completed")`, return nil. If `HasPending==true` and the earliest `NextQueuedAt` is in the future, sleep until it (cap 5m), heartbeat, and continue; if `HasRunning==true`, call `ReclaimStale` again on each idle tick, heartbeat, sleep 1s, and continue. This prevents a resume before the lease expires from wedging, and prevents future retries from being marked completed.
    - `deps.Fetch.Get`; classify errors:
      - `ErrNotFound` → outcome `skipped`.
      - `ErrRobotsDisallowed` → `skipped` with error text, except on a `Depth==0` seed: `MarkRun("failed")` and return an error, because the whole site is now disallowed for our user agent.
      - `ErrRateLimited` → outcome `queued` with `NextAttemptAt=now+1h`; `MarkRun("paused")`; return nil.
-     - `ErrTransient`/other → `queued` with backoff `1m,10m,1h` while `work.Attempts <= MaxAttempts`, else `failed`.
+     - `ErrTransient`/other → `queued` with backoff `1m,10m,1h` while `work.Attempts < MaxAttempts`, else `failed`. `MaxAttempts` is total attempts.
    - Require `Content-Type` containing `text/html`; otherwise `failed` with a parse-content error.
    - `ps.Parse`. A parse error is `failed` (retryable once); a record with empty name is published (publisher marks `invalid`). Filter `Next` items whose `Depth > MaxDepth` before handing them to `CompleteWork`.
    - Begin tx; if `Record != nil`, `deps.Publish.Publish`; `CompleteWork`; `AddUsage(requests=fetchAttempts)`; commit. `fetchAttempts` is `max(1, response.Attempts or HTTPError.Attempts)` so retries count against the day budget.
