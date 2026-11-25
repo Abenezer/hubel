@@ -76,6 +76,26 @@ services:
       typesense:
         condition: service_healthy
 
+  crawler-etrade:
+    build: .
+    entrypoint: ["/crawler"]
+    command: ["run", "--source", "etrade"]
+    profiles: ["crawler"]
+    environment:
+      DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
+      TYPESENSE_URL: http://typesense:8108
+      TYPESENSE_API_KEY: dev-xyz123
+      CRAWLER_CONTACT_URL: https://hubel.example/bot
+      ETRADE_USER_AGENT: HubelBot/1.0 (+https://hubel.example/bot)
+      ETRADE_CA_FILE: /certs/gsgccr3evtlsca2025.crt
+      CRAWLER_ENABLED: "true"
+      ETRADE_DAILY_REQUEST_BUDGET: "30000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      typesense:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   typesense-data:

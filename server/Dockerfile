@@ -21,6 +21,10 @@ FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /build/api /api
 COPY --from=builder /build/crawler /crawler
 
+# The etrade portal does not send its GlobalSign intermediate. The crawler
+# appends this PEM to the system roots; ETRADE_CA_FILE points at /certs/....
+COPY --from=builder /build/deploy/certs/gsgccr3evtlsca2025.crt /certs/gsgccr3evtlsca2025.crt
+
 # Expose port
 EXPOSE 3000
 
