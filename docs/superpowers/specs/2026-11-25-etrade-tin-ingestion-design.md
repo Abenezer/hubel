@@ -347,6 +347,53 @@ Seeded with `1 → sole_proprietorship` (observed for an individual/sole trader)
 
 No MongoDB. Postgres JSONB covers the raw payload, and keeping one store preserves joins, transactions, and the existing claim/search paths.
 
+### 9.11 Claim state, capacity, and physical layout
+
+Claim state is a relationship, not a stored category and not a partition key.
+
+| Concept | Lives in | Changes when |
+|---|---|---|
+| Government record | `businesses`, `business_licenses`, `business_managers` | crawler refresh |
+| Provenance | `businesses.data_source` (`manual`/`etrade`) | set once |
+| Ownership | `memberships` (`role='owner'`) | claim approved |
+| Claim request | `membership_claims` | claim workflow |
+| Public profile | `profiles` | owner edits / publishes |
+
+- **Unclaimed:** a `businesses` row with no owner membership.
+- **Claimed:** an owner membership exists.
+- **Published:** `profiles.publish_status = 'published'`.
+- The `businesses` row never moves when a claim is approved; the claim writes one `memberships` row.
+- Derive the state in queries/views. Do not add a mutable `is_claimed` column that can drift from `memberships`.
+
+```sql
+-- unclaimed registry records
+SELECT b.*
+FROM businesses b
+WHERE b.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM memberships m
+    WHERE m.business_id = b.id AND m.role = 'owner'
+  );
+```
+
+Add `idx_memberships_business_role ON memberships(business_id, role)` so the `EXISTS` stays cheap.
+
+**Capacity.** At 1M businesses, 2M licences, and 2M managers, the core tables are under ~2 GB; the raw payload table is the only large one (~5 GB per million records and the main autovacuum/TOAST consumer). That is a small Postgres database. TIN lookup stays a 3–4 page B-tree read. The claimed set is a tiny hot subset and stays cached; the cold scraped rows do not evict it.
+
+**Partitioning policy:**
+
+- Do not partition `businesses` by claim state. A claim would move a row between partitions, every query would need to union partitions, and the unique TIN index would be harder to enforce.
+- Partition only on stable keys, and only after measurement:
+  - `business_source_records` by `fetched_at` month (append-only, largest table), with old partitions archived.
+  - `tin_probes` by TIN prefix if it grows past ~100M rows.
+  - `businesses` by `HASH(id)` only if it grows past ~50M rows.
+- Revalidate claimed businesses less often (`CLAIMED_RECHECK_DAYS`, default 30) to avoid rewriting hot rows.
+
+**Search visibility:**
+
+- TIN lookup returns every registry record, claimed or not, with `claim_state`.
+- Name search includes all records by default; each result carries `claim_state`, and published/claimed results rank above unclaimed ones. Set `SEARCH_INCLUDE_UNCLAIMED=false` to hide registry-only rows from public search.
+
 ---
 
 ## 10. Portal client
@@ -519,6 +566,7 @@ On a cache hit:
       {"position": "Manager", "name": "አሰፋ ደምሴ", "name_en": "ASSEFA DEMISSE"}
     ],
     "data_source": "etrade",
+    "claim_state": "unclaimed",
     "source_synced_at": "2026-11-25T12:00:00Z",
     "source_reg_no": "AA/BO/01/1/0003563/2012",
     "licenses": [
@@ -618,6 +666,8 @@ Add to `server/internal/config`:
 | `LOOKUP_WAIT` | `3s` | wait budget, only with `?wait=true` |
 | `RECHECK_FETCHED_DAYS` | `90` | freshness |
 | `RECHECK_ABSENT_DAYS` | `180` | freshness |
+| `CLAIMED_RECHECK_DAYS` | `30` | refresh owned rows less often |
+| `SEARCH_INCLUDE_UNCLAIMED` | `true` | include registry-only rows in name search |
 
 The budget is counted in HTTP requests because that is what the portal rate-limits on. 30,000 requests/day is roughly 10,000 TINs with licence calls (~300k TINs/month at 1 req/s). It is deliberately conservative; raise it to 150,000 requests/day (~50k TINs) once the 417 rate stays near zero for a week.
 
@@ -728,6 +778,9 @@ Each step is shippable; the API can gain the `licenses` field before the worker 
 14. **Zero-licence TINs are `unknown`**, not falsely `active` or `inactive`.
 15. **Managers are stored without photos or phone numbers**; the business phone is the public contact.
 16. **`LegalCondtion` maps through a small seeded table**; unknown codes become `other` and are flagged.
+17. **Claim state is derived from `memberships`/`profiles`**, never stored as a mutable flag and never used as a partition key.
+18. **One Postgres, partitioned only on stable keys** (source records by month) and only when size demands it.
+19. **Unclaimed records stay searchable but labeled and de-ranked**, controlled by `SEARCH_INCLUDE_UNCLAIMED`.
 
 ---
 
