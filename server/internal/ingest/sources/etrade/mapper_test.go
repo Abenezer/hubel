@@ -218,6 +218,7 @@ func TestNullAddressAndSubGroupsDoNotPanic(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Empty(t, rec.Address.Street)
+	assert.Empty(t, rec.Address.Country, "a record with no address parts must not invent Ethiopia")
 	assert.True(t, hasFlag(rec.Flags, "missing_address"))
 	assert.True(t, hasFlag(rec.Flags, "missing_phone"))
 

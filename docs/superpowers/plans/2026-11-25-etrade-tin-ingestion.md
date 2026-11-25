@@ -39,7 +39,7 @@ These are the inputs the spec implies but does not spell out. Each gets a test i
 2. **A `417` burst** — the worker must record `failed` (not `absent`), pause, and not advance the probe as if the TIN did not exist.
 3. **Registration `200` with one licence `5xx`** — commit the registration and successful licences, mark the TIN `partial`, advance the cursor, retry detail in 6h.
 4. **An existing `data_source='manual'` row** — the publisher applies etrade's legal fields by authority but keeps manual contact data and never overwrites owner-verified fields.
-5. **An existing AddisBiz row** — the publisher links the etrade record by TIN/phone/name, keeps the directory trade name and phones, and adds etrade as a second source.
+5. **An existing AddisBiz row** — an exact TIN links (keeping the directory trade name and phones); phone+name without a domain/TIN lands in the shared 0.70–0.90 review band and queues a pending candidate. The shared spec wins.
 6. **A cold TIN with `?wait=true` while the worker is down** — return `503` within the wait budget; the default path stays `404` and queues nothing when the worker is stale.
 
 ---

@@ -78,6 +78,7 @@ services:
 
   crawler-etrade:
     build: .
+    restart: unless-stopped
     entrypoint: ["/crawler"]
     command: ["run", "--source", "etrade"]
     profiles: ["crawler"]

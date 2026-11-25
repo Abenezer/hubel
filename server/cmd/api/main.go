@@ -116,7 +116,7 @@ func main() {
 	// crawler owns portal traffic.
 	sharedStore := ingeststore.New(dbPool)
 	etradeReader := etrade.NewPostgresStore(dbPool, sharedStore)
-	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool, etradeReader, cfg.LookupWait, etradeReader)
+	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool, etradeReader, cfg.LookupWait, cfg.EtradeHeartbeatTTL, etradeReader)
 
 	// Start server
 	go func() {

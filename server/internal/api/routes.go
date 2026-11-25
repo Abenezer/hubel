@@ -25,6 +25,7 @@ func SetupRoutes(
 	dbPool *pgxpool.Pool,
 	etradeReader handlers.TINReader,
 	lookupWait time.Duration,
+	workerTTL time.Duration,
 	registryReader etrade.Reader,
 ) {
 	// Middleware setup
@@ -38,9 +39,12 @@ func SetupRoutes(
 	api.Get("/health", healthHandler)
 
 	// Initialize handlers
-	handlerOptions := make([]handlers.Option, 0, 1)
+	handlerOptions := make([]handlers.Option, 0, 2)
 	if etradeReader != nil {
-		handlerOptions = append(handlerOptions, handlers.WithEtrade(etradeReader, lookupWait))
+		handlerOptions = append(handlerOptions,
+			handlers.WithEtrade(etradeReader, lookupWait),
+			handlers.WithWorkerTTL(workerTTL),
+		)
 	}
 	businessHandler := handlers.NewBusinessHandler(businessRepo, businessSearch, handlerOptions...)
 

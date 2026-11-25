@@ -302,14 +302,18 @@ func phonesFor(primary *LicenseRecord) []ingest.Phone {
 }
 
 func addressFor(primary *LicenseRecord) ingest.Address {
-	address := ingest.Address{Country: "Ethiopia"}
 	if primary == nil {
-		return address
+		return ingest.Address{}
 	}
-	address.Street = joinNonEmpty(", ", primary.HouseNo, primary.Kebele, primary.Woreda)
-	address.City = firstNonEmpty(primary.Zone, primary.Region)
-	address.Region = primary.Region
-	return address
+	street := joinNonEmpty(", ", primary.HouseNo, primary.Kebele, primary.Woreda)
+	city := firstNonEmpty(primary.Zone, primary.Region)
+	region := strings.TrimSpace(primary.Region)
+	if street == "" && city == "" && region == "" {
+		// No address parts at all: do not invent "Ethiopia". The empty value
+		// keeps missing_address true and cannot overwrite a real address.
+		return ingest.Address{}
+	}
+	return ingest.Address{Street: street, City: city, Region: region, Country: "Ethiopia"}
 }
 
 func primaryTradeName(primary *LicenseRecord) string {

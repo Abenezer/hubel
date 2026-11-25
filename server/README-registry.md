@@ -11,8 +11,8 @@ Shared ingestion spine: `docs/superpowers/specs/2026-11-25-addisbiz-directory-in
 
 | Command | Purpose |
 |---|---|
-| `crawler survey --source etrade [--seed] [--samples N]` | Probe anchors, print hit rates, seed dense ranges with `--seed`. One-off. |
-| `crawler run --source etrade` | Steady-state worker: priority jobs first, then ranges. |
+| `crawler survey --source etrade [--seed] [--samples N]` | Probe anchors, print hit rates, seed dense ranges with `--seed`. One-off; takes the etrade lock, counts against the daily budget, and resumes recorded anchors. |
+| `crawler run --source etrade` | Steady-state worker: priority jobs first, then ranges. It also enqueues due probes and reclaims stale running jobs every five minutes, so `revalidate` is optional. |
 | `crawler status --source etrade [--json]` | Heartbeat, today's budget, probe totals, ranges, recent failures. |
 | `crawler retry --source etrade` | Requeue every probe whose `next_attempt_at` is due. |
 | `crawler revalidate --source etrade` | Nightly gap-filler; same queue as `retry`. |

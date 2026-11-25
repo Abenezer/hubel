@@ -136,6 +136,68 @@ func (s *PostgresStore) EnqueueFetch(ctx context.Context, tin string) error {
 	return nil
 }
 
+// ReleaseJob returns a claimed job to the queue after a budget gate or a
+// cancelled process, so the next lookup can retry it.
+func (s *PostgresStore) ReleaseJob(ctx context.Context, tin string) error {
+	if err := s.q.ReleaseFetchJob(ctx, tin); err != nil {
+		return fmt.Errorf("etrade: release job %s: %w", tin, err)
+	}
+	return nil
+}
+
+// ReclaimStaleJobs requeues running jobs whose lease (started_at) is older than
+// olderThan. A crashed worker cannot then orphan a requested TIN.
+func (s *PostgresStore) ReclaimStaleJobs(ctx context.Context, olderThan time.Time) (int64, error) {
+	n, err := s.q.ReclaimStaleJobs(ctx, pgtype.Timestamptz{Time: olderThan, Valid: true})
+	if err != nil {
+		return 0, fmt.Errorf("etrade: reclaim stale jobs: %w", err)
+	}
+	return n, nil
+}
+
+// SkipRangeTIN advances a range past a TIN that is not due yet, without
+// counting another probe or touching the probe row.
+func (s *PostgresStore) SkipRangeTIN(ctx context.Context, r *Range, nextTIN int64) error {
+	if err := s.q.UpdateRange(ctx, database.UpdateRangeParams{
+		LastTin:           nextTIN,
+		ConsecutiveAbsent: int32(r.ConsecutiveAbsent),
+		ProbeIncrement:    0,
+		HitIncrement:      0,
+		Status:            "active",
+		ID:                toPGUUID(r.ID),
+	}); err != nil {
+		return fmt.Errorf("etrade: skip fresh TIN in %s: %w", r.Name, err)
+	}
+	return nil
+}
+
+// SurveyAnchorStats reads the samples already recorded for one anchor, so a
+// re-run resumes instead of repeating portal traffic.
+func (s *PostgresStore) AnchorStats(ctx context.Context, blockStart int64) (int, int, bool, error) {
+	row, err := s.q.SurveyAnchorStats(ctx, blockStart)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("etrade: survey anchor stats %d: %w", blockStart, err)
+	}
+	return int(row.Samples), int(row.Hits), row.Samples > 0, nil
+}
+
+// AddUsage records survey requests against the shared daily budget.
+func (s *PostgresStore) AddUsage(ctx context.Context, requests int) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("etrade: begin survey usage: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.shared.AddUsage(ctx, tx, "etrade", time.Now().UTC(), requests, nil); err != nil {
+		return fmt.Errorf("etrade: add survey usage: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("etrade: commit survey usage: %w", err)
+	}
+	return nil
+}
+
 func (s *PostgresStore) EnqueueDueTINs(ctx context.Context) (int64, error) {
 	n, err := s.q.EnqueueDueTINs(ctx)
 	if err != nil {
@@ -193,6 +255,20 @@ func (s *PostgresStore) GetDetail(ctx context.Context, tin string) (*business.De
 		return nil, fmt.Errorf("etrade: get business by TIN %s: %w", tin, err)
 	}
 
+	// A merge keeps the losing row as a redirect; serve the survivor.
+	for hops := 0; row.MergedInto.Valid && hops < 5; hops++ {
+		if fromPGUUID(row.MergedInto) == fromPGUUID(row.ID) {
+			break
+		}
+		row, err = s.q.GetBusinessByID(ctx, row.MergedInto)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, business.ErrNotFound
+			}
+			return nil, fmt.Errorf("etrade: follow merge for %s: %w", tin, err)
+		}
+	}
+
 	model, err := business.FromDatabase(row)
 	if err != nil {
 		return nil, fmt.Errorf("etrade: convert business %s: %w", tin, err)
@@ -226,6 +302,9 @@ func (s *PostgresStore) GetDetail(ctx context.Context, tin string) (*business.De
 	model.Sources = make([]string, 0, len(sources))
 	for _, source := range sources {
 		model.Sources = append(model.Sources, source.Source)
+	}
+	if len(model.Sources) == 0 && model.DataSource != "" {
+		model.Sources = []string{model.DataSource}
 	}
 
 	return &business.Detail{

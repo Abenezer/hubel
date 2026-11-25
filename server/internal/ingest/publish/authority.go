@@ -110,6 +110,13 @@ func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.
 			continue
 		}
 
+		// Placeholders are not evidence. A registry row with no licences says
+		// "unknown", and an unmapped legal code says "other"; neither may
+		// replace a concrete value another source established.
+		if isPlaceholderValue(candidate.field, value) && hasValue && !sameFieldValue(candidate.field, currentValue, value) {
+			continue
+		}
+
 		// A source configured for self-refresh may replace its own value. A
 		// corrected mapper or a changed legal status is not a cross-source
 		// disagreement. Sources without the flag keep the equal-rank review.
@@ -481,6 +488,17 @@ func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, 
 		return fmt.Errorf("publish: write conflict for field %q: %w", field, err)
 	}
 	return nil
+}
+
+func isPlaceholderValue(field, value string) bool {
+	switch field {
+	case "operational_status":
+		return value == "unknown"
+	case "business_type":
+		return value == "other"
+	default:
+		return false
+	}
 }
 
 func sameFieldValue(field, a, b string) bool {

@@ -161,7 +161,10 @@ ON CONFLICT (license_number) WHERE license_number IS NOT NULL DO UPDATE SET
     renewed_from = COALESCE(EXCLUDED.renewed_from, business_licenses.renewed_from),
     renewed_to = COALESCE(EXCLUDED.renewed_to, business_licenses.renewed_to),
     cancellation_date = COALESCE(EXCLUDED.cancellation_date, business_licenses.cancellation_date),
-    activity_groups = EXCLUDED.activity_groups,
+    activity_groups = CASE
+        WHEN EXCLUDED.detail_fetched_at IS NOT NULL THEN EXCLUDED.activity_groups
+        ELSE business_licenses.activity_groups
+    END,
     detail_fetched_at = COALESCE(EXCLUDED.detail_fetched_at, business_licenses.detail_fetched_at),
     updated_at = now()
 RETURNING id;
@@ -190,7 +193,8 @@ VALUES (@block_start, @tin::char(10), sqlc.narg('http_status')::int, @hit);
 
 -- name: SeedRange :exec
 INSERT INTO etrade_crawl_ranges (name, start_tin, end_tin, last_tin, priority, status)
-VALUES (@name, @start_tin, @end_tin, @start_tin, @priority, 'queued');
+SELECT @name, @start_tin, @end_tin, @start_tin, @priority, 'queued'
+WHERE NOT EXISTS (SELECT 1 FROM etrade_crawl_ranges WHERE name = @name);
 
 -- name: CountProbesByStatus :many
 SELECT status, count(*)::bigint AS count
@@ -235,3 +239,43 @@ SELECT EXISTS (
 SELECT details
 FROM crawl_usage
 WHERE day = @day::date AND source = 'etrade';
+
+-- name: ReleaseFetchJob :exec
+UPDATE etrade_tin_fetch_jobs
+SET status = 'queued',
+    started_at = NULL
+WHERE tin = @tin AND status = 'running';
+
+-- name: ReclaimStaleJobs :execrows
+UPDATE etrade_tin_fetch_jobs
+SET status = 'queued',
+    started_at = NULL
+WHERE status = 'running' AND started_at < @older_than;
+
+-- name: SurveyAnchorStats :one
+SELECT count(*)::int AS samples,
+       count(*) FILTER (WHERE hit)::int AS hits
+FROM etrade_survey_samples
+WHERE block_start = @block_start;
+
+-- name: UpsertLicenseSourceRecord :one
+INSERT INTO business_source_records (
+    source, kind, external_key, tin, business_id, source_url, payload, payload_hash,
+    publish_status, first_seen_at, last_seen_at, applied_at
+) VALUES (
+    'etrade', 'license', @external_key, @tin, @business_id, @source_url,
+    @payload::jsonb, @payload_hash, 'applied', now(), now(), now()
+)
+ON CONFLICT (source, kind, external_key) DO UPDATE SET
+    tin = EXCLUDED.tin,
+    business_id = EXCLUDED.business_id,
+    source_url = EXCLUDED.source_url,
+    payload = CASE
+        WHEN EXCLUDED.payload ? 'detail' THEN EXCLUDED.payload
+        ELSE business_source_records.payload || EXCLUDED.payload
+    END,
+    payload_hash = EXCLUDED.payload_hash,
+    publish_status = 'applied',
+    last_seen_at = now(),
+    applied_at = now()
+RETURNING id;

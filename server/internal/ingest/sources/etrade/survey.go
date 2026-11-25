@@ -72,6 +72,9 @@ type SurveyStore interface {
 	RecordSurveySample(ctx context.Context, blockStart int64, tin string, httpStatus int, hit bool) error
 	SeedRange(ctx context.Context, r SurveyRange) error
 	Usage(ctx context.Context, day time.Time) (int64, error)
+	AddUsage(ctx context.Context, requests int) error
+	AnchorStats(ctx context.Context, blockStart int64) (samples int, hits int, found bool, err error)
+	TryLock(ctx context.Context) (release func(), ok bool, err error)
 }
 
 // RunSurvey probes consecutive TINs at each anchor, refines the dense/sparse
@@ -92,6 +95,17 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 	}
 	if cfg.BoundarySamples <= 0 {
 		cfg.BoundarySamples = 30
+	}
+
+	if store != nil {
+		release, ok, lockErr := store.TryLock(ctx)
+		if lockErr != nil {
+			return nil, fmt.Errorf("etrade survey: lock: %w", lockErr)
+		}
+		if !ok {
+			return nil, fmt.Errorf("etrade survey: another etrade process holds the lock; stop the worker first")
+		}
+		defer release()
 	}
 
 	used := int64(0)
@@ -117,6 +131,18 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 	probed := 0
 
 	for _, anchor := range cfg.Anchors {
+		if samples, hits, found, err := store.AnchorStats(ctx, anchor); err != nil {
+			return nil, fmt.Errorf("etrade survey: anchor stats %d: %w", anchor, err)
+		} else if found && samples > 0 {
+			report.Anchors = append(report.Anchors, AnchorReport{
+				Anchor:  anchor,
+				Samples: samples,
+				Hits:    hits,
+				HitRate: float64(hits) / float64(samples),
+			})
+			continue
+		}
+
 		limit := remaining()
 		if limit <= 0 {
 			break
@@ -125,6 +151,7 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 			limit = cfg.SamplesPerAnchor
 		}
 
+		anchorRequests := 0
 		result := AnchorReport{Anchor: anchor}
 		for offset := 0; offset < limit; offset++ {
 			tin := formatTIN(anchor + int64(offset))
@@ -134,6 +161,7 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 			status, hit, requests := probeRegistration(ctx, portal, tin)
 			used += int64(requests)
 			probed += requests
+			anchorRequests += requests
 			if err := store.RecordSurveySample(ctx, anchor, tin, status, hit); err != nil {
 				return nil, fmt.Errorf("etrade survey: record sample %s: %w", tin, err)
 			}
@@ -147,6 +175,11 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 		}
 		result.HitRate = float64(result.Hits) / float64(result.Samples)
 		report.Anchors = append(report.Anchors, result)
+		if anchorRequests > 0 {
+			if err := store.AddUsage(ctx, anchorRequests); err != nil {
+				return nil, fmt.Errorf("etrade survey: record usage: %w", err)
+			}
+		}
 	}
 
 	caps := make(map[int]int64)
@@ -162,6 +195,11 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 			}
 			used += int64(requests)
 			probed += requests
+			if requests > 0 {
+				if err := store.AddUsage(ctx, requests); err != nil {
+					return nil, fmt.Errorf("etrade survey: record boundary usage: %w", err)
+				}
+			}
 			caps[i] = boundary
 			break
 		}
@@ -255,8 +293,8 @@ func refineBoundary(ctx context.Context, portal Portal, store SurveyStore, cfg S
 // retried after the shared fetcher's pause; 204/404 is a miss.
 func probeRegistration(ctx context.Context, portal Portal, tin string) (status int, hit bool, requests int) {
 	for attempt := 0; attempt < 3; attempt++ {
-		requests++
 		_, err := portal.Registration(ctx, tin)
+		requests += httpAttempts(portal)
 		switch {
 		case err == nil:
 			return 200, true, requests

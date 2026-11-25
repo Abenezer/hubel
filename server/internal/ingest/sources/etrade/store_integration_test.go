@@ -258,7 +258,6 @@ func TestCommitOutcomeLinksToAddisBizRow(t *testing.T) {
 		SourceURL:    "https://addisbiz.com/business-directory/dir-1",
 		Name:         "ASSEFA DEMISSE WELDEMARIAM PLC",
 		Phones:       []ingest.Phone{{Kind: "mobile", Number: "0913566550"}},
-		Website:      "https://assefa.example",
 		Address:      ingest.Address{City: "Addis Ababa", Region: "Addis Ababa", Country: "Ethiopia"},
 		Sector:       "Transport",
 		Category:     "Transport",
@@ -268,25 +267,181 @@ func TestCommitOutcomeLinksToAddisBizRow(t *testing.T) {
 	first := publishWith(t, directoryPub, directory)
 	require.True(t, first.Created)
 
+	// Simulate the directory row later acquiring the TIN (an earlier etrade
+	// lookup or a manual correction). An exact TIN is the strongest link.
+	_, err := testPool.Exec(context.Background(),
+		`UPDATE businesses SET tin = '0036747459' WHERE id = $1`, first.BusinessID)
+	require.NoError(t, err)
+
 	rec := sampleRecord(t)
-	rec.Website = directory.Website
 	id, err := store.CommitOutcome(context.Background(), effectiveOutcome(rec), pub)
 	require.NoError(t, err)
-	assert.Equal(t, first.BusinessID, id, "same phone, domain, and similar name must link")
+	assert.Equal(t, first.BusinessID, id, "an exact TIN link must win")
 	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM businesses`))
 	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_sources WHERE business_id = $1`, id))
 	assert.Equal(t, "addisbiz", scalarString(t, `SELECT data_source FROM businesses WHERE id = $1`, id),
 		"origin never changes on link")
-	rows, err := testPool.Query(context.Background(), `SELECT field, candidate_source, chosen_source, rule FROM business_conflicts WHERE business_id = $1`, id)
-	require.NoError(t, err)
-	for rows.Next() {
-		var f, cs, ch, r string
-		_ = rows.Scan(&f, &cs, &ch, &r)
-		t.Logf("conflict %s %s->%s %s", f, cs, ch, r)
-	}
-	rows.Close()
 	assert.Equal(t, "ASSEFA DEMISSE WELDEMARIAM PLC", scalarString(t, `SELECT trade_name FROM businesses WHERE id = $1`, id),
 		"the directory trade name is retained")
+}
+
+func TestCommitOutcomePhoneNameOnlyStaysInReviewBand(t *testing.T) {
+	store, pub := setupEtrade(t)
+	directoryPub := newPublisher(t, "addisbiz")
+
+	directory := &ingest.Record{
+		SourceKey:    "dir-2",
+		Kind:         "listing",
+		SourceURL:    "https://addisbiz.com/business-directory/dir-2",
+		Name:         "ASSEFA DEMISSE WELDEMARIAM PLC",
+		Phones:       []ingest.Phone{{Kind: "mobile", Number: "0913566550"}},
+		Address:      ingest.Address{City: "Addis Ababa", Region: "Addis Ababa", Country: "Ethiopia"},
+		Sector:       "Transport",
+		Category:     "Transport",
+		SectorSlug:   "transport",
+		CategorySlug: "transport",
+	}
+	first := publishWith(t, directoryPub, directory)
+	require.True(t, first.Created)
+
+	rec := sampleRecord(t) // no website, no TIN on the directory row
+	id, err := store.CommitOutcome(context.Background(), effectiveOutcome(rec), pub)
+	require.NoError(t, err)
+	assert.NotEqual(t, first.BusinessID, id,
+		"phone+name without a domain/TIN is the review band per the shared spec")
+	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM businesses`))
+	assert.GreaterOrEqual(t, scalarInt(t, `SELECT count(*) FROM business_match_candidates WHERE status = 'pending'`), 1)
+}
+
+func TestCommitOutcomePartialRefreshKeepsDetail(t *testing.T) {
+	store, pub := setupEtrade(t)
+	ctx := context.Background()
+	rec := sampleRecord(t)
+
+	_, err := store.CommitOutcome(ctx, effectiveOutcome(rec), pub)
+	require.NoError(t, err)
+
+	licenses := rec.Extras["licenses"].([]LicenseRecord)
+	summary := licenses[0]
+	summary.DetailFetchedAt = nil
+	summary.Status = 0
+	summary.ActivityGroups = nil
+	summary.Region, summary.Zone, summary.Woreda, summary.Kebele, summary.HouseNo = "", "", "", "", ""
+	summary.MobilePhone, summary.RegularPhone = "", ""
+
+	partial := &ingest.Record{
+		SourceKey: rec.SourceKey,
+		Kind:      rec.Kind,
+		SourceURL: rec.SourceURL,
+		TIN:       rec.TIN,
+		Name:      rec.Name,
+		Phones:    rec.Phones,
+		Address:   rec.Address,
+		Extras: map[string]any{
+			"licenses": []LicenseRecord{summary},
+			"managers": []ManagerRecord{},
+		},
+		Flags: []string{"partial_detail"},
+		Raw:   map[string]any{"registration": rec.Raw["registration"]},
+	}
+
+	out := effectiveOutcome(partial)
+	out.Status = ProbePartial
+	_, err = store.CommitOutcome(ctx, out, pub)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, scalarInt(t, `SELECT jsonb_array_length(activity_groups) FROM business_licenses`),
+		"summary-only refresh must not erase activity groups")
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_licenses WHERE detail_fetched_at IS NOT NULL`))
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_managers`),
+		"an empty manager list must not wipe earlier managers")
+	var payload string
+	require.NoError(t, testPool.QueryRow(ctx, `
+		SELECT payload::text FROM business_source_records
+		WHERE source = 'etrade' AND kind = 'license'`).Scan(&payload))
+	assert.Contains(t, payload, `"detail"`, "the stored licence payload keeps the last good detail")
+}
+
+func TestCommitOutcomePreservesManualDataByAuthority(t *testing.T) {
+	store, pub := setupEtrade(t)
+	ctx := context.Background()
+	rec := sampleRecord(t)
+
+	manualID := insertBusinessRaw(t, "manual", "MANUAL LEGAL NAME", rec.TIN)
+	_, err := testPool.Exec(ctx, `
+		UPDATE businesses
+		SET business_type = 'private_limited_company', operational_status = 'inactive',
+		    contact_phone = '+251911111111'
+		WHERE id = $1`, manualID)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_phones (business_id, source, kind, number, normalized, is_primary)
+		VALUES ($1, 'manual', 'mobile', '+251911111111', '251911111111', true)`, manualID)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_sources (
+			business_id, source, trust_rank_at_link, link_method, confidence,
+			first_linked_at, last_synced_at, status
+		) VALUES ($1, 'manual', 30, 'manual', 1, now(), now(), 'active')`, manualID)
+	require.NoError(t, err)
+
+	id, err := store.CommitOutcome(ctx, effectiveOutcome(rec), pub)
+	require.NoError(t, err)
+	require.Equal(t, manualID, id)
+
+	assert.Equal(t, "ASSEFA DEMISSE WELDEMARIAM",
+		scalarString(t, `SELECT registered_name FROM businesses WHERE id = $1`, id))
+	assert.Equal(t, "sole_proprietorship",
+		scalarString(t, `SELECT business_type FROM businesses WHERE id = $1`, id))
+	assert.Equal(t, "active",
+		scalarString(t, `SELECT operational_status FROM businesses WHERE id = $1`, id))
+	assert.Equal(t, 1, scalarInt(t, `
+		SELECT count(*) FROM business_phones
+		WHERE business_id = $1 AND source = 'manual' AND number = '+251911111111'`, id),
+		"manual phones are preserved as source-owned rows")
+	assert.Equal(t, "0913566550",
+		scalarString(t, `SELECT contact_phone FROM businesses WHERE id = $1`, id),
+		"etrade outranks manual for the display phone")
+}
+
+func TestMergeBusinessRepointsLicencesAndManagers(t *testing.T) {
+	_, _ = setupEtrade(t)
+	ctx := context.Background()
+
+	from := insertBusinessRaw(t, "etrade", "FROM", "0011111111")
+	into := insertBusinessRaw(t, "manual", "INTO", "0022222222")
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO business_licenses (business_id, license_number, main_guid)
+		VALUES ($1, 'MERGE-L-1', gen_random_uuid())`, from)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_managers (business_id, position, name_en) VALUES ($1, 'Manager', 'MERGE MANAGER')`, from)
+	require.NoError(t, err)
+
+	tx, err := testPool.Begin(ctx)
+	require.NoError(t, err)
+	require.NoError(t, MergeBusiness(ctx, tx, from, into))
+	require.NoError(t, tx.Commit(ctx))
+
+	assert.Equal(t, 0, scalarInt(t, `SELECT count(*) FROM business_licenses WHERE business_id = $1`, from))
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_licenses WHERE business_id = $1`, into))
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_managers WHERE business_id = $1`, into))
+}
+
+func TestGetDetailFollowsMergeRedirect(t *testing.T) {
+	store, pub := setupEtrade(t)
+	ctx := context.Background()
+	rec := sampleRecord(t)
+
+	loserID, err := store.CommitOutcome(ctx, effectiveOutcome(rec), pub)
+	require.NoError(t, err)
+	survivorID := insertBusinessRaw(t, "manual", "SURVIVOR", "1234567890")
+	_, err = testPool.Exec(ctx, `UPDATE businesses SET merged_into = $2 WHERE id = $1`, loserID, survivorID)
+	require.NoError(t, err)
+
+	detail, err := store.GetDetail(ctx, rec.TIN)
+	require.NoError(t, err)
+	assert.Equal(t, survivorID, detail.ID, "a merged TIN resolves to the survivor")
 }
 
 func TestCommitOutcomeRespectsOwnerFields(t *testing.T) {

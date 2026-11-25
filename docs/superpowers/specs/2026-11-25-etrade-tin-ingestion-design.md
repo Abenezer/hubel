@@ -589,6 +589,13 @@ Mapping produces one `ingest.Record`; the shared publisher decides which canonic
   - `suspicious_name` when the name looks like keyboard/test data (all-consonant short tokens)
   - `missing_address`, `missing_phone`, `no_licenses`
 - Primary licence for `Record.Address` and the primary phone: the active licence with the latest `renewed_to`; otherwise the latest licence.
+- If no address part is present, the record carries an empty address. It never
+  invents `Ethiopia`, so `missing_address` stays true and a real manual address
+  is not replaced by a country-only value.
+- Phone + name without a domain or TIN lands in the shared review band
+  (0.70–0.90): the publisher keeps a separate row and queues a pending match
+  candidate. Exact TIN links; the shared spec wins over any plan wording that
+  implies otherwise.
 - Strip every `Photo` field recursively before persistence.
 - Store `PaidUpCapital` in `Extras`; store licence `Capital` as licence capital. The publisher writes the canonical row and `business_licenses` is written by the etrade store after `Publish` returns the business ID.
 

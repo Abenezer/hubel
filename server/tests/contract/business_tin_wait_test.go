@@ -197,3 +197,18 @@ func TestPartialReturns200WithMeta(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "partial", body.Meta.Cache)
 }
+
+func TestDefaultMissFailedFreshDoesNotQueue(t *testing.T) {
+	reader := &sequenceTINReader{
+		healthy: true,
+		probe:   &business.RegistryProbe{Status: "failed", NextAttemptAt: futureTime()},
+	}
+	handler := handlers.NewBusinessHandler(nil, nil, handlers.WithEtrade(reader, time.Second))
+
+	resp, body := doTINRequest(t, handler, "0036747459", false)
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	assert.False(t, body.Meta.FetchQueued)
+	assert.NotEmpty(t, body.Meta.NextAttemptAt)
+	assert.Empty(t, reader.queued)
+}

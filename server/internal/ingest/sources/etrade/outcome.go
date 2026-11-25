@@ -173,16 +173,13 @@ func (s *PostgresStore) writeLicenceSourceRecord(ctx context.Context, q *databas
 	}
 	sum := sha256.Sum256(encoded)
 
-	if _, err := q.UpsertSourceRecord(ctx, database.UpsertSourceRecordParams{
-		Source:        "etrade",
-		Kind:          "license",
-		ExternalKey:   license.LicenseNumber,
-		Tin:           rec.TIN,
-		BusinessID:    toPGUUID(businessID),
-		SourceUrl:     LicenseURL(license.LicenseNumber, rec.TIN),
-		Payload:       encoded,
-		PayloadHash:   hex.EncodeToString(sum[:]),
-		PublishStatus: "applied",
+	if _, err := q.UpsertLicenseSourceRecord(ctx, database.UpsertLicenseSourceRecordParams{
+		ExternalKey: license.LicenseNumber,
+		Tin:         toPGText(rec.TIN),
+		BusinessID:  toPGUUID(businessID),
+		SourceUrl:   LicenseURL(license.LicenseNumber, rec.TIN),
+		Payload:     encoded,
+		PayloadHash: hex.EncodeToString(sum[:]),
 	}); err != nil {
 		return fmt.Errorf("etrade: upsert licence source record %s: %w", license.LicenseNumber, err)
 	}
@@ -191,6 +188,11 @@ func (s *PostgresStore) writeLicenceSourceRecord(ctx context.Context, q *databas
 
 func (s *PostgresStore) writeManagers(ctx context.Context, q *database.Queries, businessID uuid.UUID, rec *ingest.Record) error {
 	managers, _ := rec.Extras["managers"].([]ManagerRecord)
+	if len(managers) == 0 {
+		// A partial payload that carries no manager names must not erase the
+		// managers learned on an earlier successful fetch.
+		return nil
+	}
 	if err := q.DeleteManagers(ctx, toPGUUID(businessID)); err != nil {
 		return fmt.Errorf("etrade: delete managers for %s: %w", businessID, err)
 	}

@@ -143,8 +143,7 @@ VALUES ('1', 'sole_proprietorship', 'Sole proprietorship') ON CONFLICT DO NOTHIN
 CREATE INDEX IF NOT EXISTS idx_memberships_business_role ON memberships (business_id, role);
 
 -- +goose Down
-DROP INDEX IF EXISTS idx_memberships_business_role;
-
+-- idx_memberships_business_role is used by the shared claim path and stays.
 DROP TABLE IF EXISTS etrade_survey_samples;
 DROP TABLE IF EXISTS etrade_crawl_state;
 DROP TABLE IF EXISTS etrade_tin_fetch_jobs;

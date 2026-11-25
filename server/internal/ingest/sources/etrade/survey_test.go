@@ -35,9 +35,12 @@ type surveySample struct {
 }
 
 type fakeSurveyStore struct {
-	samples []surveySample
-	ranges  []SurveyRange
-	used    int64
+	samples     []surveySample
+	ranges      []SurveyRange
+	used        int64
+	added       int
+	anchorStats map[int64][2]int
+	locked      bool
 }
 
 func (f *fakeSurveyStore) RecordSurveySample(_ context.Context, blockStart int64, tin string, status int, hit bool) error {
@@ -51,6 +54,24 @@ func (f *fakeSurveyStore) SeedRange(_ context.Context, r SurveyRange) error {
 }
 
 func (f *fakeSurveyStore) Usage(context.Context, time.Time) (int64, error) { return f.used, nil }
+
+func (f *fakeSurveyStore) AddUsage(_ context.Context, requests int) error {
+	f.added += requests
+	return nil
+}
+
+func (f *fakeSurveyStore) AnchorStats(_ context.Context, blockStart int64) (int, int, bool, error) {
+	stats, ok := f.anchorStats[blockStart]
+	if !ok {
+		return 0, 0, false, nil
+	}
+	return stats[0], stats[1], true, nil
+}
+
+func (f *fakeSurveyStore) TryLock(context.Context) (func(), bool, error) {
+	f.locked = true
+	return func() {}, true, nil
+}
 
 func parseTIN(t *testing.T, tin string) int64 {
 	t.Helper()
@@ -94,6 +115,7 @@ func TestSurveySamplesEveryAnchor(t *testing.T) {
 	}
 	assert.Equal(t, "0000000000", store.samples[0].tin)
 	assert.Equal(t, "0000001000", store.samples[5].tin)
+	assert.Equal(t, 15, store.added, "survey requests count against the daily budget")
 }
 
 func TestSurveyComputesHitRates(t *testing.T) {
@@ -207,4 +229,26 @@ func TestSurveyRefinesDenseBoundary(t *testing.T) {
 	assert.LessOrEqual(t, store.ranges[0].EndTIN, int64(700), "the dense tail is capped at the refined boundary")
 	assert.GreaterOrEqual(t, store.ranges[0].EndTIN, int64(550))
 	assert.Greater(t, report.Requests, 10, "boundary probes count against the budget")
+}
+
+func TestSurveyResumesRecordedAnchors(t *testing.T) {
+	portal := &fakeSurveyPortal{}
+	store := &fakeSurveyStore{anchorStats: map[int64][2]int{
+		0: {3, 2},
+	}}
+	cfg := SurveyConfig{
+		Anchors:            []int64{0, 1000},
+		SamplesPerAnchor:   3,
+		MinHitRate:         0.5,
+		MaxRangeWidth:      1000,
+		DailyRequestBudget: 1000,
+	}
+
+	report, err := RunSurvey(context.Background(), portal, store, cfg)
+	require.NoError(t, err)
+
+	assert.Equal(t, 3, portal.calls, "the recorded anchor is not probed again")
+	first := anchorReport(t, report, 0)
+	assert.Equal(t, 3, first.Samples)
+	assert.Equal(t, 2, first.Hits)
 }

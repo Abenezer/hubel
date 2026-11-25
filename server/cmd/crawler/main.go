@@ -370,6 +370,7 @@ func newRuntime(
 				Review:           cfg.MatchReview,
 				RejectMemoryDays: cfg.MatchRejectMemoryDays,
 				RefreshOwnFields: true,
+				MergeHook:        etrade.MergeBusiness,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("build etrade publisher: %w", err)

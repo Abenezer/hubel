@@ -25,6 +25,10 @@ type WorkerStore interface {
 	IsClaimed(ctx context.Context, tin string) (bool, error)
 	LegalConditions(ctx context.Context) (map[string]business.BusinessType, error)
 	EnqueueDueTINs(ctx context.Context) (int64, error)
+	GetProbe(ctx context.Context, tin string) (*Probe, error)
+	SkipRangeTIN(ctx context.Context, r *Range, nextTIN int64) error
+	ReleaseJob(ctx context.Context, tin string) error
+	ReclaimStaleJobs(ctx context.Context, olderThan time.Time) (int64, error)
 }
 
 // WorkerConfig is the run-loop policy.
@@ -36,6 +40,9 @@ type WorkerConfig struct {
 	RecheckFetched  time.Duration
 	RecheckAbsent   time.Duration
 	ClaimedRecheck  time.Duration
+	// EnqueueEvery controls how often the run loop turns due probes and stale
+	// running jobs back into work. Zero means five minutes.
+	EnqueueEvery time.Duration
 }
 
 // Worker processes priority jobs first, then budgeted ranges.
@@ -80,6 +87,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 
 	rateLimits := 0
+	lastMaintenance := time.Time{}
+	lastHeartbeat := time.Time{}
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -93,7 +102,22 @@ func (w *Worker) Run(ctx context.Context) error {
 			continue
 		}
 
-		_ = w.store.Heartbeat(ctx, "run", "", "")
+		if lastHeartbeat.IsZero() || w.now().Sub(lastHeartbeat) >= 30*time.Second {
+			_ = w.store.Heartbeat(ctx, "run", "", "")
+			lastHeartbeat = w.now()
+		}
+
+		// Due probes and stale job leases are the background retry path; they
+		// must be picked up without an operator running revalidate.
+		every := w.cfg.EnqueueEvery
+		if every <= 0 {
+			every = 5 * time.Minute
+		}
+		if lastMaintenance.IsZero() || w.now().Sub(lastMaintenance) >= every {
+			_, _ = w.store.EnqueueDueTINs(ctx)
+			_, _ = w.store.ReclaimStaleJobs(ctx, w.now().Add(-15*time.Minute))
+			lastMaintenance = w.now()
+		}
 
 		job, err := w.store.ClaimJob(ctx)
 		if err != nil {
@@ -105,6 +129,8 @@ func (w *Worker) Run(ctx context.Context) error {
 				return fmt.Errorf("etrade worker: usage: %w", uerr)
 			}
 			if w.cfg.Budget > 0 && usage >= w.cfg.Budget+w.cfg.PriorityReserve {
+				// Do not leave a claimed job running while we sleep.
+				_ = w.store.ReleaseJob(ctx, job.TIN)
 				if err := w.sleep(ctx, untilNextUTCMidnight(w.now())); err != nil {
 					return cleanContext(ctx, err)
 				}
@@ -112,6 +138,10 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 			limited, err := w.process(ctx, job.TIN, nil, job, legal)
 			if err != nil {
+				if ctx.Err() != nil {
+					releaseWithBackgroundContext(w.store, job.TIN)
+					return nil
+				}
 				return err
 			}
 			rateLimits = nextRateLimitStreak(rateLimits, limited)
@@ -167,6 +197,16 @@ func (w *Worker) Run(ctx context.Context) error {
 			continue
 		}
 
+		// Never re-probe a TIN whose next_attempt_at is in the future; a
+		// cache-through or earlier range may already have resolved it.
+		if probe, probeErr := w.store.GetProbe(ctx, tin); probeErr == nil &&
+			probe != nil && probe.NextAttemptAt != nil && probe.NextAttemptAt.After(w.now()) {
+			if err := w.store.SkipRangeTIN(ctx, rng, next+1); err != nil {
+				return err
+			}
+			continue
+		}
+
 		limited, err := w.process(ctx, tin, rng, nil, legal)
 		if err != nil {
 			return err
@@ -203,7 +243,7 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 
 	limited := false
 	reg, err := w.portal.Registration(ctx, tin)
-	out.HTTPRequests++
+	out.HTTPRequests += httpAttempts(w.portal)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -218,6 +258,11 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 			out.HTTPStatus = httpStatus(err)
 			out.ErrText = err.Error()
 			out.NextAttemptAt = now.Add(30 * time.Second)
+		case errors.Is(err, ErrPermanent):
+			out.Status = ProbeSkipped
+			out.HTTPStatus = httpStatus(err)
+			out.ErrText = err.Error()
+			out.NextAttemptAt = now.Add(30 * 24 * time.Hour)
 		default:
 			out.Status = ProbeFailed
 			out.HTTPStatus = httpStatus(err)
@@ -234,7 +279,7 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 				continue
 			}
 			detail, derr := w.portal.License(ctx, summary.LicenceNumber, tin)
-			out.HTTPRequests++
+			out.HTTPRequests += httpAttempts(w.portal)
 			out.LicenseLookups++
 			if derr != nil {
 				partial = true
@@ -323,4 +368,10 @@ func cleanContext(ctx context.Context, err error) error {
 		return nil
 	}
 	return err
+}
+
+func releaseWithBackgroundContext(store WorkerStore, tin string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = store.ReleaseJob(ctx, tin)
 }

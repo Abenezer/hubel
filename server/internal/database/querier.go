@@ -98,8 +98,10 @@ type Querier interface {
 	MarkRun(ctx context.Context, arg MarkRunParams) error
 	NextRange(ctx context.Context) (NextRangeRow, error)
 	ReclaimStale(ctx context.Context, arg ReclaimStaleParams) (int64, error)
+	ReclaimStaleJobs(ctx context.Context, olderThan pgtype.Timestamptz) (int64, error)
 	RecordSurveySample(ctx context.Context, arg RecordSurveySampleParams) error
 	ReleaseAdvisoryLock(ctx context.Context, source string) (bool, error)
+	ReleaseFetchJob(ctx context.Context, tin string) error
 	ResetFailed(ctx context.Context, arg ResetFailedParams) (int64, error)
 	ResolveSource(ctx context.Context, source string) (ResolveSourceRow, error)
 	ResumeRun(ctx context.Context, arg ResumeRunParams) (ResumeRunRow, error)
@@ -111,6 +113,7 @@ type Querier interface {
 	SetBusinessNormalizedName(ctx context.Context, arg SetBusinessNormalizedNameParams) error
 	SetPrimaryPhone(ctx context.Context, id pgtype.UUID) error
 	SoftDeleteBusiness(ctx context.Context, id pgtype.UUID) error
+	SurveyAnchorStats(ctx context.Context, blockStart int64) (SurveyAnchorStatsRow, error)
 	TouchBusinessSync(ctx context.Context, id pgtype.UUID) error
 	TouchSourceRecord(ctx context.Context, arg TouchSourceRecordParams) error
 	TryAdvisoryLock(ctx context.Context, source string) (bool, error)
@@ -128,6 +131,7 @@ type Querier interface {
 	UpsertBusinessSource(ctx context.Context, arg UpsertBusinessSourceParams) error
 	UpsertFieldProvenance(ctx context.Context, arg UpsertFieldProvenanceParams) error
 	UpsertLicense(ctx context.Context, arg UpsertLicenseParams) (pgtype.UUID, error)
+	UpsertLicenseSourceRecord(ctx context.Context, arg UpsertLicenseSourceRecordParams) (int64, error)
 	UpsertOwnerClaimSource(ctx context.Context, businessID pgtype.UUID) error
 	UpsertProbe(ctx context.Context, arg UpsertProbeParams) error
 	UpsertProfile(ctx context.Context, arg UpsertProfileParams) (Profile, error)

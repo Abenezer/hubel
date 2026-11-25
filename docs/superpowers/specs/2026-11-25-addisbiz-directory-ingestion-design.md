@@ -703,6 +703,10 @@ Every field has a source winner, chosen by provenance rank, with owner always fi
 
 - **Same field, clear winner:** apply the higher authority, write provenance, record the losing value in `business_conflicts` with `rule='trust_rank'`.
 - **Same rank, different value:** keep the current value, queue `status='open'` for review.
+- **Source self-refresh:** a source may be configured to replace a value whose
+  provenance is itself (etrade enables this for mutable legal fields such as
+  address and operational status). It writes provenance and no conflict;
+  equal-rank review between *different* sources is unchanged.
 - **Owner-verified field:** never change automatically; queue a suggestion the owner can accept.
 - **Identity confidence in the middle band:** do not merge. Create a separate business and queue the candidate. Duplicate rows are visible but correctable; a wrong merge is much harder to undo.
 - **Confirmed match:** run the merge transaction (§9.10), keep a redirect, and preserve both source records. The survivor keeps the best value per field, not the loser's row wholesale.

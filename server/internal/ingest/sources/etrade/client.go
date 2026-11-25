@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"hubel/server/internal/ingest"
@@ -87,8 +88,9 @@ func NewFetcher(cfg PortalConfig) *fetch.Client {
 
 // PortalClient calls the portal through the shared fetcher.
 type PortalClient struct {
-	fetch ingest.Fetcher
-	base  string
+	fetch        ingest.Fetcher
+	base         string
+	lastAttempts atomic.Int32
 }
 
 func NewPortal(fetcher ingest.Fetcher, cfg PortalConfig) *PortalClient {
@@ -131,8 +133,15 @@ func (p *PortalClient) get(ctx context.Context, path string, q url.Values, out a
 
 	resp, err := p.fetch.Get(ctx, raw)
 	if err != nil {
+		attempts := 1
+		var httpErr *ingest.HTTPError
+		if errors.As(err, &httpErr) && httpErr.Attempts > 0 {
+			attempts = httpErr.Attempts
+		}
+		p.lastAttempts.Store(int32(attempts))
 		return classify(err)
 	}
+	p.lastAttempts.Store(int32(maxInt(1, resp.Attempts)))
 	if resp.StatusCode == http.StatusNoContent {
 		return ErrNotFound
 	}
@@ -153,4 +162,25 @@ func classify(err error) error {
 		return err
 	}
 	return &StatusError{Body: err.Error(), err: err}
+}
+
+// LastAttempts reports the HTTP calls made by the most recent portal request,
+// including shared-fetcher retries. The worker counts those against the daily
+// budget.
+func (p *PortalClient) LastAttempts() int { return int(p.lastAttempts.Load()) }
+
+func httpAttempts(portal Portal) int {
+	if counter, ok := portal.(interface{ LastAttempts() int }); ok {
+		if n := counter.LastAttempts(); n > 0 {
+			return n
+		}
+	}
+	return 1
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

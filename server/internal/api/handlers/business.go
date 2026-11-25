@@ -78,6 +78,16 @@ func WithEtrade(reader TINReader, wait time.Duration) Option {
 	}
 }
 
+// WithWorkerTTL overrides how stale a heartbeat may be before cache-through
+// treats the worker as unavailable.
+func WithWorkerTTL(ttl time.Duration) Option {
+	return func(h *BusinessHandler) {
+		if ttl > 0 {
+			h.workerTTL = ttl
+		}
+	}
+}
+
 // LookupMeta describes how a TIN lookup was served.
 type LookupMeta struct {
 	Cache                 string     `json:"cache"`
@@ -360,7 +370,11 @@ func (h *BusinessHandler) registryMiss(c *fiber.Ctx, tin string) error {
 		healthy = false
 	}
 
-	if probe != nil && probe.Status == "absent" && probe.NextAttemptAt != nil && probe.NextAttemptAt.After(now) {
+	// A probe that is not due yet is authoritative: do not hammer the portal
+	// from repeated lookups, and do not claim a queue that will not run.
+	fresh := probe != nil && probe.NextAttemptAt != nil && probe.NextAttemptAt.After(now)
+
+	if probe != nil && probe.Status == "absent" && fresh {
 		return h.registryMissResponse(c, http.StatusNotFound, "absent", false, probe)
 	}
 
@@ -382,7 +396,7 @@ func (h *BusinessHandler) registryMiss(c *fiber.Ctx, tin string) error {
 	}
 
 	queued := false
-	if healthy {
+	if healthy && !fresh {
 		if err := h.etrade.EnqueueFetch(ctx, tin); err != nil {
 			log.Warn().Str("tin", tin).Err(err).Msg("Registry fetch enqueue failed")
 		} else {

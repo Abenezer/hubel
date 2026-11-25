@@ -595,6 +595,21 @@ func (q *Queries) NextRange(ctx context.Context) (NextRangeRow, error) {
 	return i, err
 }
 
+const reclaimStaleJobs = `-- name: ReclaimStaleJobs :execrows
+UPDATE etrade_tin_fetch_jobs
+SET status = 'queued',
+    started_at = NULL
+WHERE status = 'running' AND started_at < $1
+`
+
+func (q *Queries) ReclaimStaleJobs(ctx context.Context, olderThan pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, reclaimStaleJobs, olderThan)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const recordSurveySample = `-- name: RecordSurveySample :exec
 INSERT INTO etrade_survey_samples (block_start, tin, http_status, hit)
 VALUES ($1, $2::char(10), $3::int, $4)
@@ -617,9 +632,22 @@ func (q *Queries) RecordSurveySample(ctx context.Context, arg RecordSurveySample
 	return err
 }
 
+const releaseFetchJob = `-- name: ReleaseFetchJob :exec
+UPDATE etrade_tin_fetch_jobs
+SET status = 'queued',
+    started_at = NULL
+WHERE tin = $1 AND status = 'running'
+`
+
+func (q *Queries) ReleaseFetchJob(ctx context.Context, tin string) error {
+	_, err := q.db.Exec(ctx, releaseFetchJob, tin)
+	return err
+}
+
 const seedRange = `-- name: SeedRange :exec
 INSERT INTO etrade_crawl_ranges (name, start_tin, end_tin, last_tin, priority, status)
-VALUES ($1, $2, $3, $2, $4, 'queued')
+SELECT $1, $2, $3, $2, $4, 'queued'
+WHERE NOT EXISTS (SELECT 1 FROM etrade_crawl_ranges WHERE name = $1)
 `
 
 type SeedRangeParams struct {
@@ -637,6 +665,25 @@ func (q *Queries) SeedRange(ctx context.Context, arg SeedRangeParams) error {
 		arg.Priority,
 	)
 	return err
+}
+
+const surveyAnchorStats = `-- name: SurveyAnchorStats :one
+SELECT count(*)::int AS samples,
+       count(*) FILTER (WHERE hit)::int AS hits
+FROM etrade_survey_samples
+WHERE block_start = $1
+`
+
+type SurveyAnchorStatsRow struct {
+	Samples int32 `json:"samples"`
+	Hits    int32 `json:"hits"`
+}
+
+func (q *Queries) SurveyAnchorStats(ctx context.Context, blockStart int64) (SurveyAnchorStatsRow, error) {
+	row := q.db.QueryRow(ctx, surveyAnchorStats, blockStart)
+	var i SurveyAnchorStatsRow
+	err := row.Scan(&i.Samples, &i.Hits)
+	return i, err
 }
 
 const updateEtradeState = `-- name: UpdateEtradeState :exec
@@ -730,7 +777,10 @@ ON CONFLICT (license_number) WHERE license_number IS NOT NULL DO UPDATE SET
     renewed_from = COALESCE(EXCLUDED.renewed_from, business_licenses.renewed_from),
     renewed_to = COALESCE(EXCLUDED.renewed_to, business_licenses.renewed_to),
     cancellation_date = COALESCE(EXCLUDED.cancellation_date, business_licenses.cancellation_date),
-    activity_groups = EXCLUDED.activity_groups,
+    activity_groups = CASE
+        WHEN EXCLUDED.detail_fetched_at IS NOT NULL THEN EXCLUDED.activity_groups
+        ELSE business_licenses.activity_groups
+    END,
     detail_fetched_at = COALESCE(EXCLUDED.detail_fetched_at, business_licenses.detail_fetched_at),
     updated_at = now()
 RETURNING id
@@ -781,6 +831,52 @@ func (q *Queries) UpsertLicense(ctx context.Context, arg UpsertLicenseParams) (p
 		arg.DetailFetchedAt,
 	)
 	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const upsertLicenseSourceRecord = `-- name: UpsertLicenseSourceRecord :one
+INSERT INTO business_source_records (
+    source, kind, external_key, tin, business_id, source_url, payload, payload_hash,
+    publish_status, first_seen_at, last_seen_at, applied_at
+) VALUES (
+    'etrade', 'license', $1, $2, $3, $4,
+    $5::jsonb, $6, 'applied', now(), now(), now()
+)
+ON CONFLICT (source, kind, external_key) DO UPDATE SET
+    tin = EXCLUDED.tin,
+    business_id = EXCLUDED.business_id,
+    source_url = EXCLUDED.source_url,
+    payload = CASE
+        WHEN EXCLUDED.payload ? 'detail' THEN EXCLUDED.payload
+        ELSE business_source_records.payload || EXCLUDED.payload
+    END,
+    payload_hash = EXCLUDED.payload_hash,
+    publish_status = 'applied',
+    last_seen_at = now(),
+    applied_at = now()
+RETURNING id
+`
+
+type UpsertLicenseSourceRecordParams struct {
+	ExternalKey string      `json:"external_key"`
+	Tin         pgtype.Text `json:"tin"`
+	BusinessID  pgtype.UUID `json:"business_id"`
+	SourceUrl   string      `json:"source_url"`
+	Payload     []byte      `json:"payload"`
+	PayloadHash string      `json:"payload_hash"`
+}
+
+func (q *Queries) UpsertLicenseSourceRecord(ctx context.Context, arg UpsertLicenseSourceRecordParams) (int64, error) {
+	row := q.db.QueryRow(ctx, upsertLicenseSourceRecord,
+		arg.ExternalKey,
+		arg.Tin,
+		arg.BusinessID,
+		arg.SourceUrl,
+		arg.Payload,
+		arg.PayloadHash,
+	)
+	var id int64
 	err := row.Scan(&id)
 	return id, err
 }

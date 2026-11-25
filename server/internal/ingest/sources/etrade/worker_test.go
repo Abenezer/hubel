@@ -19,7 +19,10 @@ type fakeWorkerPortal struct {
 	lic      func(licenseNo, tin string) (*LicenseDetail, error)
 	regCalls int
 	licCalls int
+	attempts int
 }
+
+func (f *fakeWorkerPortal) LastAttempts() int { return f.attempts }
 
 func (f *fakeWorkerPortal) Registration(_ context.Context, tin string) (*Registration, error) {
 	f.regCalls++
@@ -32,17 +35,23 @@ func (f *fakeWorkerPortal) License(_ context.Context, licenseNo, tin string) (*L
 }
 
 type fakeWorkerStore struct {
-	commits     []Outcome
-	onCommit    func(Outcome)
-	jobs        []*Job
-	ranges      []*Range
-	usage       int64
-	claimed     bool
-	legal       map[string]business.BusinessType
-	heartbeats  []string
-	enqueued    int64
-	rangeClaims int
-	completed   int
+	commits      []Outcome
+	onCommit     func(Outcome)
+	jobs         []*Job
+	ranges       []*Range
+	usage        int64
+	claimed      bool
+	legal        map[string]business.BusinessType
+	heartbeats   []string
+	enqueued     int64
+	rangeClaims  int
+	completed    int
+	probes       map[string]*Probe
+	skips        int
+	onSkip       func()
+	released     []string
+	reclaimCalls int
+	enqueueCalls int
 }
 
 func (f *fakeWorkerStore) TryLock(context.Context) (func(), bool, error) {
@@ -108,7 +117,38 @@ func (f *fakeWorkerStore) LegalConditions(context.Context) (map[string]business.
 	return f.legal, nil
 }
 
-func (f *fakeWorkerStore) EnqueueDueTINs(context.Context) (int64, error) { return f.enqueued, nil }
+func (f *fakeWorkerStore) EnqueueDueTINs(context.Context) (int64, error) {
+	f.enqueueCalls++
+	return f.enqueued, nil
+}
+
+func (f *fakeWorkerStore) GetProbe(_ context.Context, tin string) (*Probe, error) {
+	if probe, ok := f.probes[tin]; ok && probe != nil {
+		return probe, nil
+	}
+	return nil, ErrNotFound
+}
+
+func (f *fakeWorkerStore) SkipRangeTIN(_ context.Context, r *Range, nextTIN int64) error {
+	f.skips++
+	if len(f.ranges) > 0 && f.ranges[0].ID == r.ID {
+		f.ranges[0].LastTIN = nextTIN
+	}
+	if f.onSkip != nil {
+		f.onSkip()
+	}
+	return nil
+}
+
+func (f *fakeWorkerStore) ReleaseJob(_ context.Context, tin string) error {
+	f.released = append(f.released, tin)
+	return nil
+}
+
+func (f *fakeWorkerStore) ReclaimStaleJobs(_ context.Context, _ time.Time) (int64, error) {
+	f.reclaimCalls++
+	return 0, nil
+}
 
 var workerNow = time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 
@@ -357,4 +397,86 @@ func TestWorkerPausesAfterFiveRateLimits(t *testing.T) {
 
 	assert.Len(t, store.commits, 5)
 	assert.Contains(t, store.heartbeats, "paused_waf")
+}
+
+func TestWorkerEnqueuesDueProbes(t *testing.T) {
+	portal := &fakeWorkerPortal{reg: func(tin string) (*Registration, error) {
+		return workerRegistration(tin, "ASSEFA DEMISSE"), nil
+	}}
+	store := &fakeWorkerStore{ranges: []*Range{testRange(0)}}
+	worker, runCtx, cancel := testWorker(portal, store, testWorkerConfig())
+	store.onCommit = func(Outcome) { cancel() }
+
+	require.NoError(t, worker.Run(runCtx))
+	assert.GreaterOrEqual(t, store.enqueueCalls, 1, "run must turn due probes into jobs")
+	assert.GreaterOrEqual(t, store.reclaimCalls, 1, "run must reclaim stale running jobs")
+}
+
+func TestWorkerSkipsFreshProbe(t *testing.T) {
+	next := workerNow.Add(time.Hour)
+	portal := &fakeWorkerPortal{reg: func(string) (*Registration, error) {
+		t.Fatal("fresh probe must not be fetched again")
+		return nil, nil
+	}}
+	store := &fakeWorkerStore{
+		ranges: []*Range{testRange(0)},
+		probes: map[string]*Probe{"0000000000": {Status: string(ProbeFetched), NextAttemptAt: &next}},
+	}
+	worker, runCtx, cancel := testWorker(portal, store, testWorkerConfig())
+	store.onSkip = cancel
+
+	require.NoError(t, worker.Run(runCtx))
+	assert.Equal(t, 1, store.skips)
+	assert.Zero(t, portal.regCalls)
+	assert.Empty(t, store.commits)
+}
+
+func TestWorkerReleasesJobWhenBudgetExhausted(t *testing.T) {
+	cfg := testWorkerConfig()
+	cfg.Budget = 10
+	cfg.PriorityReserve = 0
+	store := &fakeWorkerStore{
+		usage: cfg.Budget,
+		jobs:  []*Job{{TIN: "0036747459", Priority: 100}},
+	}
+	portal := &fakeWorkerPortal{}
+	worker, runCtx, cancel := testWorker(portal, store, cfg)
+	worker.sleep = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+
+	require.NoError(t, worker.Run(runCtx))
+	assert.Equal(t, []string{"0036747459"}, store.released)
+	assert.Empty(t, store.commits)
+}
+
+func TestWorkerCountsRetryAttempts(t *testing.T) {
+	portal := &fakeWorkerPortal{
+		attempts: 2, // the shared fetcher retried once
+		reg: func(tin string) (*Registration, error) {
+			return workerRegistration(tin, "ASSEFA DEMISSE"), nil
+		},
+	}
+	store := &fakeWorkerStore{ranges: []*Range{testRange(0)}}
+	worker, runCtx, cancel := testWorker(portal, store, testWorkerConfig())
+	store.onCommit = func(Outcome) { cancel() }
+
+	require.NoError(t, worker.Run(runCtx))
+	require.Len(t, store.commits, 1)
+	assert.Equal(t, 2, store.commits[0].HTTPRequests)
+}
+
+func TestWorkerPermanentErrorIsSkipped(t *testing.T) {
+	portal := &fakeWorkerPortal{reg: func(string) (*Registration, error) {
+		return nil, errors.Join(ErrPermanent, errors.New("bad request"))
+	}}
+	store := &fakeWorkerStore{ranges: []*Range{testRange(0)}}
+	worker, runCtx, cancel := testWorker(portal, store, testWorkerConfig())
+	store.onCommit = func(Outcome) { cancel() }
+
+	require.NoError(t, worker.Run(runCtx))
+	require.Len(t, store.commits, 1)
+	assert.Equal(t, ProbeSkipped, store.commits[0].Status)
+	assert.Equal(t, workerNow.Add(30*24*time.Hour), store.commits[0].NextAttemptAt)
 }
