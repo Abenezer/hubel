@@ -11,6 +11,239 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addUsage = `-- name: AddUsage :exec
+INSERT INTO crawl_usage (day, source, http_requests, details, updated_at)
+VALUES ($1::date, $2, $3::bigint, $4::jsonb, now())
+ON CONFLICT (day, source) DO UPDATE SET
+    http_requests = crawl_usage.http_requests + EXCLUDED.http_requests,
+    details = (
+        SELECT COALESCE(jsonb_object_agg(k, to_jsonb(total)), '{}'::jsonb)
+        FROM (
+            SELECT k, SUM(v)::bigint AS total
+            FROM (
+                SELECT key AS k, value::bigint AS v FROM jsonb_each_text(crawl_usage.details)
+                UNION ALL
+                SELECT key AS k, value::bigint AS v FROM jsonb_each_text(EXCLUDED.details)
+            ) AS pairs
+            GROUP BY k
+        ) AS sums
+    ),
+    updated_at = now()
+`
+
+type AddUsageParams struct {
+	Day      pgtype.Date `json:"day"`
+	Source   string      `json:"source"`
+	Requests int64       `json:"requests"`
+	Details  []byte      `json:"details"`
+}
+
+func (q *Queries) AddUsage(ctx context.Context, arg AddUsageParams) error {
+	_, err := q.db.Exec(ctx, addUsage,
+		arg.Day,
+		arg.Source,
+		arg.Requests,
+		arg.Details,
+	)
+	return err
+}
+
+const claimWork = `-- name: ClaimWork :one
+WITH next AS (
+    SELECT c.id
+    FROM crawl_work AS c
+    WHERE c.run_id = $1
+      AND c.status = 'queued'
+      AND c.next_attempt_at <= now()
+    ORDER BY c.priority, c.id
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+UPDATE crawl_work AS w
+SET status = 'running',
+    started_at = now(),
+    attempts = w.attempts + 1
+FROM next
+WHERE w.id = next.id
+RETURNING w.id, w.run_id, w.source, w.kind, w.url, w.external_key,
+          w.depth, w.priority, w.attempts, w.status
+`
+
+type ClaimWorkRow struct {
+	ID          int64       `json:"id"`
+	RunID       pgtype.UUID `json:"run_id"`
+	Source      string      `json:"source"`
+	Kind        pgtype.Text `json:"kind"`
+	Url         string      `json:"url"`
+	ExternalKey string      `json:"external_key"`
+	Depth       int32       `json:"depth"`
+	Priority    int32       `json:"priority"`
+	Attempts    int32       `json:"attempts"`
+	Status      pgtype.Text `json:"status"`
+}
+
+func (q *Queries) ClaimWork(ctx context.Context, runID pgtype.UUID) (ClaimWorkRow, error) {
+	row := q.db.QueryRow(ctx, claimWork, runID)
+	var i ClaimWorkRow
+	err := row.Scan(
+		&i.ID,
+		&i.RunID,
+		&i.Source,
+		&i.Kind,
+		&i.Url,
+		&i.ExternalKey,
+		&i.Depth,
+		&i.Priority,
+		&i.Attempts,
+		&i.Status,
+	)
+	return i, err
+}
+
+const completeWorkItem = `-- name: CompleteWorkItem :one
+UPDATE crawl_work
+SET status = $1,
+    last_http_status = NULLIF($2::int, 0),
+    last_error = NULLIF($3::text, ''),
+    next_attempt_at = COALESCE($4::timestamptz, next_attempt_at),
+    finished_at = CASE WHEN $1 IN ('done', 'failed', 'skipped') THEN now() ELSE NULL END
+WHERE id = $5 AND run_id = $6
+RETURNING kind
+`
+
+type CompleteWorkItemParams struct {
+	Status        pgtype.Text        `json:"status"`
+	HttpStatus    int32              `json:"http_status"`
+	ErrText       string             `json:"err_text"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	ID            int64              `json:"id"`
+	RunID         pgtype.UUID        `json:"run_id"`
+}
+
+func (q *Queries) CompleteWorkItem(ctx context.Context, arg CompleteWorkItemParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, completeWorkItem,
+		arg.Status,
+		arg.HttpStatus,
+		arg.ErrText,
+		arg.NextAttemptAt,
+		arg.ID,
+		arg.RunID,
+	)
+	var kind pgtype.Text
+	err := row.Scan(&kind)
+	return kind, err
+}
+
+const createRun = `-- name: CreateRun :one
+INSERT INTO crawl_runs (source, status, started_at, last_heartbeat_at, config)
+SELECT $1, 'running', now(), now(), $2::jsonb
+WHERE NOT EXISTS (
+    SELECT 1 FROM crawl_runs
+    WHERE source = $1 AND status IN ('running', 'paused')
+)
+RETURNING id, source, status
+`
+
+type CreateRunParams struct {
+	Source string `json:"source"`
+	Config []byte `json:"config"`
+}
+
+type CreateRunRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Source string      `json:"source"`
+	Status pgtype.Text `json:"status"`
+}
+
+func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (CreateRunRow, error) {
+	row := q.db.QueryRow(ctx, createRun, arg.Source, arg.Config)
+	var i CreateRunRow
+	err := row.Scan(&i.ID, &i.Source, &i.Status)
+	return i, err
+}
+
+const hasRunning = `-- name: HasRunning :one
+SELECT EXISTS (
+    SELECT 1 FROM crawl_work WHERE run_id = $1 AND status = 'running'
+)::boolean AS has_running
+`
+
+func (q *Queries) HasRunning(ctx context.Context, runID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasRunning, runID)
+	var has_running bool
+	err := row.Scan(&has_running)
+	return has_running, err
+}
+
+const heartbeat = `-- name: Heartbeat :exec
+UPDATE crawl_runs
+SET last_heartbeat_at = now()
+WHERE id = $1
+`
+
+func (q *Queries) Heartbeat(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, heartbeat, id)
+	return err
+}
+
+const incompleteRun = `-- name: IncompleteRun :one
+SELECT id, source, status
+FROM crawl_runs
+WHERE source = $1 AND status IN ('running', 'paused')
+ORDER BY started_at DESC NULLS LAST, id DESC
+LIMIT 1
+`
+
+type IncompleteRunRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Source string      `json:"source"`
+	Status pgtype.Text `json:"status"`
+}
+
+func (q *Queries) IncompleteRun(ctx context.Context, source string) (IncompleteRunRow, error) {
+	row := q.db.QueryRow(ctx, incompleteRun, source)
+	var i IncompleteRunRow
+	err := row.Scan(&i.ID, &i.Source, &i.Status)
+	return i, err
+}
+
+const insertWorkItem = `-- name: InsertWorkItem :exec
+INSERT INTO crawl_work (run_id, source, kind, url, external_key, depth, priority, status, next_attempt_at)
+VALUES (
+    $1,
+    (SELECT source FROM crawl_runs WHERE id = $1),
+    $2,
+    $3,
+    $4,
+    $5,
+    $6,
+    'queued',
+    now()
+)
+ON CONFLICT (run_id, kind, external_key) DO NOTHING
+`
+
+type InsertWorkItemParams struct {
+	RunID       pgtype.UUID `json:"run_id"`
+	Kind        pgtype.Text `json:"kind"`
+	Url         string      `json:"url"`
+	ExternalKey string      `json:"external_key"`
+	Depth       int32       `json:"depth"`
+	Priority    int32       `json:"priority"`
+}
+
+func (q *Queries) InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) error {
+	_, err := q.db.Exec(ctx, insertWorkItem,
+		arg.RunID,
+		arg.Kind,
+		arg.Url,
+		arg.ExternalKey,
+		arg.Depth,
+		arg.Priority,
+	)
+	return err
+}
+
 const listBusinessSources = `-- name: ListBusinessSources :many
 SELECT business_id, source
 FROM business_sources
@@ -41,4 +274,258 @@ func (q *Queries) ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const markRun = `-- name: MarkRun :exec
+UPDATE crawl_runs
+SET status = $1,
+    finished_at = CASE
+        WHEN $1 IN ('completed', 'failed', 'cancelled') THEN now()
+        ELSE NULL
+    END,
+    last_heartbeat_at = CASE
+        WHEN $1 = 'running' THEN now()
+        ELSE last_heartbeat_at
+    END
+WHERE id = $2
+`
+
+type MarkRunParams struct {
+	Status pgtype.Text `json:"status"`
+	ID     pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) MarkRun(ctx context.Context, arg MarkRunParams) error {
+	_, err := q.db.Exec(ctx, markRun, arg.Status, arg.ID)
+	return err
+}
+
+const reclaimStale = `-- name: ReclaimStale :execrows
+UPDATE crawl_work
+SET status = 'queued',
+    next_attempt_at = now()
+WHERE run_id = $1
+  AND status = 'running'
+  AND (started_at IS NULL OR started_at < now() - make_interval(secs => $2::double precision))
+`
+
+type ReclaimStaleParams struct {
+	RunID        pgtype.UUID `json:"run_id"`
+	LeaseSeconds float64     `json:"lease_seconds"`
+}
+
+func (q *Queries) ReclaimStale(ctx context.Context, arg ReclaimStaleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reclaimStale, arg.RunID, arg.LeaseSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseAdvisoryLock = `-- name: ReleaseAdvisoryLock :one
+SELECT pg_advisory_unlock(hashtext('crawler:' || $1::text))::boolean AS released
+`
+
+func (q *Queries) ReleaseAdvisoryLock(ctx context.Context, source string) (bool, error) {
+	row := q.db.QueryRow(ctx, releaseAdvisoryLock, source)
+	var released bool
+	err := row.Scan(&released)
+	return released, err
+}
+
+const resetFailed = `-- name: ResetFailed :execrows
+UPDATE crawl_work
+SET status = 'queued',
+    attempts = 0,
+    last_error = NULL,
+    finished_at = NULL,
+    next_attempt_at = now()
+WHERE run_id = $1 AND status = 'failed'
+`
+
+func (q *Queries) ResetFailed(ctx context.Context, runID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, resetFailed, runID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resolveSource = `-- name: ResolveSource :one
+SELECT source, display_name, trust_rank, enabled
+FROM source_registry
+WHERE source = $1
+`
+
+type ResolveSourceRow struct {
+	Source      string `json:"source"`
+	DisplayName string `json:"display_name"`
+	TrustRank   int32  `json:"trust_rank"`
+	Enabled     bool   `json:"enabled"`
+}
+
+func (q *Queries) ResolveSource(ctx context.Context, source string) (ResolveSourceRow, error) {
+	row := q.db.QueryRow(ctx, resolveSource, source)
+	var i ResolveSourceRow
+	err := row.Scan(
+		&i.Source,
+		&i.DisplayName,
+		&i.TrustRank,
+		&i.Enabled,
+	)
+	return i, err
+}
+
+const resumeRun = `-- name: ResumeRun :one
+UPDATE crawl_runs
+SET status = 'running',
+    finished_at = NULL,
+    last_heartbeat_at = now()
+WHERE id = $1 AND status IN ('running', 'paused')
+RETURNING id, source, status
+`
+
+type ResumeRunRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Source string      `json:"source"`
+	Status pgtype.Text `json:"status"`
+}
+
+func (q *Queries) ResumeRun(ctx context.Context, id pgtype.UUID) (ResumeRunRow, error) {
+	row := q.db.QueryRow(ctx, resumeRun, id)
+	var i ResumeRunRow
+	err := row.Scan(&i.ID, &i.Source, &i.Status)
+	return i, err
+}
+
+const runCounters = `-- name: RunCounters :one
+SELECT COALESCE(index_pages_done, 0)::bigint AS index_pages_done,
+       COALESCE(detail_pages_done, 0)::bigint AS detail_pages_done,
+       COALESCE(records_new, 0)::bigint AS records_new,
+       COALESCE(records_updated, 0)::bigint AS records_updated,
+       COALESCE(records_skipped, 0)::bigint AS records_skipped,
+       COALESCE(records_invalid, 0)::bigint AS records_invalid,
+       COALESCE(http_requests, 0)::bigint AS http_requests,
+       COALESCE(http_errors, 0)::bigint AS http_errors
+FROM crawl_runs
+WHERE id = $1
+`
+
+type RunCountersRow struct {
+	IndexPagesDone  int64 `json:"index_pages_done"`
+	DetailPagesDone int64 `json:"detail_pages_done"`
+	RecordsNew      int64 `json:"records_new"`
+	RecordsUpdated  int64 `json:"records_updated"`
+	RecordsSkipped  int64 `json:"records_skipped"`
+	RecordsInvalid  int64 `json:"records_invalid"`
+	HttpRequests    int64 `json:"http_requests"`
+	HttpErrors      int64 `json:"http_errors"`
+}
+
+func (q *Queries) RunCounters(ctx context.Context, id pgtype.UUID) (RunCountersRow, error) {
+	row := q.db.QueryRow(ctx, runCounters, id)
+	var i RunCountersRow
+	err := row.Scan(
+		&i.IndexPagesDone,
+		&i.DetailPagesDone,
+		&i.RecordsNew,
+		&i.RecordsUpdated,
+		&i.RecordsSkipped,
+		&i.RecordsInvalid,
+		&i.HttpRequests,
+		&i.HttpErrors,
+	)
+	return i, err
+}
+
+const seedWork = `-- name: SeedWork :exec
+INSERT INTO crawl_work (run_id, source, kind, url, external_key, depth, priority, status, next_attempt_at)
+SELECT $1, (SELECT source FROM crawl_runs WHERE id = $1), v.kind, v.url, v.external_key, v.depth, v.priority, 'queued', now()
+FROM jsonb_to_recordset($2::jsonb) AS v(
+    kind text,
+    url text,
+    external_key text,
+    depth int,
+    priority int
+)
+ON CONFLICT (run_id, kind, external_key) DO NOTHING
+`
+
+type SeedWorkParams struct {
+	RunID pgtype.UUID `json:"run_id"`
+	Items []byte      `json:"items"`
+}
+
+func (q *Queries) SeedWork(ctx context.Context, arg SeedWorkParams) error {
+	_, err := q.db.Exec(ctx, seedWork, arg.RunID, arg.Items)
+	return err
+}
+
+const tryAdvisoryLock = `-- name: TryAdvisoryLock :one
+SELECT pg_try_advisory_lock(hashtext('crawler:' || $1::text))::boolean AS locked
+`
+
+func (q *Queries) TryAdvisoryLock(ctx context.Context, source string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryAdvisoryLock, source)
+	var locked bool
+	err := row.Scan(&locked)
+	return locked, err
+}
+
+const updateRunCounters = `-- name: UpdateRunCounters :exec
+UPDATE crawl_runs
+SET index_pages_done = COALESCE(index_pages_done, 0) + $1::bigint,
+    detail_pages_done = COALESCE(detail_pages_done, 0) + $2::bigint,
+    records_new = COALESCE(records_new, 0) + $3::bigint,
+    records_updated = COALESCE(records_updated, 0) + $4::bigint,
+    records_skipped = COALESCE(records_skipped, 0) + $5::bigint,
+    records_invalid = COALESCE(records_invalid, 0) + $6::bigint,
+    http_requests = COALESCE(http_requests, 0) + $7::bigint,
+    http_errors = COALESCE(http_errors, 0) + $8::bigint
+WHERE id = $9
+`
+
+type UpdateRunCountersParams struct {
+	IndexDone      int64       `json:"index_done"`
+	DetailDone     int64       `json:"detail_done"`
+	RecordsNew     int64       `json:"records_new"`
+	RecordsUpdated int64       `json:"records_updated"`
+	RecordsSkipped int64       `json:"records_skipped"`
+	RecordsInvalid int64       `json:"records_invalid"`
+	HttpRequests   int64       `json:"http_requests"`
+	HttpErrors     int64       `json:"http_errors"`
+	ID             pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) UpdateRunCounters(ctx context.Context, arg UpdateRunCountersParams) error {
+	_, err := q.db.Exec(ctx, updateRunCounters,
+		arg.IndexDone,
+		arg.DetailDone,
+		arg.RecordsNew,
+		arg.RecordsUpdated,
+		arg.RecordsSkipped,
+		arg.RecordsInvalid,
+		arg.HttpRequests,
+		arg.HttpErrors,
+		arg.ID,
+	)
+	return err
+}
+
+const usage = `-- name: Usage :one
+SELECT COALESCE(SUM(http_requests), 0)::bigint AS http_requests
+FROM crawl_usage
+WHERE day = $1::date AND source = $2
+`
+
+type UsageParams struct {
+	Day    pgtype.Date `json:"day"`
+	Source string      `json:"source"`
+}
+
+func (q *Queries) Usage(ctx context.Context, arg UsageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, usage, arg.Day, arg.Source)
+	var http_requests int64
+	err := row.Scan(&http_requests)
+	return http_requests, err
 }
