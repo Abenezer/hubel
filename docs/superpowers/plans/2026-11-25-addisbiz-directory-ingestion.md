@@ -646,6 +646,54 @@ git commit -m "feat(ingest): add polite shared fetch client"
 
 ---
 
+### Task 4A: Per-source fetch headers and TLS roots
+
+**Files:**
+- Modify: `server/internal/ingest/fetch/client.go`
+- Test: `server/internal/ingest/fetch/client_test.go`
+
+**Interfaces:**
+- Extend `fetch.Config` with:
+  - `DefaultHeaders map[string]string` — applied to every request unless the request already sets the header.
+  - `CAFile string` — PEM file appended to the system roots.
+  - `InsecureSkipVerify bool` — debug only.
+- `New(cfg Config) *Client` keeps its signature.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestDefaultHeadersAreApplied(t *testing.T)      // x-clientid/referer/accept-language observed by httptest
+func TestPerRequestHeaderWinsOverDefault(t *testing.T)
+func TestCAFileIsUsedForTLS(t *testing.T)            // httptest.NewTLSServer cert written to a temp PEM
+func TestMissingCAFileFallsBackToSystemRoots(t *testing.T)
+func TestInsecureSkipVerifyIsOptIn(t *testing.T)
+```
+
+- [ ] **Step 2: Run them to verify they fail**
+
+Run: `cd server && go test ./internal/ingest/fetch -run 'TestDefaultHeaders|TestPerRequest|TestCAFile|TestMissingCA|TestInsecure' -v`
+Expected: FAIL — config fields/behavior missing.
+
+- [ ] **Step 3: Implement**
+
+- Build the `tls.Config` once in `New`: system roots, then append the PEM in `CAFile` if non-empty. A missing/unreadable CA file logs a warning and falls back to system roots; `InsecureSkipVerify` is honored only when explicitly true.
+- Copy `DefaultHeaders` into every request before the request-specific headers; an existing header on the request wins.
+- Keep robots requests on the same header/TLS policy.
+
+- [ ] **Step 4: Run the tests**
+
+Run: `cd server && go test ./internal/ingest/fetch -run Test -v`
+Expected: PASS, including the original fetch tests.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add server/internal/ingest/fetch
+git commit -m "feat(ingest): support per-source fetch headers and TLS roots"
+```
+
+---
+
 ### Task 5: Identity normalization and scoring
 
 **Files:**
@@ -787,7 +835,9 @@ func TestPublishIsIdempotent(t *testing.T) {
     // second result.Status == "unchanged", business.updated_at unchanged
 }
 
-func TestPublishLinksOnPhoneAndName(t *testing.T) // exact phone + name >=0.85 -> same business
+func TestPublishReviewsPhoneAndName(t *testing.T) // exact phone + name >=0.85 + city = 0.80 -> separate business + pending candidate
+func TestPublishLinksOnPhoneDomainAndName(t *testing.T) // phone + domain + name >=0.85 -> same business
+func TestPublishDoesNotAutoLinkTwoGovernmentRecords(t *testing.T) // both sources etrade -> review/new, never auto-link
 func TestPublishDoesNotLinkOnNameAlone(t *testing.T) // -> new business + pending candidate
 func TestPublishMiddleBandCreatesReviewCandidate(t *testing.T)
 func TestPublishLinksExactTIN(t *testing.T)
@@ -816,6 +866,7 @@ Follow design §10.4 steps 1–5 and 7–9, with these decisions:
   - `similarity(b.normalized_name, $name) >= 0.45` and `b.address ILIKE '%'||$city||'%'` when city is non-empty.
   Limit 50, exclude `deleted_at IS NOT NULL` and `merged_into IS NOT NULL`.
 - Score every candidate with `identity.Score`. Pass `SameCity` when the candidate's address contains the record city and `SameCategory` when it shares a `business_categories.category_slug`. Store every scored pair at or above the review threshold with status `pending`, `auto_linked` when it is chosen, or `rejected` when it hard-rejects. Auto-link only when `DecisionLink` and the best candidate has a strong signal (TIN, phone, or domain). `DecisionReview` creates a separate business plus a `pending` candidate. `DecisionReject` skips that candidate.
+- Never auto-link two government records. If `cfg.Source == "etrade"` and the best candidate's contributing source is also `etrade`, force review/new even when the score would link. The publisher owns this rule because `identity.Features` has no source-kind field.
 - Do not re-propose a pair with a `rejected` candidate newer than `RejectMemoryDays`.
 - Insert a new business with design §10.8's mapping for `addisbiz`. For any other source, use `rec.Name` for `registered_name`, read `trade_name`/`business_type`/`operational_status`/`registration_date` from `Extras` when present, and fall back to `other`/`unknown`/null. Set `normalized_name = identity.NormalizeName(rec.Name)` and `quality_flags` from the record flags plus `unverified_directory` and `missing_tin` only for directory sources.
 - Insert `business_categories` rows from `rec.SectorSlug`/`rec.CategorySlug` and the labels. If a slug is empty, slugify the label (`identity.NormalizeName` with spaces → hyphens) so the row is still storable.
@@ -849,11 +900,15 @@ git commit -m "feat(ingest): add shared publisher core"
 **Interfaces:**
 
 ```go
+type MergeHook func(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UUID) error
+
 func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, rec *ingest.Record, recordID int64) (int, error)
 func (p *Publisher) Merge(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UUID, reason string, candidateID *int64, actor string) error
 func (p *Publisher) ConfirmCandidate(ctx context.Context, candidateID int64, actor string) error
 func (p *Publisher) RejectCandidate(ctx context.Context, candidateID int64, actor string) error
 ```
+
+`publish.Config` gains `MergeHook MergeHook` (optional, default no-op). `Merge` calls it after repointing the shared tables and before the caller commits, so a source with owned tables (etrade's licences/managers) can repoint them in the same transaction. A hook error rolls the whole merge back.
 
 The field matrix is the design §10.6 table. The hard rule on top of it: a field whose current provenance source is `owner` is never changed automatically, whatever the matrix says; record an open suggestion instead.
 
@@ -889,6 +944,7 @@ func TestConfirmedMergeMovesRowsAndLeavesRedirect(t *testing.T) {
 }
 
 func TestMergeDoesNotMoveClaimsWhenSurvivorHasOwner(t *testing.T)
+func TestMergeHookRunsInTransactionAndRollsBack(t *testing.T) // fake hook sees tx; hook error rolls back the merge
 func TestRejectedCandidateIsNotReproposed(t *testing.T) // 90-day memory
 ```
 
@@ -917,6 +973,8 @@ Call `applyFields` from `Publish` for both newly created and linked rows, and re
 Etrade-owned tables (`business_licenses`, `business_managers`) are added by the etrade plan. That plan extends this same merge transaction to repoint them; this plan does not create those tables and must not reference them in SQL.
 
 `ConfirmCandidate` loads a `pending` candidate, runs `Merge`, and marks the candidate `confirmed`. `RejectCandidate` marks it `rejected` and `reviewed_at=now()`. The API and CLI can call these later; no review UI in this feature.
+
+After repointing the shared tables and before returning, `Merge` calls `p.MergeHook(ctx, tx, fromID, intoID)` when non-nil. This is the extension point the etrade plan uses to repoint `business_licenses`/`business_managers` in the same transaction. A hook error must abort the merge and roll back every repoint.
 
 - [ ] **Step 6: Run the tests**
 
@@ -1224,17 +1282,30 @@ func (s *Postgres) LatestRun(ctx context.Context, source string) (*ingest.Run, e
 func (s *Postgres) RunStatus(ctx context.Context, runID uuid.UUID) (RunStatus, error)
 func (s *Postgres) StaleSourceRecords(ctx context.Context, source string, limit int) ([]uuid.UUID, error)
 func (s *Postgres) MarkIndexed(ctx context.Context, source string, businessIDs []uuid.UUID) error
+
+// Optional source capabilities (internal/ingest/source.go)
+type Reporter interface {
+    Status(ctx context.Context, runID uuid.UUID) (any, error)
+}
+type Retryer interface {
+    Retry(ctx context.Context, runID uuid.UUID) (int64, error)
+}
 ```
 
-Command grammar (design §12.1): `run`, `status`, `retry`, `reindex`; every command requires `--source`. `status` and `retry` accept `--run`; without it they use `LatestRun`. `survey`/`revalidate` are reserved for etrade and return `errUsage` for `addisbiz`.
+`pagecrawl`'s source implements `Reporter` and `Retryer` by delegating to the store. A source without them (an early etrade stub) returns a clear usage error, not a panic. The CLI branches on the capability; it never special-cases a source name outside the registry.
+
+Command grammar (design §12.1): `run`, `status`, `retry`, `reindex`; every command requires `--source`. `status` and `retry` accept `--run`; without it they use `LatestRun`. `run` resolves the source from the registry and calls `Source.Run(ctx, deps)`. `survey`/`revalidate` are reserved for etrade and return `errUsage` for `addisbiz`.
 
 - [ ] **Step 1: Write the failing CLI tests**
 
 ```go
 func TestRunRequiresSource(t *testing.T)          // errUsage
 func TestUnknownSourceIsUsageError(t *testing.T)
+func TestRunDispatchesSourceRun(t *testing.T)     // fake Source records Run(ctx,deps)
 func TestRunRefusesIncompleteRunWithoutResumeOrNew(t *testing.T) // error contains run ID
 func TestRunResumeUsesExistingRun(t *testing.T)
+func TestStatusUsesReporterCapability(t *testing.T) // fake Reporter; missing capability -> usage error
+func TestRetryUsesRetryerCapability(t *testing.T)   // fake Retryer; missing capability -> usage error
 func TestRetryResetsOnlyFailedItems(t *testing.T)
 func TestStatusJSONShape(t *testing.T)             // run, counters, queued/running/failed/skipped, errors
 func TestReindexPicksStaleSourceRecords(t *testing.T)
@@ -1250,7 +1321,8 @@ Expected: FAIL — package missing.
 
 - `main` loads config, calls `database.RunMigrations`, opens the pool, builds `store.New`, `publish.New`, `fetch.New`, `business.PostgresRepository`, and `business.TypesenseSearcher`.
 - User agent: `HubelBot/1.0 (+cfg.CrawlerContactURL)`; `run` fails if `CrawlerContactURL` is empty.
-- Source map contains `"addisbiz": pagecrawl.New(addisbiz.New(), st, opts)`. Add a comment showing where etrade registers later.
+- Build a `map[string]ingest.Source` registry. AddisBiz is `"addisbiz": pagecrawl.New(addisbiz.New(), st, opts)`. `run` resolves the source and calls `src.Run(ctx, deps)`; do not call the driver directly from the CLI.
+- `pagecrawl`'s source implements `ingest.Reporter`/`ingest.Retryer` by delegating to the store; add those methods in Task 11 if Task 10 did not.
 - `run` flags: `--resume <run-id>`, `--new`, `--dry-run`, `--max-details`, `--max-requests`.
 - `Indexer` implementation in `indexer.go`: load the business via repository `GetByID`, call `businessSearcher.Index`, then `store.MarkIndexed(ctx, source, []uuid.UUID{id})`.
 - Signal handling: `signal.NotifyContext(ctx, SIGINT, SIGTERM)`; engine marks the run paused.
@@ -1258,9 +1330,9 @@ Expected: FAIL — package missing.
 
 - [ ] **Step 4: Implement status, retry, and reindex**
 
-- `status`: `store.RunStatus` (add to `store/status.go`): run row, counters, queued/running/failed/skipped counts, started/last heartbeat, throughput (completed items / elapsed), ETA from remaining items and throughput, and top error strings. Print indented JSON with `--json`, otherwise a short text block.
-- `retry`: `store.ResetFailed(runID)` sets `failed` → `queued`, `attempts=0`, `next_attempt_at=now()`. Require `--run` or use the latest run for the source.
-- `reindex`: `store.StaleSourceRecords(source, 500)` selects `business_source_records` with `business_id IS NOT NULL` and `(indexed_at IS NULL OR indexed_at < applied_at)`, joined to `businesses` where `deleted_at IS NULL`. Index each, then `MarkIndexed`. Repeat until empty or `--limit` is reached.
+- `status`: resolve the source; require `ingest.Reporter`. AddisBiz's implementation calls `store.RunStatus`: run row, counters, queued/running/failed/skipped counts, started/last heartbeat, throughput (completed items / elapsed), ETA from remaining items and throughput, and top error strings. Print indented JSON with `--json`, otherwise a short text block.
+- `retry`: resolve the source; require `ingest.Retryer`. AddisBiz's implementation calls `store.ResetFailed(runID)` (`failed` → `queued`, `attempts=0`, `next_attempt_at=now()`). Require `--run` or use the latest run for the source.
+- `reindex`: `store.StaleSourceRecords(source, 500)` selects `business_source_records` with `business_id IS NOT NULL` and `(indexed_at IS NULL OR indexed_at < applied_at)`, joined to `businesses` where `deleted_at IS NULL`. Index each, then `MarkIndexed`. Repeat until empty or `--limit` is reached. This stays source-generic.
 
 - [ ] **Step 5: Run the tests and build**
 
