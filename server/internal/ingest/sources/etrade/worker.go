@@ -141,7 +141,9 @@ func (w *Worker) Run(ctx context.Context) error {
 			return fmt.Errorf("etrade worker: next range: %w", err)
 		}
 		if rng == nil {
-			if err := w.sleep(ctx, time.Minute); err != nil {
+			// Cache-through expects an idle worker to notice a queued job
+			// within one LOOKUP_WAIT, not after a full minute.
+			if err := w.sleep(ctx, 5*time.Second); err != nil {
 				return cleanContext(ctx, err)
 			}
 			continue

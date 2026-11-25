@@ -30,6 +30,11 @@ type Config struct {
 	AutoLink         float64
 	Review           float64
 	RejectMemoryDays int
+	// RefreshOwnFields lets a source replace a value it previously owned even
+	// when no stronger source disagrees. The government registry uses it for
+	// mutable legal fields; directory display names keep the review rule.
+	RefreshOwnFields bool
+
 	// MergeHook is an optional extension point for sources that own tables
 	// outside the shared spine. It runs inside the merge transaction after the
 	// shared tables are repointed; an error rolls the whole merge back.
@@ -826,9 +831,10 @@ func linkMethod(f identity.Features) string {
 func joinAddress(address ingest.Address) string {
 	parts := make([]string, 0, 3)
 	seen := make(map[string]bool, 3)
-	// Design §10.8 maps the directory address from locality, region, and
-	// country; duplicate values collapse to one part.
-	for _, part := range []string{address.City, address.Region, address.Country} {
+	// Directory rows use locality/region/country; registry rows carry a street
+	// line (house/kebele/woreda) that must lead the joined address. Duplicate
+	// values collapse to one part.
+	for _, part := range []string{address.Street, address.City, address.Region, address.Country} {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue

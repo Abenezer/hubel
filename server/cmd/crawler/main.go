@@ -369,6 +369,7 @@ func newRuntime(
 				AutoLink:         cfg.MatchAutoLink,
 				Review:           cfg.MatchReview,
 				RejectMemoryDays: cfg.MatchRejectMemoryDays,
+				RefreshOwnFields: true,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("build etrade publisher: %w", err)

@@ -45,10 +45,10 @@ type SurveyConfig struct {
 
 // SurveyRange is one range the survey recommends seeding.
 type SurveyRange struct {
-	Name     string
-	StartTIN int64
-	EndTIN   int64
-	Priority int
+	Name     string `json:"name"`
+	StartTIN int64  `json:"start_tin"`
+	EndTIN   int64  `json:"end_tin"`
+	Priority int    `json:"priority"`
 }
 
 // AnchorReport is one anchor's measured hit rate.

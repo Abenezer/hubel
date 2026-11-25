@@ -50,7 +50,7 @@ type stubBusinessRepo struct {
 	err error
 }
 
-func (s stubBusinessRepo) Create(context.Context, *business.Business) error      { return nil }
+func (s stubBusinessRepo) Create(context.Context, *business.Business) error { return nil }
 func (s stubBusinessRepo) GetByID(context.Context, uuid.UUID) (*business.Business, error) {
 	return s.biz, s.err
 }

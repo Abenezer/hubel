@@ -110,6 +110,18 @@ func (p *Publisher) applyFields(ctx context.Context, tx pgx.Tx, businessID uuid.
 			continue
 		}
 
+		// A source configured for self-refresh may replace its own value. A
+		// corrected mapper or a changed legal status is not a cross-source
+		// disagreement. Sources without the flag keep the equal-rank review.
+		if p.cfg.RefreshOwnFields && hasProv && prov.source == p.cfg.Source {
+			if !sameFieldValue(candidate.field, currentValue, value) {
+				if err := p.applyFieldValue(ctx, q, tx, businessID, candidate, recordID, value); err != nil {
+					return 0, err
+				}
+			}
+			continue
+		}
+
 		// Nothing is there yet: the first strong-enough writer seeds the field.
 		if !hasValue {
 			if err := p.applyFieldValue(ctx, q, tx, businessID, candidate, recordID, value); err != nil {
