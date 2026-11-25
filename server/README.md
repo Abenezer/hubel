@@ -281,7 +281,7 @@ go run ./cmd/crawler status --source addisbiz --json
 Send `SIGINT` or `SIGTERM` (`Ctrl-C`, `docker stop`). The crawler stops before
 committing the in-flight item, marks the run `paused`, releases the advisory lock,
 and exits 0. The in-flight item stays `running` until `CRAWLER_LEASE_TIMEOUT`
-expires and a later `run` or `--resume` reclaims it.
+expires and a `--resume` of that run reclaims it.
 
 Find the run id in `status` output, then resume:
 
