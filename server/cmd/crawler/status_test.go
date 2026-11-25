@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -291,4 +292,31 @@ func TestStatusReporterErrorIsRuntimeError(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errUsage)
 	assert.Contains(t, err.Error(), "database down")
+}
+
+func TestForeignRunIsUsageError(t *testing.T) {
+	runID := uuid.New()
+	mismatch := fmt.Errorf("run belongs to etrade: %w", ingest.ErrRunSourceMismatch)
+
+	t.Run("status", func(t *testing.T) {
+		src := &fakeSource{name: "addisbiz", statusErr: mismatch}
+		rt := &cliRuntime{Sources: map[string]ingest.Source{"addisbiz": src}}
+		deps, _ := testCLIDeps(t, testConfig(), rt)
+
+		err := run([]string{"status", "--source", "addisbiz", "--run", runID.String()}, deps)
+
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errUsage)
+	})
+
+	t.Run("retry", func(t *testing.T) {
+		src := &fakeSource{name: "addisbiz", retryErr: mismatch}
+		rt := &cliRuntime{Sources: map[string]ingest.Source{"addisbiz": src}}
+		deps, _ := testCLIDeps(t, testConfig(), rt)
+
+		err := run([]string{"retry", "--source", "addisbiz", "--run", runID.String()}, deps)
+
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errUsage)
+	})
 }

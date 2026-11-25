@@ -518,6 +518,6 @@ func TestCreateRunEnforcesSingleIncompleteRun(t *testing.T) {
 	_, err = st.ResumeRun(ctx, next.ID)
 	require.Error(t, err, "terminal runs cannot be resumed")
 
-	_, err = st.ResetFailed(ctx, next.ID)
+	_, err = st.ResetFailed(ctx, "addisbiz", next.ID)
 	require.NoError(t, err)
 }

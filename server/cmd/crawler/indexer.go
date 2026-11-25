@@ -123,7 +123,7 @@ func (r *Reindexer) Run(ctx context.Context, source string, limit int) (int, err
 				r.Log.Warn().
 					Str("source", source).
 					Str("business_id", id.String()).
-					Msg("business vanished before reindex; leaving it unindexed")
+					Msg("business vanished before reindex; marking it indexed")
 				if markErr := r.Store.MarkIndexed(ctx, source, []uuid.UUID{id}); markErr != nil {
 					return indexed, markErr
 				}

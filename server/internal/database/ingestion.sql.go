@@ -659,6 +659,25 @@ func (q *Queries) GetMatchCandidate(ctx context.Context, arg GetMatchCandidatePa
 	return i, err
 }
 
+const getRun = `-- name: GetRun :one
+SELECT id, source, status
+FROM crawl_runs
+WHERE id = $1
+`
+
+type GetRunRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Source string      `json:"source"`
+	Status pgtype.Text `json:"status"`
+}
+
+func (q *Queries) GetRun(ctx context.Context, id pgtype.UUID) (GetRunRow, error) {
+	row := q.db.QueryRow(ctx, getRun, id)
+	var i GetRunRow
+	err := row.Scan(&i.ID, &i.Source, &i.Status)
+	return i, err
+}
+
 const getSourceRecord = `-- name: GetSourceRecord :one
 SELECT id, business_id, payload_hash, publish_status
 FROM business_source_records
@@ -1072,11 +1091,16 @@ SET status = 'queued',
     last_error = NULL,
     finished_at = NULL,
     next_attempt_at = now()
-WHERE run_id = $1 AND status = 'failed'
+WHERE run_id = $1 AND source = $2 AND status = 'failed'
 `
 
-func (q *Queries) ResetFailed(ctx context.Context, runID pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, resetFailed, runID)
+type ResetFailedParams struct {
+	RunID  pgtype.UUID `json:"run_id"`
+	Source string      `json:"source"`
+}
+
+func (q *Queries) ResetFailed(ctx context.Context, arg ResetFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetFailed, arg.RunID, arg.Source)
 	if err != nil {
 		return 0, err
 	}

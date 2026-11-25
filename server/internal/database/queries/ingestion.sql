@@ -63,6 +63,11 @@ SET status = 'running',
 WHERE id = @id AND status IN ('running', 'paused')
 RETURNING id, source, status;
 
+-- name: GetRun :one
+SELECT id, source, status
+FROM crawl_runs
+WHERE id = @id;
+
 -- name: SeedWork :exec
 INSERT INTO crawl_work (run_id, source, kind, url, external_key, depth, priority, status, next_attempt_at)
 SELECT @run_id, (SELECT source FROM crawl_runs WHERE id = @run_id), v.kind, v.url, v.external_key, v.depth, v.priority, 'queued', now()
@@ -182,7 +187,7 @@ SET status = 'queued',
     last_error = NULL,
     finished_at = NULL,
     next_attempt_at = now()
-WHERE run_id = @run_id AND status = 'failed';
+WHERE run_id = @run_id AND source = @source AND status = 'failed';
 
 -- name: ListSourceRegistry :many
 SELECT source, trust_rank, enabled

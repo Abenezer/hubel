@@ -59,6 +59,7 @@ type Options struct {
 type Store interface {
 	CreateRun(ctx context.Context, source string, cfg map[string]any) (ingest.Run, error)
 	IncompleteRun(ctx context.Context, source string) (*ingest.Run, error)
+	GetRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
 	ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
 	SeedWork(ctx context.Context, runID uuid.UUID, items []ingest.WorkItem) error
 	ReclaimStale(ctx context.Context, runID uuid.UUID, lease time.Duration) (int64, error)
@@ -117,9 +118,13 @@ func (d *driver) Name() string {
 	return d.ps.Name()
 }
 
-// Status delegates the run-status report to the concrete store. A store that
-// cannot report status is an error, never a panic.
+// Status delegates the run-status report to the concrete store after checking
+// that the run belongs to this source. A store that cannot report status is an
+// error, never a panic.
 func (d *driver) Status(ctx context.Context, runID uuid.UUID) (any, error) {
+	if err := d.verifyRunSource(ctx, runID); err != nil {
+		return nil, err
+	}
 	st, ok := d.st.(interface {
 		RunStatus(ctx context.Context, runID uuid.UUID) (ingeststore.RunStatus, error)
 	})
@@ -129,16 +134,43 @@ func (d *driver) Status(ctx context.Context, runID uuid.UUID) (any, error) {
 	return st.RunStatus(ctx, runID)
 }
 
-// Retry delegates the failed-item reset to the concrete store. A store that
-// cannot reset work is an error, never a panic.
+// Retry delegates the failed-item reset to the concrete store after checking
+// that the run belongs to this source. A store that cannot reset work is an
+// error, never a panic.
 func (d *driver) Retry(ctx context.Context, runID uuid.UUID) (int64, error) {
+	if err := d.verifyRunSource(ctx, runID); err != nil {
+		return 0, err
+	}
 	st, ok := d.st.(interface {
-		ResetFailed(ctx context.Context, runID uuid.UUID) (int64, error)
+		ResetFailed(ctx context.Context, source string, runID uuid.UUID) (int64, error)
 	})
 	if !ok || st == nil {
 		return 0, errors.New("pagecrawl: store does not support retry")
 	}
-	return st.ResetFailed(ctx, runID)
+	return st.ResetFailed(ctx, d.ps.Name(), runID)
+}
+
+// verifyRunSource refuses a run owned by a different source, matching the
+// resume check in prepareRun. Operational commands must not read or requeue
+// another source's work.
+func (d *driver) verifyRunSource(ctx context.Context, runID uuid.UUID) error {
+	if d.ps == nil {
+		return errors.New("pagecrawl: nil page source")
+	}
+	if d.st == nil {
+		return errors.New("pagecrawl: nil run store")
+	}
+	run, err := d.st.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if run.Source != d.ps.Name() {
+		return fmt.Errorf(
+			"pagecrawl: run %s belongs to source %q, not %q: %w",
+			run.ID, run.Source, d.ps.Name(), ingest.ErrRunSourceMismatch,
+		)
+	}
+	return nil
 }
 
 // Run executes (or resumes) one crawl. A cancelled context is a clean pause:

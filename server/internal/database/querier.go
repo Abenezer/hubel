@@ -48,6 +48,7 @@ type Querier interface {
 	GetMembershipsByUser(ctx context.Context, userID string) ([]Membership, error)
 	GetProfileByBusinessID(ctx context.Context, businessID pgtype.UUID) (Profile, error)
 	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
+	GetRun(ctx context.Context, id pgtype.UUID) (GetRunRow, error)
 	GetSourceRecord(ctx context.Context, arg GetSourceRecordParams) (GetSourceRecordRow, error)
 	HasRunning(ctx context.Context, runID pgtype.UUID) (bool, error)
 	Heartbeat(ctx context.Context, id pgtype.UUID) error
@@ -64,7 +65,7 @@ type Querier interface {
 	MarkRun(ctx context.Context, arg MarkRunParams) error
 	ReclaimStale(ctx context.Context, arg ReclaimStaleParams) (int64, error)
 	ReleaseAdvisoryLock(ctx context.Context, source string) (bool, error)
-	ResetFailed(ctx context.Context, runID pgtype.UUID) (int64, error)
+	ResetFailed(ctx context.Context, arg ResetFailedParams) (int64, error)
 	ResolveSource(ctx context.Context, source string) (ResolveSourceRow, error)
 	ResumeRun(ctx context.Context, id pgtype.UUID) (ResumeRunRow, error)
 	RevokeMembershipClaim(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)

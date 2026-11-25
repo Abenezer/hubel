@@ -27,6 +27,7 @@ var testNow = time.Date(2027, 1, 15, 10, 0, 0, 0, time.UTC)
 type runtimeCapture struct {
 	calls int
 	opts  pagecrawl.Options
+	needs runtimeNeeds
 }
 
 func testConfig() *config.Config {
@@ -56,9 +57,10 @@ func testCLIDeps(t *testing.T, cfg *config.Config, rt *cliRuntime) (cliDeps, *ru
 		Out: &bytes.Buffer{},
 		Err: &bytes.Buffer{},
 		Now: func() time.Time { return testNow },
-		NewRuntime: func(_ context.Context, _ *config.Config, _ *pgxpool.Pool, opts pagecrawl.Options) (*cliRuntime, error) {
+		NewRuntime: func(_ context.Context, _ *config.Config, _ *pgxpool.Pool, opts pagecrawl.Options, needs runtimeNeeds) (*cliRuntime, error) {
 			capture.calls++
 			capture.opts = opts
+			capture.needs = needs
 			return rt, nil
 		},
 	}
@@ -374,6 +376,16 @@ func TestReindexPicksStaleSourceRecords(t *testing.T) {
 	assert.True(t, store.marked[staleAfterUpdate])
 	assert.False(t, store.marked[fresh])
 	assert.Contains(t, outBuffer(deps).String(), "2")
+}
+
+func TestReindexRejectsRunFlag(t *testing.T) {
+	deps, capture := testCLIDeps(t, testConfig(), &cliRuntime{})
+
+	err := run([]string{"reindex", "--source", "addisbiz", "--run", uuid.NewString()}, deps)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errUsage)
+	assert.Equal(t, 0, capture.calls, "a rejected flag must not build a runtime")
 }
 
 func TestReindexHonoursLimit(t *testing.T) {

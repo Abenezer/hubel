@@ -165,6 +165,18 @@ func (s *Postgres) IncompleteRun(ctx context.Context, source string) (*ingest.Ru
 	return &run, nil
 }
 
+// GetRun returns one run row by id.
+func (s *Postgres) GetRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error) {
+	row, err := s.queries.GetRun(ctx, toUUID(runID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ingest.Run{}, fmt.Errorf("run %s: %w", runID, ingest.ErrNotFound)
+		}
+		return ingest.Run{}, fmt.Errorf("run %s: %w", runID, err)
+	}
+	return runFromRow(row.ID, row.Source, row.Status), nil
+}
+
 // ResumeRun marks an incomplete run as running again.
 func (s *Postgres) ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error) {
 	row, err := s.queries.ResumeRun(ctx, toUUID(runID))
@@ -390,8 +402,12 @@ func (s *Postgres) Counters(ctx context.Context, runID uuid.UUID) (ingest.RunCou
 }
 
 // ResetFailed requeues every failed item in the run with a fresh attempt count.
-func (s *Postgres) ResetFailed(ctx context.Context, runID uuid.UUID) (int64, error) {
-	reset, err := s.queries.ResetFailed(ctx, toUUID(runID))
+// The source predicate keeps a run id from another source from being reset.
+func (s *Postgres) ResetFailed(ctx context.Context, source string, runID uuid.UUID) (int64, error) {
+	reset, err := s.queries.ResetFailed(ctx, database.ResetFailedParams{
+		RunID:  toUUID(runID),
+		Source: source,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("reset failed work for run %s: %w", runID, err)
 	}

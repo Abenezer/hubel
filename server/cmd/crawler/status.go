@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -32,7 +33,7 @@ func cmdStatus(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{Now: deps.Now})
+	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{Now: deps.Now}, statusNeeds)
 	if err != nil {
 		return err
 	}
@@ -53,6 +54,9 @@ func cmdStatus(ctx context.Context, args []string, deps cliDeps) error {
 	}
 	status, err := reporter.Status(ctx, runID)
 	if err != nil {
+		if errors.Is(err, ingest.ErrRunSourceMismatch) {
+			return usagef("%v", err)
+		}
 		return fmt.Errorf("status for run %s: %w", runID, err)
 	}
 
@@ -77,7 +81,7 @@ func cmdRetry(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{Now: deps.Now})
+	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{Now: deps.Now}, retryNeeds)
 	if err != nil {
 		return err
 	}
@@ -98,6 +102,9 @@ func cmdRetry(ctx context.Context, args []string, deps cliDeps) error {
 	}
 	reset, err := retryer.Retry(ctx, runID)
 	if err != nil {
+		if errors.Is(err, ingest.ErrRunSourceMismatch) {
+			return usagef("%v", err)
+		}
 		return fmt.Errorf("retry run %s: %w", runID, err)
 	}
 
@@ -109,10 +116,6 @@ func cmdReindex(ctx context.Context, args []string, deps cliDeps) error {
 	fs := newFlagSet("reindex", deps)
 	source := fs.String("source", "", "source registry name")
 	limit := fs.Int("limit", 0, "maximum businesses to reindex (0 = all)")
-	// Accepted for grammar compatibility with the shared CLI; reindex is
-	// source-generic and repairs stale records regardless of which run wrote
-	// them.
-	fs.String("run", "", "run id (accepted for grammar compatibility)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -127,7 +130,7 @@ func cmdReindex(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{Now: deps.Now})
+	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{Now: deps.Now}, reindexNeeds)
 	if err != nil {
 		return err
 	}

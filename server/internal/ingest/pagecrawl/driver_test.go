@@ -1064,6 +1064,48 @@ func TestSourceReportsStatusAndRetriesFailedWork(t *testing.T) {
 	assert.Equal(t, "skipped", workByKey(t, run.ID, "detail", "skipped").Status)
 }
 
+func TestStatusAndRetryRefuseRunFromAnotherSource(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "etrade", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.SeedWork(ctx, run.ID, []ingest.WorkItem{{
+		Kind: "detail", URL: "https://example.test/foreign", Key: "foreign", Depth: 1, Priority: 10,
+	}}))
+	_, err = testPool.Exec(ctx, `
+		UPDATE crawl_work SET status = 'failed', attempts = 3, last_error = 'http 500'
+		WHERE run_id = $1
+	`, run.ID)
+	require.NoError(t, err)
+
+	src := New(newFakeSource("", nil), st, Options{})
+	reporter, ok := src.(ingest.Reporter)
+	require.True(t, ok)
+
+	_, err = reporter.Status(ctx, run.ID)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ingest.ErrRunSourceMismatch)
+	assert.Contains(t, err.Error(), "etrade")
+
+	retryer, ok := src.(ingest.Retryer)
+	require.True(t, ok)
+
+	_, err = retryer.Retry(ctx, run.ID)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ingest.ErrRunSourceMismatch)
+
+	reset, err := st.ResetFailed(ctx, "addisbiz", run.ID)
+	require.NoError(t, err)
+	assert.Zero(t, reset, "the source predicate must protect the foreign run")
+	assert.Equal(t, "failed", workByKey(t, run.ID, "detail", "foreign").Status)
+
+	reset, err = st.ResetFailed(ctx, "etrade", run.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), reset, "the owning source can still reset its own work")
+	assert.Equal(t, "queued", workByKey(t, run.ID, "detail", "foreign").Status)
+}
+
 // --- small assertions -------------------------------------------------------
 
 func requestCount(t *testing.T, server *testSite, path string) int {

@@ -78,7 +78,7 @@ func TestLatestRunAndRunStatus(t *testing.T) {
 	assert.Greater(t, status.ThroughputPerSecond, 0.0)
 	assert.NotNil(t, status.ETA)
 
-	reset, err := st.ResetFailed(ctx, run.ID)
+	reset, err := st.ResetFailed(ctx, "addisbiz", run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), reset, "only failed work is requeued")
 

@@ -44,14 +44,41 @@ type cliDeps struct {
 	Now        func() time.Time
 
 	// NewRuntime is an optional test seam. When nil, run opens the database,
-	// runs migrations, and builds the real Postgres/Typesense/AddisBiz runtime.
+	// applies migrations when the command needs them, and builds the real
+	// Postgres/Typesense/AddisBiz runtime selected by needs.
 	NewRuntime func(
 		ctx context.Context,
 		cfg *config.Config,
 		pool *pgxpool.Pool,
 		opts pagecrawl.Options,
+		needs runtimeNeeds,
 	) (*cliRuntime, error)
 }
+
+// runtimeNeeds selects the parts of the write-path runtime a command needs.
+// Operational commands must not build the publisher, fetcher, or indexer.
+type runtimeNeeds uint16
+
+const (
+	needStore runtimeNeeds = 1 << iota
+	needSources
+	needRepository
+	needSearcher
+	needPublisher
+	needFetcher
+	needIndexer
+	needReindexer
+	needMigrations
+)
+
+func (n runtimeNeeds) has(need runtimeNeeds) bool { return n&need != 0 }
+
+const (
+	statusNeeds  = needStore | needSources
+	retryNeeds   = needStore | needSources
+	reindexNeeds = needStore | needSources | needRepository | needSearcher | needReindexer | needMigrations
+	runNeeds     = needStore | needSources | needRepository | needSearcher | needPublisher | needFetcher | needIndexer | needMigrations
+)
 
 // cliRuntime is everything a command needs after configuration and the pool
 // are available.
@@ -176,9 +203,10 @@ func openRuntime(
 	deps cliDeps,
 	cfg *config.Config,
 	opts pagecrawl.Options,
+	needs runtimeNeeds,
 ) (*cliRuntime, func(), error) {
 	if deps.NewRuntime != nil {
-		rt, err := deps.NewRuntime(ctx, cfg, nil, opts)
+		rt, err := deps.NewRuntime(ctx, cfg, nil, opts, needs)
 		if err != nil {
 			return nil, func() {}, err
 		}
@@ -194,11 +222,13 @@ func openRuntime(
 	}
 	closePool := func() { pool.Close() }
 
-	if err := database.RunMigrations(pool); err != nil {
-		closePool()
-		return nil, func() {}, fmt.Errorf("run migrations: %w", err)
+	if needs.has(needMigrations) {
+		if err := database.RunMigrations(pool); err != nil {
+			closePool()
+			return nil, func() {}, fmt.Errorf("run migrations: %w", err)
+		}
 	}
-	rt, err := newRuntime(ctx, cfg, pool, opts)
+	rt, err := newRuntime(ctx, cfg, pool, opts, needs)
 	if err != nil {
 		closePool()
 		return nil, func() {}, err
@@ -211,51 +241,77 @@ func newRuntime(
 	cfg *config.Config,
 	pool *pgxpool.Pool,
 	opts pagecrawl.Options,
+	needs runtimeNeeds,
 ) (*cliRuntime, error) {
-	store := ingeststore.New(pool)
-
-	publisher, err := publish.New(ctx, pool, publish.Config{
-		Source:           "addisbiz",
-		AutoLink:         cfg.MatchAutoLink,
-		Review:           cfg.MatchReview,
-		RejectMemoryDays: cfg.MatchRejectMemoryDays,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("build publisher: %w", err)
-	}
-
-	repo := business.NewPostgresRepository(pool)
-	searcher := business.NewTypesenseSearcher(
-		typesense.NewClient(
-			typesense.WithServer(cfg.TypesenseURL),
-			typesense.WithAPIKey(cfg.TypesenseAPIKey),
-		),
-		"businesses",
-	)
-
+	rt := &cliRuntime{}
 	logger := zerolog.New(os.Stderr).With().Timestamp().Logger()
-	fetcher := fetch.New(fetch.Config{
-		UserAgent:   userAgent(cfg.CrawlerContactURL),
-		MinInterval: cfg.CrawlerMinInterval,
-		Timeout:     cfg.CrawlerHTTPTimeout,
-		MaxAttempts: cfg.CrawlerMaxAttempts,
-		Now:         opts.Now,
-	})
 
-	indexer := &Indexer{
-		Source:   "addisbiz",
-		Repo:     repo,
-		Searcher: searcher,
-		Store:    store,
-	}
-	reindexer := &Reindexer{
-		Store:    store,
-		Repo:     repo,
-		Searcher: searcher,
-		Log:      logger,
+	var store *ingeststore.Postgres
+	if needs.has(needStore) {
+		store = ingeststore.New(pool)
+		rt.LatestRun = store.LatestRun
 	}
 
-	deps := ingest.Deps{
+	var publisher ingest.Publisher
+	if needs.has(needPublisher) {
+		p, err := publish.New(ctx, pool, publish.Config{
+			Source:           "addisbiz",
+			AutoLink:         cfg.MatchAutoLink,
+			Review:           cfg.MatchReview,
+			RejectMemoryDays: cfg.MatchRejectMemoryDays,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build publisher: %w", err)
+		}
+		publisher = p
+	}
+
+	var repo businessGetter
+	if needs.has(needRepository) {
+		repo = business.NewPostgresRepository(pool)
+	}
+	var searcher businessIndexer
+	if needs.has(needSearcher) {
+		searcher = business.NewTypesenseSearcher(
+			typesense.NewClient(
+				typesense.WithServer(cfg.TypesenseURL),
+				typesense.WithAPIKey(cfg.TypesenseAPIKey),
+			),
+			"businesses",
+		)
+	}
+
+	var fetcher ingest.Fetcher
+	if needs.has(needFetcher) {
+		fetcher = fetch.New(fetch.Config{
+			UserAgent:   userAgent(cfg.CrawlerContactURL),
+			MinInterval: cfg.CrawlerMinInterval,
+			Timeout:     cfg.CrawlerHTTPTimeout,
+			MaxAttempts: cfg.CrawlerMaxAttempts,
+			Now:         opts.Now,
+		})
+	}
+
+	var indexer *Indexer
+	if needs.has(needIndexer) {
+		indexer = &Indexer{
+			Source:   "addisbiz",
+			Repo:     repo,
+			Searcher: searcher,
+			Store:    store,
+		}
+	}
+	if needs.has(needReindexer) {
+		reindexer := &Reindexer{
+			Store:    store,
+			Repo:     repo,
+			Searcher: searcher,
+			Log:      logger,
+		}
+		rt.Reindex = reindexer.Run
+	}
+
+	rt.Deps = ingest.Deps{
 		Fetch:   fetcher,
 		Publish: publisher,
 		Store:   store,
@@ -279,14 +335,12 @@ func newRuntime(
 		},
 	}
 
-	return &cliRuntime{
-		Sources: map[string]ingest.Source{
+	if needs.has(needSources) && store != nil {
+		rt.Sources = map[string]ingest.Source{
 			"addisbiz": pagecrawl.New(addisbiz.New(), store, opts),
-		},
-		Deps:      deps,
-		LatestRun: store.LatestRun,
-		Reindex:   reindexer.Run,
-	}, nil
+		}
+	}
+	return rt, nil
 }
 
 func userAgent(contactURL string) string {
@@ -356,7 +410,7 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 		opts.Mode = "new"
 	}
 
-	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, opts)
+	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, opts, runNeeds)
 	if err != nil {
 		return err
 	}
