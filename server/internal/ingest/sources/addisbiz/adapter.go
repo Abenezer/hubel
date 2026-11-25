@@ -1,6 +1,6 @@
 // Package addisbiz is the pure PageSource half of the AddisBiz directory
-// crawler. It classifies directory URLs and extracts work items from index
-// pages; detail extraction is added by Task 9.
+// crawler. It classifies directory URLs, extracts work items from index pages,
+// and extracts listing records from detail pages.
 package addisbiz
 
 import (
@@ -51,14 +51,10 @@ func (a *Adapter) Parse(item ingest.WorkItem, body []byte) (ingest.Result, error
 	case KindIndex:
 		return parseIndex(item, body)
 	case KindDetail:
-		return parseDetail(item, body)
+		return a.parseDetail(item, body)
 	default:
 		return ingest.Result{}, fmt.Errorf("addisbiz: unknown work kind %q: %w", item.Kind, ingest.ErrPermanent)
 	}
 }
 
-// parseDetail is a placeholder until Task 9 adds detail extraction. Treating it
-// as a permanent parse failure avoids silently publishing empty records.
-func parseDetail(_ ingest.WorkItem, _ []byte) (ingest.Result, error) {
-	return ingest.Result{}, fmt.Errorf("addisbiz: detail extraction not implemented: %w", ingest.ErrPermanent)
-}
+// parseDetail is implemented in detail.go.

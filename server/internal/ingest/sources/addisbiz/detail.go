@@ -1,0 +1,530 @@
+package addisbiz
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/PuerkitoBio/goquery"
+
+	"hubel/server/internal/ingest"
+	"hubel/server/internal/ingest/identity"
+)
+
+const recordKindListing = "listing"
+
+const contactSelectors = ".contact-details, .contact-info, .company-contact, .listing-contact, .company-details, [class*='contact']"
+
+// visiblePhonePattern captures a labeled phone in visible text. The value
+// character class is deliberately conservative so it stops at the next label
+// or word; truncated values (dots) are discarded before normalization.
+var visiblePhonePattern = regexp.MustCompile(`(?i)\b(Mobile|Telephone|Office|Fax)\s*:\s*([+]?[0-9][0-9() .\-…]{5,})`)
+
+var socialHosts = []string{
+	"facebook.com",
+	"twitter.com",
+	"x.com",
+	"instagram.com",
+	"linkedin.com",
+	"youtube.com",
+	"t.me",
+}
+
+// parseDetail extracts one listing record from a detail page. A page without a
+// usable name still yields a record flagged invalid; the publisher decides what
+// to do with it. Detail pages never produce follow-up work.
+func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result, error) {
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	if err != nil {
+		return ingest.Result{}, fmt.Errorf("addisbiz: parse detail %q: %w", item.URL, ingest.ErrPermanent)
+	}
+
+	base, _ := url.Parse(item.URL)
+	jsonld := findLocalBusinessJSONLD(doc)
+	// Visible text extraction must not read JSON-LD or stylesheet payloads.
+	doc.Find("script, style, noscript").Remove()
+
+	rec := &ingest.Record{
+		SourceKey: item.Key,
+		Kind:      recordKindListing,
+		SourceURL: item.URL,
+	}
+
+	if jsonld != nil {
+		rec.Name = collapseWhitespace(firstText(jsonld["name"]))
+	}
+	if rec.Name == "" {
+		rec.Name = collapseWhitespace(doc.Find("h1").First().Text())
+	}
+
+	phones := make([]ingest.Phone, 0, 6)
+	if jsonld != nil {
+		for _, number := range textValues(jsonld["telephone"]) {
+			phones = append(phones, ingest.Phone{Kind: jsonLDTelKind(number), Number: number})
+		}
+		for _, number := range textValues(jsonld["faxNumber"]) {
+			phones = append(phones, ingest.Phone{Kind: "fax", Number: number})
+		}
+		if address := postalAddress(jsonld["address"]); address != nil {
+			rec.Address = ingest.Address{
+				Street:  collapseWhitespace(firstText(address["streetAddress"])),
+				City:    collapseWhitespace(firstText(address["addressLocality"])),
+				Region:  collapseWhitespace(firstText(address["addressRegion"])),
+				Country: collapseWhitespace(firstText(address["addressCountry"])),
+			}
+		}
+	}
+
+	visible, phoneLines := visiblePhones(contactText(doc))
+	phones = append(phones, visible...)
+	rec.Phones = normalizePhones(phones)
+
+	crumbs := readBreadcrumbs(doc, base, detailPath(base))
+	applyBreadcrumbs(rec, crumbs)
+
+	rec.Website = extractWebsite(doc)
+	rec.Raw = map[string]any{
+		"phones":      phoneLines,
+		"breadcrumbs": breadcrumbLabels(crumbs),
+	}
+	if jsonld != nil {
+		rec.Raw["jsonld"] = jsonld
+	}
+	if rec.Website != "" {
+		rec.Raw["website"] = rec.Website
+	}
+	rec.Flags = recordFlags(rec, jsonld != nil)
+
+	return ingest.Result{Record: rec}, nil
+}
+
+// findLocalBusinessJSONLD decodes every JSON-LD block and returns the first
+// LocalBusiness object. Blocks that are invalid JSON or another schema type are
+// skipped.
+func findLocalBusinessJSONLD(doc *goquery.Document) map[string]any {
+	var found map[string]any
+	doc.Find(`script[type="application/ld+json"]`).EachWithBreak(func(_ int, s *goquery.Selection) bool {
+		var decoded any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(s.Text())), &decoded); err != nil {
+			return true
+		}
+		if object := localBusinessObject(decoded); object != nil {
+			found = object
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func localBusinessObject(value any) map[string]any {
+	switch v := value.(type) {
+	case map[string]any:
+		if jsonLDTypeMatches(v["@type"], "LocalBusiness") {
+			return v
+		}
+		// WordPress/Yoast commonly emit an @graph array.
+		if graph, ok := v["@graph"]; ok {
+			if object := localBusinessObject(graph); object != nil {
+				return object
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if object := localBusinessObject(item); object != nil {
+				return object
+			}
+		}
+	}
+	return nil
+}
+
+// jsonLDTypeMatches accepts a string or a list of strings and compares the
+// schema type case-insensitively, tolerating "schema:Type" or a full URL.
+func jsonLDTypeMatches(value any, want string) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.EqualFold(schemaType(v), want)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.EqualFold(schemaType(s), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func schemaType(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexAny(s, "/:"); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
+}
+
+// postalAddress returns the first schema PostalAddress object in a value.
+func postalAddress(value any) map[string]any {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"streetAddress", "addressLocality", "addressRegion", "addressCountry"} {
+			if _, ok := v[key]; ok {
+				return v
+			}
+		}
+		if jsonLDTypeMatches(v["@type"], "PostalAddress") {
+			return v
+		}
+	case []any:
+		for _, item := range v {
+			if object := postalAddress(item); object != nil {
+				return object
+			}
+		}
+	}
+	return nil
+}
+
+// textValues flattens a schema.org literal, which may be a string, an array, or
+// an object carrying @value/name.
+func textValues(value any) []string {
+	switch v := value.(type) {
+	case string:
+		if s := collapseWhitespace(v); s != "" {
+			return []string{s}
+		}
+	case []any:
+		var out []string
+		for _, item := range v {
+			out = append(out, textValues(item)...)
+		}
+		return out
+	case map[string]any:
+		var out []string
+		for _, key := range []string{"@value", "name", "value"} {
+			if item, ok := v[key]; ok {
+				out = append(out, textValues(item)...)
+			}
+		}
+		return out
+	case json.Number:
+		return []string{v.String()}
+	case float64:
+		return []string{strconv.FormatFloat(v, 'f', -1, 64)}
+	}
+	return nil
+}
+
+func firstText(value any) string {
+	values := textValues(value)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+// jsonLDTelKind infers a role for the generic JSON-LD telephone field: Ethiopian
+// mobile prefixes (9/7) are mobile, everything else is an office line. Visible
+// labels remain authoritative because they carry an explicit role.
+func jsonLDTelKind(number string) string {
+	if e164, _ := identity.NormalizePhone(number); strings.HasPrefix(e164, "+251") {
+		national := e164[len("+251"):]
+		if national != "" && (national[0] == '9' || national[0] == '7') {
+			return "mobile"
+		}
+	}
+	return "office"
+}
+
+// contactText scopes visible-label extraction to the contact block when one is
+// present, so footer or listing-card contact details are not mistaken for this
+// listing's phones.
+func contactText(doc *goquery.Document) string {
+	if block := doc.Find(contactSelectors).First(); block.Length() > 0 {
+		if text := block.Text(); strings.TrimSpace(text) != "" {
+			return text
+		}
+	}
+	return doc.Find("body").Text()
+}
+
+// visiblePhones reads the labeled phone fields in document order. Truncated
+// values are dropped on sight; normalizePhones applies the remaining filters.
+func visiblePhones(text string) ([]ingest.Phone, []string) {
+	phones := make([]ingest.Phone, 0, 3)
+	lines := make([]string, 0, 3)
+	seenLines := make(map[string]struct{}, 3)
+
+	for _, match := range visiblePhonePattern.FindAllStringSubmatch(text, -1) {
+		number := strings.TrimSpace(match[2])
+		if number == "" || strings.Contains(number, "...") || strings.Contains(number, "…") {
+			continue
+		}
+		number = strings.TrimRight(number, " .-")
+		if number == "" {
+			continue
+		}
+
+		label := match[1]
+		phones = append(phones, ingest.Phone{Kind: normalizePhoneKind(label), Number: number})
+
+		line := label + ": " + number
+		if _, ok := seenLines[line]; !ok {
+			seenLines[line] = struct{}{}
+			lines = append(lines, line)
+		}
+	}
+	return phones, lines
+}
+
+type breadcrumbItem struct {
+	label    string
+	href     string
+	segments []string
+}
+
+// readBreadcrumbs keeps the non-root breadcrumb trail and records the path
+// segments below /business-directory so slugs come from stable hrefs rather
+// than changeable labels.
+func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath string) []breadcrumbItem {
+	container := doc.Find(".breadcrumb, .breadcrumbs, [class*='breadcrumb'], nav[aria-label='breadcrumb']").First()
+	if container.Length() == 0 {
+		return nil
+	}
+
+	entries := container.ChildrenFiltered("li")
+	if entries.Length() == 0 {
+		entries = container.Find("li")
+	}
+	if entries.Length() == 0 {
+		entries = container.ChildrenFiltered("a")
+	}
+
+	items := make([]breadcrumbItem, 0, entries.Length())
+	entries.Each(func(_ int, s *goquery.Selection) {
+		label := collapseWhitespace(s.Text())
+		if label == "" {
+			return
+		}
+
+		href := ""
+		if s.Is("a[href]") {
+			href, _ = s.Attr("href")
+		} else if anchor := s.Find("a[href]").First(); anchor.Length() > 0 {
+			href, _ = anchor.Attr("href")
+		}
+
+		path := ""
+		var segments []string
+		if resolved, ok := resolveBreadcrumbHref(base, href); ok {
+			if resolved.Host != "" && !isSameHost(resolved.Hostname()) {
+				return
+			}
+			path = canonicalPath(resolved.EscapedPath())
+			segments, _ = directorySegments(resolved.EscapedPath())
+		}
+
+		if isRootBreadcrumb(label, path) {
+			return
+		}
+		if isCurrentDetailBreadcrumb(path, currentPath) {
+			return
+		}
+
+		items = append(items, breadcrumbItem{label: label, href: href, segments: segments})
+	})
+	return items
+}
+
+func resolveBreadcrumbHref(base *url.URL, href string) (*url.URL, bool) {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return nil, false
+	}
+	ref, err := url.Parse(href)
+	if err != nil {
+		return nil, false
+	}
+	if ref.Scheme != "" && !isHTTP(ref.Scheme) {
+		return nil, false
+	}
+	if base != nil && !ref.IsAbs() {
+		ref = base.ResolveReference(ref)
+	}
+	if ref.Host == "" {
+		return nil, false
+	}
+	return ref, true
+}
+
+func isRootBreadcrumb(label, path string) bool {
+	if path != "" {
+		switch canonicalPath(path) {
+		case "/", DirectoryPath:
+			return true
+		}
+	}
+	switch strings.ToLower(label) {
+	case "home", "business directory", "addisbiz":
+		return path == ""
+	}
+	return false
+}
+
+func isCurrentDetailBreadcrumb(path, currentPath string) bool {
+	if path == "" {
+		return false
+	}
+	if currentPath != "" && canonicalPath(path) == canonicalPath(currentPath) {
+		return true
+	}
+	segments, ok := directorySegments(path)
+	if !ok || len(segments) != 1 {
+		return false
+	}
+	return detailSlug.MatchString(segments[0])
+}
+
+func detailPath(base *url.URL) string {
+	if base == nil {
+		return ""
+	}
+	return canonicalPath(base.EscapedPath())
+}
+
+func applyBreadcrumbs(rec *ingest.Record, crumbs []breadcrumbItem) {
+	switch len(crumbs) {
+	case 0:
+		return
+	case 1:
+		rec.Sector = crumbs[0].label
+		rec.SectorSlug = sectorSlug(crumbs[0])
+	default:
+		sector := crumbs[len(crumbs)-2]
+		category := crumbs[len(crumbs)-1]
+		rec.Sector = sector.label
+		rec.Category = category.label
+		rec.SectorSlug = sectorSlug(sector)
+		rec.CategorySlug = categorySlug(category)
+	}
+}
+
+func sectorSlug(item breadcrumbItem) string {
+	if len(item.segments) > 0 {
+		return item.segments[0]
+	}
+	return slugifyLabel(item.label)
+}
+
+func categorySlug(item breadcrumbItem) string {
+	if len(item.segments) >= 2 {
+		return item.segments[1]
+	}
+	if len(item.segments) == 1 {
+		return item.segments[0]
+	}
+	return slugifyLabel(item.label)
+}
+
+func slugifyLabel(s string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		default:
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
+}
+
+func breadcrumbLabels(crumbs []breadcrumbItem) []string {
+	labels := make([]string, 0, len(crumbs))
+	for _, item := range crumbs {
+		labels = append(labels, item.label)
+	}
+	return labels
+}
+
+// extractWebsite prefers an anchor explicitly labeled "Website", then falls
+// back to the first non-social external link in the contact block. Only
+// absolute http(s) URLs survive.
+func extractWebsite(doc *goquery.Document) string {
+	var website string
+	doc.Find("a[href]").EachWithBreak(func(_ int, anchor *goquery.Selection) bool {
+		if !strings.EqualFold(collapseWhitespace(anchor.Text()), "website") {
+			return true
+		}
+		href, _ := anchor.Attr("href")
+		if normalized := normalizeWebsite(href); normalized != "" {
+			website = normalized
+			return false
+		}
+		return true
+	})
+	if website != "" {
+		return website
+	}
+
+	block := doc.Find(contactSelectors).First()
+	if block.Length() == 0 {
+		return ""
+	}
+	block.Find("a[href]").EachWithBreak(func(_ int, anchor *goquery.Selection) bool {
+		href, _ := anchor.Attr("href")
+		normalized := normalizeWebsite(href)
+		if normalized == "" {
+			return true
+		}
+		parsed, err := url.Parse(normalized)
+		if err != nil || parsed.Hostname() == "" || isSameHost(parsed.Hostname()) {
+			return true
+		}
+		if isSocialHost(parsed.Hostname()) {
+			return true
+		}
+		website = normalized
+		return false
+	})
+	return website
+}
+
+func isSocialHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, domain := range socialHosts {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func recordFlags(rec *ingest.Record, hasJSONLD bool) []string {
+	flags := []string{"unverified_directory", "missing_tin"}
+	if !hasJSONLD {
+		flags = append(flags, "jsonld_missing")
+	}
+	if len(rec.Phones) == 0 {
+		flags = append(flags, "missing_phone")
+	}
+	if normalizeAddress(rec.Address) == "" {
+		flags = append(flags, "missing_address")
+	}
+	if rec.Website == "" {
+		flags = append(flags, "missing_website")
+	}
+	if rec.Name == "" {
+		flags = append(flags, "invalid")
+	}
+	return flags
+}
