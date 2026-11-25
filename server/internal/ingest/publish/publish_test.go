@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,6 +261,29 @@ func TestPublishWritesContactPhoneProvenance(t *testing.T) {
 	assert.Equal(t, "addisbiz", source)
 	require.True(t, recordID.Valid)
 	assert.Equal(t, record.ID, recordID.Int64)
+}
+
+func TestPublishSkipsOverlongPhone(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+
+	overlong := strings.Repeat("1", 60)
+	rec := directoryRecord("1004", "BEDELE BREWERY SC")
+	rec.Phones = []ingest.Phone{
+		{Kind: "office", Number: overlong},
+		{Kind: "mobile", Number: "+251911234567"},
+	}
+
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+	assert.Equal(t, "applied", res.Status)
+
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_phones WHERE business_id = $1`, res.BusinessID),
+		"the over-long phone is skipped, the remaining phone is stored")
+	assert.Equal(t, 0, scalarInt(t, `SELECT count(*) FROM business_phones WHERE business_id = $1 AND number = $2`, res.BusinessID, overlong))
+
+	b := mustBusiness(t, res.BusinessID)
+	require.True(t, b.ContactPhone.Valid)
+	assert.Equal(t, "+251911234567", b.ContactPhone.String)
 }
 
 func TestPublishIsIdempotent(t *testing.T) {

@@ -1,6 +1,7 @@
 package addisbiz
 
 import (
+	"html"
 	"net/url"
 	"sort"
 	"strings"
@@ -18,23 +19,12 @@ func normalizePhones(values []ingest.Phone) []ingest.Phone {
 	seen := make(map[string]struct{}, len(values))
 
 	for _, phone := range values {
-		number := strings.TrimSpace(phone.Number)
-		if number == "" {
-			continue
-		}
-		// A truncated card/list value must never become a record phone.
-		if strings.Contains(number, "...") || strings.Contains(number, "…") {
-			continue
-		}
-		if digitCount(number) < 7 {
+		number, last9, ok := cleanPhoneNumber(phone.Number)
+		if !ok {
 			continue
 		}
 
 		kind := normalizePhoneKind(phone.Kind)
-		_, last9 := identity.NormalizePhone(number)
-		if last9 == "" {
-			continue
-		}
 		key := kind + "\x00" + last9
 		if _, ok := seen[key]; ok {
 			continue
@@ -47,6 +37,49 @@ func normalizePhones(values []ingest.Phone) []ingest.Phone {
 	sort.SliceStable(out, func(i, j int) bool {
 		return phoneKindRank(out[i].Kind) < phoneKindRank(out[j].Kind)
 	})
+	return out
+}
+
+// cleanPhoneNumber trims a single published number and rejects values that are
+// truncated, too short, or cannot supply a blocking key. Splitting multi-number
+// values happens before this check.
+func cleanPhoneNumber(raw string) (number, last9 string, ok bool) {
+	number = strings.TrimSpace(raw)
+	if number == "" {
+		return "", "", false
+	}
+	// A truncated card/list value must never become a record phone.
+	if strings.Contains(number, "...") || strings.Contains(number, "…") {
+		return "", "", false
+	}
+	number = strings.TrimRight(number, " .-")
+	if number == "" || digitCount(number) < 7 {
+		return "", "", false
+	}
+	_, last9 = identity.NormalizePhone(number)
+	if last9 == "" {
+		return "", "", false
+	}
+	return number, last9, true
+}
+
+// splitPhoneValues expands values that publish several numbers in one field.
+// AddisBiz sometimes joins them with semicolons, commas, newlines, or " / ".
+// Each complete number becomes its own Phone; callers still validate each one.
+var phoneValueSeparators = strings.NewReplacer(" / ", "\n")
+
+func splitPhoneValues(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		expanded := phoneValueSeparators.Replace(value)
+		for _, part := range strings.FieldsFunc(expanded, func(r rune) bool {
+			return r == ';' || r == ',' || r == '\n' || r == '\r'
+		}) {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+	}
 	return out
 }
 
@@ -130,4 +163,11 @@ func normalizeWebsite(raw string) string {
 // case, so published names (including Amharic) stay as written.
 func collapseWhitespace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// publishedText collapses whitespace and decodes HTML entities once. JSON-LD
+// script contents are not entity-decoded by the HTML parser, so names and
+// address parts can arrive as "Meric Media &amp; Digitals".
+func publishedText(s string) string {
+	return html.UnescapeString(collapseWhitespace(s))
 }

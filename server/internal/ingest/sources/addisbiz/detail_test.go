@@ -136,6 +136,113 @@ Fax: +251116392240`)
 	assert.Equal(t, []string{"Fax: +251116392240"}, lines)
 }
 
+func TestDetailDropsCurrentBusinessBreadcrumb(t *testing.T) {
+	a := New()
+	item := ingest.WorkItem{
+		Kind:  KindDetail,
+		URL:   BaseURL + "/business-directory/4911-covenant-ethiopia-tours",
+		Key:   "4911",
+		Depth: 3,
+	}
+	res := parseFixture(t, a, item, "detail_breadcrumb_current.html")
+
+	require.NotNil(t, res.Record)
+	rec := res.Record
+	assert.Equal(t, "Covenant Ethiopia Tours", rec.Name)
+	assert.Equal(t, "Tour / Travel / Car Rental", rec.Sector,
+		"the unlinked final business crumb must not shift the sector/category pair")
+	assert.Equal(t, "Tour Operators", rec.Category)
+	assert.Equal(t, "tour-travel-car-rental", rec.SectorSlug)
+	assert.Equal(t, "tour-operators", rec.CategorySlug)
+}
+
+func TestDetailDropsLinkedCurrentBreadcrumb(t *testing.T) {
+	body := []byte(`<!DOCTYPE html>
+<html><body>
+  <ol class="breadcrumb">
+    <li><a href="https://addisbiz.com/">Home</a></li>
+    <li><a href="https://addisbiz.com/business-directory/">Business Directory</a></li>
+    <li><a href="https://addisbiz.com/business-directory/hospitality">Hospitality</a></li>
+    <li><a href="https://addisbiz.com/business-directory/hospitality/hotels">Hotels</a></li>
+    <li><a href="https://addisbiz.com/business-directory/22378-aaran-hotel">AARAN HOTEL</a></li>
+  </ol>
+  <h1>AARAN HOTEL</h1>
+</body></html>`)
+
+	res, err := New().Parse(detailWork(), body)
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+	assert.Equal(t, "Hospitality", res.Record.Sector)
+	assert.Equal(t, "Hotels", res.Record.Category)
+}
+
+func TestDetailSplitsMultipleJSONLDPhones(t *testing.T) {
+	body := []byte(`<!DOCTYPE html>
+<html><head>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "LocalBusiness",
+  "name": "BEDELE BREWERY SC",
+  "telephone": "+251 11 439 6378; +251 11 439 6379",
+  "address": {
+    "@type": "PostalAddress",
+    "addressLocality": "Addis Ababa",
+    "addressRegion": "Addis Ababa",
+    "addressCountry": "Ethiopia"
+  }
+}
+</script>
+</head><body><h1>BEDELE BREWERY SC</h1></body></html>`)
+
+	item := ingest.WorkItem{
+		Kind:  KindDetail,
+		URL:   BaseURL + "/business-directory/4911-bedele-brewery-sc",
+		Key:   "4911",
+		Depth: 3,
+	}
+	res, err := New().Parse(item, body)
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+
+	assert.Equal(t, []ingest.Phone{
+		{Kind: "office", Number: "+251 11 439 6378"},
+		{Kind: "office", Number: "+251 11 439 6379"},
+	}, res.Record.Phones)
+	for _, phone := range res.Record.Phones {
+		assert.NotContains(t, phone.Number, ";", "a joined phone value must be split")
+	}
+}
+
+func TestDetailDecodesHTMLEntities(t *testing.T) {
+	a := New()
+	res := parseFixture(t, a, detailWork(), "detail_entities.html")
+
+	require.NotNil(t, res.Record)
+	rec := res.Record
+	assert.Equal(t, "Meric Media & Digitals", rec.Name)
+	assert.Equal(t, "Addis Ababa & Area", rec.Address.City)
+	assert.Equal(t, "Media & Advertising", rec.Sector)
+	assert.Equal(t, "Digital & Marketing", rec.Category)
+	assert.Equal(t, "media-advertising", rec.SectorSlug)
+	assert.Equal(t, "digital-marketing", rec.CategorySlug)
+}
+
+func TestDetailDecodesDoubleEscapedNameOnce(t *testing.T) {
+	body := []byte(`<!DOCTYPE html>
+<html><head>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"LocalBusiness","name":"Meric Media &amp;amp; Digitals"}
+</script>
+</head><body><h1>Meric Media &amp;amp; Digitals</h1></body></html>`)
+
+	res, err := New().Parse(detailWork(), body)
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+	assert.Equal(t, "Meric Media &amp; Digitals", res.Record.Name,
+		"only one entity layer is decoded")
+}
+
 func TestDetailWithNoNameIsInvalid(t *testing.T) {
 	a := New()
 	res := parseFixture(t, a, detailWork(), "detail_malformed.html")

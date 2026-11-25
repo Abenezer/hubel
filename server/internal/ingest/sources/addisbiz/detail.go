@@ -22,7 +22,7 @@ const contactSelectors = ".contact-details, .contact-info, .company-contact, .li
 // visiblePhonePattern captures a labeled phone in visible text. The value
 // character class is deliberately conservative so it stops at the next label
 // or word; truncated values (dots) are discarded before normalization.
-var visiblePhonePattern = regexp.MustCompile(`(?i)\b(Mobile|Telephone|Office|Fax)\s*:\s*([+]?[0-9][0-9() .\-…]{5,})`)
+var visiblePhonePattern = regexp.MustCompile(`(?i)\b(Mobile|Telephone|Office|Fax)\s*:\s*([+]?[0-9][0-9() .,;/\-…]{5,})`)
 
 var socialHosts = []string{
 	"facebook.com",
@@ -55,26 +55,26 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 	}
 
 	if jsonld != nil {
-		rec.Name = collapseWhitespace(firstText(jsonld["name"]))
+		rec.Name = publishedText(firstText(jsonld["name"]))
 	}
 	if rec.Name == "" {
-		rec.Name = collapseWhitespace(doc.Find("h1").First().Text())
+		rec.Name = publishedText(doc.Find("h1").First().Text())
 	}
 
 	phones := make([]ingest.Phone, 0, 6)
 	if jsonld != nil {
-		for _, number := range textValues(jsonld["telephone"]) {
+		for _, number := range splitPhoneValues(textValues(jsonld["telephone"])) {
 			phones = append(phones, ingest.Phone{Kind: jsonLDTelKind(number), Number: number})
 		}
-		for _, number := range textValues(jsonld["faxNumber"]) {
+		for _, number := range splitPhoneValues(textValues(jsonld["faxNumber"])) {
 			phones = append(phones, ingest.Phone{Kind: "fax", Number: number})
 		}
 		if address := postalAddress(jsonld["address"]); address != nil {
 			rec.Address = ingest.Address{
-				Street:  collapseWhitespace(firstText(address["streetAddress"])),
-				City:    collapseWhitespace(firstText(address["addressLocality"])),
-				Region:  collapseWhitespace(firstText(address["addressRegion"])),
-				Country: collapseWhitespace(firstText(address["addressCountry"])),
+				Street:  publishedText(firstText(address["streetAddress"])),
+				City:    publishedText(firstText(address["addressLocality"])),
+				Region:  publishedText(firstText(address["addressRegion"])),
+				Country: publishedText(firstText(address["addressCountry"])),
 			}
 		}
 	}
@@ -190,11 +190,12 @@ func postalAddress(value any) map[string]any {
 }
 
 // textValues flattens a schema.org literal, which may be a string, an array, or
-// an object carrying @value/name.
+// an object carrying @value/name. Values keep internal whitespace so multi-line
+// phone fields can still be split; display callers collapse it themselves.
 func textValues(value any) []string {
 	switch v := value.(type) {
 	case string:
-		if s := collapseWhitespace(v); s != "" {
+		if s := strings.TrimSpace(v); s != "" {
 			return []string{s}
 		}
 	case []any:
@@ -252,30 +253,28 @@ func contactText(doc *goquery.Document) string {
 	return doc.Find("body").Text()
 }
 
-// visiblePhones reads the labeled phone fields in document order. Truncated
-// values are dropped on sight; normalizePhones applies the remaining filters.
+// visiblePhones reads the labeled phone fields in document order. A field may
+// publish several numbers; each complete number is kept and invalid parts are
+// dropped independently.
 func visiblePhones(text string) ([]ingest.Phone, []string) {
 	phones := make([]ingest.Phone, 0, 3)
 	lines := make([]string, 0, 3)
 	seenLines := make(map[string]struct{}, 3)
 
 	for _, match := range visiblePhonePattern.FindAllStringSubmatch(text, -1) {
-		number := strings.TrimSpace(match[2])
-		if number == "" || strings.Contains(number, "...") || strings.Contains(number, "…") {
-			continue
-		}
-		number = strings.TrimRight(number, " .-")
-		if number == "" {
-			continue
-		}
-
 		label := match[1]
-		phones = append(phones, ingest.Phone{Kind: normalizePhoneKind(label), Number: number})
+		for _, part := range splitPhoneValues([]string{match[2]}) {
+			number, _, ok := cleanPhoneNumber(part)
+			if !ok {
+				continue
+			}
+			phones = append(phones, ingest.Phone{Kind: normalizePhoneKind(label), Number: number})
 
-		line := label + ": " + number
-		if _, ok := seenLines[line]; !ok {
-			seenLines[line] = struct{}{}
-			lines = append(lines, line)
+			line := label + ": " + number
+			if _, ok := seenLines[line]; !ok {
+				seenLines[line] = struct{}{}
+				lines = append(lines, line)
+			}
 		}
 	}
 	return phones, lines
@@ -306,7 +305,7 @@ func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath string) [
 
 	items := make([]breadcrumbItem, 0, entries.Length())
 	entries.Each(func(_ int, s *goquery.Selection) {
-		label := collapseWhitespace(s.Text())
+		label := publishedText(s.Text())
 		if label == "" {
 			return
 		}
@@ -337,6 +336,12 @@ func readBreadcrumbs(doc *goquery.Document, base *url.URL, currentPath string) [
 
 		items = append(items, breadcrumbItem{label: label, href: href, segments: segments})
 	})
+
+	// Detail pages end the trail with the current business as an unlinked
+	// crumb. It is not a category, so drop it before selecting the last two.
+	if len(items) > 0 && items[len(items)-1].href == "" {
+		items = items[:len(items)-1]
+	}
 	return items
 }
 
@@ -462,7 +467,7 @@ func breadcrumbLabels(crumbs []breadcrumbItem) []string {
 func extractWebsite(doc *goquery.Document) string {
 	var website string
 	doc.Find("a[href]").EachWithBreak(func(_ int, anchor *goquery.Selection) bool {
-		if !strings.EqualFold(collapseWhitespace(anchor.Text()), "website") {
+		if !strings.EqualFold(publishedText(anchor.Text()), "website") {
 			return true
 		}
 		href, _ := anchor.Attr("href")

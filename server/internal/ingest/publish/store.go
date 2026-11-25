@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,6 +20,11 @@ import (
 	"hubel/server/internal/ingest"
 	"hubel/server/internal/ingest/identity"
 )
+
+// maxPhoneNumberLength is businesses.contact_phone's VARCHAR width. Phones
+// longer than this are skipped rather than truncated or allowed to abort the
+// whole publish transaction.
+const maxPhoneNumberLength = 50
 
 // store holds the small persistence helpers the publisher composes. Keeping
 // them separate from the decision code makes the transaction boundary explicit:
@@ -205,6 +212,17 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 			continue
 		}
 
+		number := strings.TrimSpace(phone.Number)
+		if number == "" {
+			number = normalized
+		}
+		if utf8.RuneCountInString(number) > maxPhoneNumberLength {
+			// A joined or malformed value that cannot fit contact_phone must
+			// not abort the publish; keep the remaining complete phones.
+			log.Printf("publish: skip over-long phone for business %s (%d chars)", businessID, utf8.RuneCountInString(number))
+			continue
+		}
+
 		kind := phoneKind(phone.Kind)
 		key := kind + "\x00" + normalized
 		if seen[key] {
@@ -212,10 +230,6 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 		}
 		seen[key] = true
 
-		number := strings.TrimSpace(phone.Number)
-		if number == "" {
-			number = normalized
-		}
 		if err := q.InsertBusinessPhone(ctx, database.InsertBusinessPhoneParams{
 			BusinessID: toPgUUID(businessID),
 			Source:     s.source,
@@ -241,6 +255,13 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 		return fmt.Errorf("publish: select primary phone for %s: %w", businessID, err)
 	}
 
+	if utf8.RuneCountInString(primary.Number) > maxPhoneNumberLength {
+		// This can only happen for a phone owned by another source, but
+		// contact_phone still cannot hold it. Leave the existing value alone
+		// instead of failing the transaction.
+		log.Printf("publish: skip over-long primary phone for business %s (%d chars)", businessID, utf8.RuneCountInString(primary.Number))
+		return nil
+	}
 	if err := q.SetPrimaryPhone(ctx, primary.ID); err != nil {
 		return fmt.Errorf("publish: set primary phone for %s: %w", businessID, err)
 	}

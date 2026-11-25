@@ -25,6 +25,33 @@ func TestNormalizePhones(t *testing.T) {
 	}, got)
 }
 
+func TestSplitPhoneValues(t *testing.T) {
+	got := splitPhoneValues([]string{
+		"+251 11 439 6378; +251 11 439 6379",
+		"+251 91 123 4567, +251 91 123 4568",
+		"+251 11 111 1111\n+251 11 111 1112",
+		"+251 11 222 2222 / +251 11 222 2223",
+	})
+
+	assert.Equal(t, []string{
+		"+251 11 439 6378",
+		"+251 11 439 6379",
+		"+251 91 123 4567",
+		"+251 91 123 4568",
+		"+251 11 111 1111",
+		"+251 11 111 1112",
+		"+251 11 222 2222",
+		"+251 11 222 2223",
+	}, got)
+}
+
+func TestPublishedTextDecodesEntitiesOnce(t *testing.T) {
+	assert.Equal(t, "Meric Media & Digitals", publishedText("Meric Media &amp; Digitals"))
+	assert.Equal(t, "Meric Media &amp; Digitals", publishedText("Meric Media &amp;amp; Digitals"),
+		"only one entity layer is decoded")
+	assert.Equal(t, "A B", publishedText("  A   B  "))
+}
+
 func TestAddressDeduplicatesRepeatedParts(t *testing.T) {
 	tests := []struct {
 		name string
