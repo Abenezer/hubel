@@ -36,7 +36,14 @@ func TestAddisBizLivePages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		// A redirect would be an extra, unthrottled request, so surface it as
+		// the non-200 failure instead of following it.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	requests := 0
 	fetch := func(rawURL string) []byte {
 		t.Helper()
@@ -110,6 +117,7 @@ func TestAddisBizLivePages(t *testing.T) {
 
 	rec := detailResult.Record
 	assert.NotEmpty(t, strings.TrimSpace(rec.Name), "the detail record must have a name")
+	require.NotEmpty(t, rec.Phones, "this known listing must still yield at least one phone")
 	for _, phone := range rec.Phones {
 		assert.NotContains(t, phone.Number, "...", "truncated phone must never be recorded")
 		assert.NotContains(t, phone.Number, "…", "truncated phone must never be recorded")
