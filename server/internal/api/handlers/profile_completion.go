@@ -13,4 +13,3 @@ func (h *ProfileHandler) GetCompletion(c *fiber.Ctx) error {
 
 	return fiber.NewError(http.StatusNotImplemented, "profile completion endpoint not implemented yet")
 }
-

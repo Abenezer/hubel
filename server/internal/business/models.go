@@ -2,6 +2,7 @@
 package business
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,6 +85,18 @@ type Manager struct {
 	Position *string `json:"position,omitempty"`
 	Name     *string `json:"name,omitempty"`
 	NameEN   *string `json:"name_en,omitempty"`
+}
+
+// RegistryProbe is the source-local probe state for one TIN. It is returned by
+// the TIN lookup so the API can explain a partial or failed cache entry.
+type RegistryProbe struct {
+	TIN            string          `json:"tin"`
+	Status         string          `json:"status"`
+	Attempts       int             `json:"attempts"`
+	LastHTTPStatus int             `json:"last_http_status,omitempty"`
+	LastError      string          `json:"last_error,omitempty"`
+	NextAttemptAt  *time.Time      `json:"next_attempt_at,omitempty"`
+	QualityFlags   json.RawMessage `json:"quality_flags,omitempty"`
 }
 
 // Detail is the enriched TIN lookup response: the canonical business plus the

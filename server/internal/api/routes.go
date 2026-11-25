@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,6 +22,8 @@ func SetupRoutes(
 	truAuthClient truauth.TruAuthClient,
 	healthHandler func(c *fiber.Ctx) error,
 	dbPool *pgxpool.Pool,
+	etradeReader handlers.TINReader,
+	lookupWait time.Duration,
 ) {
 	// Middleware setup
 	app.Use(recover.New())
@@ -32,7 +36,11 @@ func SetupRoutes(
 	api.Get("/health", healthHandler)
 
 	// Initialize handlers
-	businessHandler := handlers.NewBusinessHandler(businessRepo, businessSearch)
+	handlerOptions := make([]handlers.Option, 0, 1)
+	if etradeReader != nil {
+		handlerOptions = append(handlerOptions, handlers.WithEtrade(etradeReader, lookupWait))
+	}
+	businessHandler := handlers.NewBusinessHandler(businessRepo, businessSearch, handlerOptions...)
 
 	// Initialize membership repositories
 	claimsRepo := membership.NewPostgresClaimsRepository(dbPool)

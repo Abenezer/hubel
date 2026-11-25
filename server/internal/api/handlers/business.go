@@ -4,6 +4,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -56,15 +57,48 @@ type UpdateBusinessRequest struct {
 	UpdatedAt         *string `json:"updated_at,omitempty" validate:"omitempty,datetime=2006-01-02T15:04:05Z07:00"` //nolint:lll // validation format needs to remain in a single tag
 }
 
+// TINReader is the registry surface the TIN lookup needs. It is declared here
+// so the API does not import the crawler source package.
+type TINReader interface {
+	GetDetail(ctx context.Context, tin string) (*business.Detail, error)
+	GetProbe(ctx context.Context, tin string) (*business.RegistryProbe, error)
+	EnqueueFetch(ctx context.Context, tin string) error
+	WorkerHealthy(ctx context.Context, ttl time.Duration) (bool, error)
+}
+
+// Option configures optional business-handler behavior.
+type Option func(*BusinessHandler)
+
+// WithEtrade enables the registry cache path. Without it the handler keeps the
+// pre-registry response shape exactly.
+func WithEtrade(reader TINReader, wait time.Duration) Option {
+	return func(h *BusinessHandler) {
+		h.etrade = reader
+		h.lookupWait = wait
+	}
+}
+
+// LookupMeta describes how a TIN lookup was served.
+type LookupMeta struct {
+	Cache                 string     `json:"cache"`
+	Source                string     `json:"source,omitempty"`
+	SyncedAt              *time.Time `json:"synced_at,omitempty"`
+	FetchQueued           bool       `json:"fetch_queued,omitempty"`
+	NextAttemptAt         *time.Time `json:"next_attempt_at,omitempty"`
+	MissingLicenseDetails bool       `json:"missing_license_details,omitempty"`
+}
+
 // BusinessHandler handles business-related HTTP requests
 type BusinessHandler struct {
 	businessRepo   business.BusinessRepository
 	businessSearch business.BusinessSearcher
 	validator      *validator.Validate
+	etrade         TINReader
+	lookupWait     time.Duration
 }
 
 // NewBusinessHandler creates a new BusinessHandler instance
-func NewBusinessHandler(businessRepo business.BusinessRepository, businessSearch business.BusinessSearcher) *BusinessHandler {
+func NewBusinessHandler(businessRepo business.BusinessRepository, businessSearch business.BusinessSearcher, opts ...Option) *BusinessHandler {
 	validate := validator.New()
 
 	// Configure validator to use JSON field names for error messages
@@ -98,11 +132,15 @@ func NewBusinessHandler(businessRepo business.BusinessRepository, businessSearch
 		log.Error().Err(err).Msg("failed to register operational_status validator")
 	}
 
-	return &BusinessHandler{
+	handler := &BusinessHandler{
 		businessRepo:   businessRepo,
 		businessSearch: businessSearch,
 		validator:      validate,
 	}
+	for _, opt := range opts {
+		opt(handler)
+	}
+	return handler
 }
 
 // GetByID handles GET requests for business lookup by internal UUID
@@ -230,6 +268,30 @@ func (h *BusinessHandler) GetByTIN(c *fiber.Ctx) error {
 	}
 
 	log.Info().Str("tin", tin).Msg("TIN format validated successfully")
+
+	// Cache-first: the registry detail carries licences and managers.
+	if h.etrade != nil {
+		detail, err := h.etrade.GetDetail(c.Context(), tin)
+		if err != nil && !errors.Is(err, business.ErrNotFound) {
+			log.Error().Str("tin", tin).Err(err).Msg("Registry lookup failed")
+			return c.Status(http.StatusInternalServerError).JSON(ErrorResponse{
+				Type:     "https://hubel.dev/errors/internal-server-error",
+				Title:    "Internal Server Error",
+				Status:   http.StatusInternalServerError,
+				Detail:   "Failed to retrieve business information",
+				Instance: c.Path(),
+			})
+		}
+		if detail != nil {
+			meta := LookupMeta{Cache: "hit", Source: detail.DataSource, SyncedAt: detail.SourceSyncedAt}
+			if probe, probeErr := h.etrade.GetProbe(c.Context(), tin); probeErr == nil && probe != nil && probe.Status == "partial" {
+				meta.Cache = "partial"
+				meta.MissingLicenseDetails = true
+				meta.NextAttemptAt = probe.NextAttemptAt
+			}
+			return c.JSON(fiber.Map{"data": detail, "meta": meta})
+		}
+	}
 
 	// Query database for business by TIN
 	log.Info().Str("tin", tin).Msg("Querying database for business")

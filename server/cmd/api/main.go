@@ -17,6 +17,8 @@ import (
 	"hubel/server/internal/business"
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
+	"hubel/server/internal/ingest/sources/etrade"
+	ingeststore "hubel/server/internal/ingest/store"
 	"hubel/server/pkg/truauth"
 )
 
@@ -110,8 +112,11 @@ func main() {
 		})
 	}
 
-	// Setup routes
-	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool)
+	// Setup routes. The API reads the registry cache from Postgres only; the
+	// crawler owns portal traffic.
+	sharedStore := ingeststore.New(dbPool)
+	etradeReader := etrade.NewPostgresStore(dbPool, sharedStore)
+	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool, etradeReader, cfg.LookupWait)
 
 	// Start server
 	go func() {

@@ -520,6 +520,6 @@ func TestStatusCountsProbesAndUsage(t *testing.T) {
 	assert.EqualValues(t, 2, status.Today.HTTPRequests)
 	assert.False(t, status.Worker.LastSeen.IsZero())
 	if len(status.RecentErrors) > 0 {
-		assert.Equal(t, ProbeFailed, status.RecentErrors[0].Status)
+		assert.Equal(t, string(ProbeFailed), status.RecentErrors[0].Status)
 	}
 }

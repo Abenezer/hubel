@@ -29,16 +29,9 @@ const (
 	ProbeSkipped ProbeStatus = "skipped"
 )
 
-// Probe is one etrade_tin_probes row.
-type Probe struct {
-	TIN            string          `json:"tin"`
-	Status         ProbeStatus     `json:"status"`
-	Attempts       int             `json:"attempts"`
-	LastHTTPStatus int             `json:"last_http_status,omitempty"`
-	LastError      string          `json:"last_error,omitempty"`
-	NextAttemptAt  *time.Time      `json:"next_attempt_at,omitempty"`
-	QualityFlags   json.RawMessage `json:"quality_flags,omitempty"`
-}
+// Probe is one etrade_tin_probes row. It is the business-owned registry probe
+// type so the API layer does not depend on this package.
+type Probe = business.RegistryProbe
 
 // Job is one queued priority fetch.
 type Job struct {
@@ -195,7 +188,7 @@ func (s *PostgresStore) GetDetail(ctx context.Context, tin string) (*business.De
 	row, err := s.q.GetBusinessByTIN(ctx, toPGText(tin))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
+			return nil, business.ErrNotFound
 		}
 		return nil, fmt.Errorf("etrade: get business by TIN %s: %w", tin, err)
 	}
@@ -408,7 +401,7 @@ func (s *PostgresStore) Status(ctx context.Context) (*Status, error) {
 	for _, row := range errorRows {
 		recent = append(recent, Probe{
 			TIN:            row.Tin,
-			Status:         ProbeStatus(row.Status),
+			Status:         row.Status,
 			LastHTTPStatus: intPg4(row.LastHttpStatus),
 			LastError:      row.LastError.String,
 			NextAttemptAt:  timePtr(row.NextAttemptAt),
@@ -490,7 +483,7 @@ func (s *PostgresStore) ranges(ctx context.Context) ([]Range, error) {
 func probeFromRow(row database.EtradeTinProbe) *Probe {
 	probe := &Probe{
 		TIN:            row.Tin,
-		Status:         ProbeStatus(row.Status),
+		Status:         row.Status,
 		Attempts:       int(row.Attempts),
 		LastHTTPStatus: intPg4(row.LastHttpStatus),
 		LastError:      row.LastError.String,

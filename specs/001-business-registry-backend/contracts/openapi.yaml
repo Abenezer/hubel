@@ -352,13 +352,22 @@ paths:
           schema:
             type: string
             pattern: '^\d{10}$'
+        - name: wait
+          in: query
+          required: false
+          description: |
+            Opt-in cache-through: wait up to LOOKUP_WAIT for the crawler to fill
+            a cold TIN. The default miss contract stays 404.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
-          description: Business found
+          description: Business found (full or partial registry record)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BusinessResponse'
+                $ref: '#/components/schemas/TINLookupResponse'
         '400':
           description: Invalid TIN format
           content:
@@ -517,6 +526,24 @@ components:
           format: date-time
           description: Last successful synchronization with the origin source
           example: '2026-11-20T08:00:00Z'
+        registered_name_am:
+          type: string
+          nullable: true
+          maxLength: 512
+          description: Amharic legal name when the registry publishes one
+          example: አሰፋ ደምሴ ወልደማርያም
+        source_reg_no:
+          type: string
+          nullable: true
+          maxLength: 100
+          description: Registration number at the origin source
+          example: AA/BO/01/1/0003563/2012
+        paid_up_capital:
+          type: number
+          nullable: true
+          format: double
+          description: Paid-up capital published by the registry
+          example: 80000
         created_at:
           type: string
           format: date-time
@@ -641,6 +668,145 @@ components:
       description: |
         All fields are optional. TIN is immutable and cannot be updated.
         At least one of contact_phone or contact_email must be provided if both are being updated.
+
+    TINLookupResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/BusinessDetail'
+        meta:
+          $ref: '#/components/schemas/LookupMeta'
+
+    BusinessDetail:
+      allOf:
+        - $ref: '#/components/schemas/Business'
+        - type: object
+          required:
+            - claim_state
+            - licenses
+            - managers
+          properties:
+            claim_state:
+              type: string
+              enum: [unclaimed, claimed, published]
+              description: |
+                Derived from memberships and profiles; never stored on the
+                business row.
+            licenses:
+              type: array
+              items:
+                $ref: '#/components/schemas/BusinessLicense'
+            managers:
+              type: array
+              items:
+                $ref: '#/components/schemas/BusinessManager'
+
+    BusinessLicense:
+      type: object
+      required:
+        - license_number
+        - status
+      properties:
+        license_number:
+          type: string
+          example: AACATB/14/673/43371532/2018
+        trade_name:
+          type: string
+          nullable: true
+        status:
+          type: integer
+          example: 1
+        status_description:
+          type: string
+          nullable: true
+          example: Is active
+        capital:
+          type: number
+          nullable: true
+          format: double
+        region:
+          type: string
+          nullable: true
+        zone:
+          type: string
+          nullable: true
+        woreda:
+          type: string
+          nullable: true
+        kebele:
+          type: string
+          nullable: true
+        house_no:
+          type: string
+          nullable: true
+        mobile_phone:
+          type: string
+          nullable: true
+        regular_phone:
+          type: string
+          nullable: true
+        renewed_from:
+          type: string
+          nullable: true
+          format: date
+        renewed_to:
+          type: string
+          nullable: true
+          format: date
+        cancellation_date:
+          type: string
+          nullable: true
+          format: date
+        activity_groups:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: integer
+                format: int64
+              description:
+                type: string
+        detail_fetched_at:
+          type: string
+          nullable: true
+          format: date-time
+
+    BusinessManager:
+      type: object
+      properties:
+        position:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        name_en:
+          type: string
+          nullable: true
+
+    LookupMeta:
+      type: object
+      required:
+        - cache
+      properties:
+        cache:
+          type: string
+          enum: [hit, partial, miss, absent]
+        source:
+          type: string
+        synced_at:
+          type: string
+          format: date-time
+        fetch_queued:
+          type: boolean
+        next_attempt_at:
+          type: string
+          format: date-time
+        missing_license_details:
+          type: boolean
 
     BusinessResponse:
       type: object

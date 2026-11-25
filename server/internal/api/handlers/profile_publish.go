@@ -13,4 +13,3 @@ func (h *ProfileHandler) PublishProfile(c *fiber.Ctx) error {
 
 	return fiber.NewError(http.StatusNotImplemented, "profile publish endpoint not implemented yet")
 }
-

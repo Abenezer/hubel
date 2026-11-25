@@ -31,4 +31,3 @@ func (h *ProfileHandler) PatchProfile(c *fiber.Ctx) error {
 
 	return fiber.NewError(http.StatusNotImplemented, "profile update endpoint not implemented yet")
 }
-
