@@ -111,7 +111,7 @@ func main() {
 	}
 
 	// Setup routes
-	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler)
+	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool)
 
 	// Start server
 	go func() {

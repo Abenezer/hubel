@@ -3,10 +3,12 @@ package api
 import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hubel/server/internal/api/handlers"
 	"hubel/server/internal/api/middleware"
 	"hubel/server/internal/business"
+	"hubel/server/internal/membership"
 	"hubel/server/pkg/truauth"
 )
 
@@ -17,6 +19,7 @@ func SetupRoutes(
 	businessSearch business.BusinessSearcher,
 	truAuthClient truauth.TruAuthClient,
 	healthHandler func(c *fiber.Ctx) error,
+	dbPool *pgxpool.Pool,
 ) {
 	// Middleware setup
 	app.Use(recover.New())
@@ -30,7 +33,16 @@ func SetupRoutes(
 
 	// Initialize handlers
 	businessHandler := handlers.NewBusinessHandler(businessRepo, businessSearch)
-	claimsHandler := handlers.NewClaimsHandler()
+
+	// Initialize membership repositories
+	claimsRepo := membership.NewPostgresClaimsRepository(dbPool)
+	membershipsRepo := membership.NewPostgresMembershipsRepository(dbPool)
+
+	// Initialize membership services
+	claimService := membership.NewClaimService(claimsRepo, membershipsRepo)
+	claimReviewService := membership.NewClaimReviewService(claimsRepo, membershipsRepo)
+
+	claimsHandler := handlers.NewClaimsHandler(claimService, claimReviewService)
 	profileHandler := handlers.NewProfileHandler()
 
 	// Business routes

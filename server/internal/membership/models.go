@@ -1,6 +1,10 @@
 package membership
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // Role represents a membership role for a business.
 //
@@ -24,5 +28,6 @@ type Membership struct {
 	BusinessID uuid.UUID
 	UserID     string
 	Role       Role
+	CreatedAt  time.Time
 }
 
