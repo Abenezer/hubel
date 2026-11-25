@@ -62,6 +62,13 @@ WITH linked_businesses AS (
     WHERE b.contact_phone IS NOT NULL
       AND btrim(b.contact_phone) <> ''
       AND regexp_replace(b.contact_phone, '\D', '', 'g') <> ''
+      AND (
+          b.data_source = 'manual'
+          OR EXISTS (
+              SELECT 1 FROM memberships m
+              WHERE m.business_id = b.id AND m.role = 'owner'
+          )
+      )
 )
 INSERT INTO business_sources (
     business_id, source, trust_rank_at_link, link_method, first_linked_at,

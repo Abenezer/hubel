@@ -506,6 +506,15 @@ WHERE b.id = @business_id
   )
 ON CONFLICT DO NOTHING;
 
+-- name: LegacyPhoneRowExists :one
+SELECT EXISTS (
+    SELECT 1 FROM business_phones p
+    WHERE p.business_id = @business_id
+      AND p.source IN ('owner', 'manual')
+      AND right(regexp_replace(COALESCE(p.normalized, ''), '\D', '', 'g'), 9)
+          = right(@normalized::text, 9)
+) AS exists;
+
 -- name: UpsertOwnerClaimSource :exec
 INSERT INTO business_sources (
     business_id, source, trust_rank_at_link, link_method, confidence,

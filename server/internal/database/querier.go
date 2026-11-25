@@ -68,6 +68,7 @@ type Querier interface {
 	InsertLegacyBusinessPhone(ctx context.Context, arg InsertLegacyBusinessPhoneParams) (int64, error)
 	InsertMatchCandidate(ctx context.Context, arg InsertMatchCandidateParams) (int64, error)
 	InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) error
+	LegacyPhoneRowExists(ctx context.Context, arg LegacyPhoneRowExistsParams) (bool, error)
 	ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListBusinessSourcesRow, error)
 	ListBusinesses(ctx context.Context, arg ListBusinessesParams) ([]Business, error)
 	ListSourceRegistry(ctx context.Context) ([]ListSourceRegistryRow, error)

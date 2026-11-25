@@ -60,6 +60,25 @@ func TestLegacyContactPhoneSurvivesDirectoryLinkAndRaisesConflict(t *testing.T) 
 	assert.Equal(t, "open", status)
 }
 
+func TestDirectoryPhoneChangeDoesNotRaiseLegacyConflict(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+
+	rec := directoryRecord("phone-change-1", "AARAN HOTEL")
+	rec.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911234567"}}
+	first := publishRecord(t, p, rec)
+	require.True(t, first.Created)
+
+	rec.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251922345678"}}
+	second := publishRecord(t, p, rec)
+	require.Equal(t, "updated", second.Status)
+
+	assert.Equal(t, 0, scalarInt(t, `
+		SELECT count(*) FROM business_conflicts
+		WHERE business_id = $1 AND field = 'contact_phone' AND rule = 'legacy_phone'`,
+		first.BusinessID),
+		"a source replacing its own phone is not a legacy-data conflict")
+}
+
 func TestEtradeEnrichmentRefreshesQualityFlags(t *testing.T) {
 	pDirectory := setupPublisher(t, "addisbiz")
 

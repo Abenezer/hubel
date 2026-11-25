@@ -292,6 +292,16 @@ func TestBackfillContactPhonesMigration(t *testing.T) {
 		INSERT INTO memberships (business_id, user_id, role) VALUES ($1, 'owner-user', 'owner')`, ownerID)
 	require.NoError(t, err)
 
+	var directoryID string
+	require.NoError(t, pool.QueryRow(ctx, `
+		INSERT INTO businesses (registered_name, business_type, operational_status, address, contact_phone, data_source)
+		VALUES ('DIRECTORY BUSINESS', 'other', 'unknown', 'Addis Ababa', '+251 911 000 003', 'addisbiz')
+		RETURNING id::text`).Scan(&directoryID))
+	_, err = pool.Exec(ctx, `
+		INSERT INTO business_phones (business_id, source, kind, number, normalized, is_primary)
+		VALUES ($1, 'addisbiz', 'mobile', '+251 911 000 003', '251911000003', true)`, directoryID)
+	require.NoError(t, err)
+
 	require.NoError(t, goose.Up(sqlDB, "migrations"), "phone backfill should apply over existing rows")
 
 	for _, tc := range []struct {
@@ -330,6 +340,11 @@ func TestBackfillContactPhonesMigration(t *testing.T) {
 			assert.Equal(t, "active", status)
 		})
 	}
+
+	assert.Equal(t, 0, scalarCount(t, pool, `
+		SELECT count(*) FROM business_sources
+		WHERE business_id = $1 AND source IN ('manual', 'owner')`, directoryID),
+		"a directory row with a phone row and no owner must not gain manual attribution")
 
 	// Down removes only the backfilled phones; re-applying recreates them
 	// without duplicating the source links.

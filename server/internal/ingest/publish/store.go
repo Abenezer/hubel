@@ -337,13 +337,29 @@ func (s store) preserveLegacyContactPhone(ctx context.Context, q *database.Queri
 	if row.HasOwner {
 		source = "owner"
 	}
-	if _, err := q.InsertLegacyBusinessPhone(ctx, database.InsertLegacyBusinessPhoneParams{
+	inserted, err := q.InsertLegacyBusinessPhone(ctx, database.InsertLegacyBusinessPhoneParams{
 		BusinessID: toPgUUID(businessID),
 		Source:     source,
 		Number:     legacy,
 		Normalized: pgtype.Text{String: normalized, Valid: true},
-	}); err != nil {
+	})
+	if err != nil {
 		return "", "", fmt.Errorf("publish: preserve legacy phone for %s: %w", businessID, err)
+	}
+	if inserted == 0 {
+		// Nothing was inserted: either a manual/owner row already exists (the
+		// real legacy copy) or the only match was this source's own phone,
+		// which is not legacy data and must not raise a conflict.
+		exists, err := q.LegacyPhoneRowExists(ctx, database.LegacyPhoneRowExistsParams{
+			BusinessID: toPgUUID(businessID),
+			Normalized: normalized,
+		})
+		if err != nil {
+			return "", "", fmt.Errorf("publish: check legacy phone for %s: %w", businessID, err)
+		}
+		if !exists {
+			return "", "", nil
+		}
 	}
 	return legacy, source, nil
 }

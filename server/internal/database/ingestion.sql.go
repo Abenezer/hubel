@@ -1156,6 +1156,28 @@ func (q *Queries) InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) 
 	return err
 }
 
+const legacyPhoneRowExists = `-- name: LegacyPhoneRowExists :one
+SELECT EXISTS (
+    SELECT 1 FROM business_phones p
+    WHERE p.business_id = $1
+      AND p.source IN ('owner', 'manual')
+      AND right(regexp_replace(COALESCE(p.normalized, ''), '\D', '', 'g'), 9)
+          = right($2::text, 9)
+) AS exists
+`
+
+type LegacyPhoneRowExistsParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Normalized string      `json:"normalized"`
+}
+
+func (q *Queries) LegacyPhoneRowExists(ctx context.Context, arg LegacyPhoneRowExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, legacyPhoneRowExists, arg.BusinessID, arg.Normalized)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listBusinessSources = `-- name: ListBusinessSources :many
 SELECT business_id, source
 FROM business_sources
