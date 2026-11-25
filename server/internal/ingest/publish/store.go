@@ -1,0 +1,368 @@
+package publish
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"hubel/server/internal/database"
+	"hubel/server/internal/ingest"
+	"hubel/server/internal/ingest/identity"
+)
+
+// store holds the small persistence helpers the publisher composes. Keeping
+// them separate from the decision code makes the transaction boundary explicit:
+// every method takes the caller's *database.Queries, which is already bound to
+// the caller's pgx.Tx.
+type store struct {
+	source string
+}
+
+func (s store) saveSourceRecord(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash string, businessID pgtype.UUID, status string) (int64, error) {
+	tin := strings.TrimSpace(rec.TIN)
+	if s.source == "addisbiz" {
+		// Directory data never sets a TIN, not even on the source record.
+		tin = ""
+	}
+
+	row, err := q.UpsertSourceRecord(ctx, database.UpsertSourceRecordParams{
+		Source:        s.source,
+		Kind:          rec.Kind,
+		ExternalKey:   rec.SourceKey,
+		Tin:           tin,
+		BusinessID:    businessID,
+		SourceUrl:     rec.SourceURL,
+		Payload:       payload,
+		PayloadHash:   payloadHash,
+		PublishStatus: status,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("publish: save source record %s/%s: %w", s.source, rec.SourceKey, err)
+	}
+	return row.ID, nil
+}
+
+func (s store) getSourceRecord(ctx context.Context, q *database.Queries, rec *ingest.Record) (database.GetSourceRecordRow, bool, error) {
+	row, err := q.GetSourceRecord(ctx, database.GetSourceRecordParams{
+		Source:      s.source,
+		Kind:        rec.Kind,
+		ExternalKey: rec.SourceKey,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return database.GetSourceRecordRow{}, false, nil
+		}
+		return database.GetSourceRecordRow{}, false, fmt.Errorf("publish: read source record %s/%s: %w", s.source, rec.SourceKey, err)
+	}
+	return row, true, nil
+}
+
+func (s store) touchSourceRecord(ctx context.Context, q *database.Queries, rec *ingest.Record) error {
+	err := q.TouchSourceRecord(ctx, database.TouchSourceRecordParams{
+		Source:      s.source,
+		Kind:        rec.Kind,
+		ExternalKey: rec.SourceKey,
+	})
+	if err != nil {
+		return fmt.Errorf("publish: touch source record %s/%s: %w", s.source, rec.SourceKey, err)
+	}
+	return nil
+}
+
+// lockLiveBusiness locks the row and follows merge redirects so a publisher
+// never attaches new work to a merged-away business. Task 7 owns the merge
+// procedure itself; following an existing redirect is the safe read here.
+func (s store) lockLiveBusiness(ctx context.Context, q *database.Queries, id uuid.UUID) (database.LockBusinessRow, error) {
+	for hop := 0; hop < 5; hop++ {
+		row, err := q.LockBusiness(ctx, toPgUUID(id))
+		if err != nil {
+			return database.LockBusinessRow{}, fmt.Errorf("publish: lock business %s: %w", id, err)
+		}
+		if !row.MergedInto.Valid {
+			return row, nil
+		}
+		next := fromPgUUID(row.MergedInto)
+		if next == id {
+			return row, nil
+		}
+		id = next
+	}
+	return database.LockBusinessRow{}, fmt.Errorf("publish: merge chain too deep starting at business %s", id)
+}
+
+func (s store) findBusinessByTIN(ctx context.Context, q *database.Queries, tin string) (database.FindBusinessByTINRow, error) {
+	return q.FindBusinessByTIN(ctx, pgtype.Text{String: tin, Valid: true})
+}
+
+func (s store) insertBusiness(ctx context.Context, q *database.Queries, m businessMapping) (uuid.UUID, error) {
+	var normalized pgtype.Text
+	if m.NormalizedName != "" {
+		normalized = pgtype.Text{String: m.NormalizedName, Valid: true}
+	}
+
+	id, err := q.InsertIngestedBusiness(ctx, database.InsertIngestedBusinessParams{
+		Tin:               m.Tin,
+		RegisteredName:    m.RegisteredName,
+		TradeName:         m.TradeName,
+		BusinessType:      m.BusinessType,
+		OperationalStatus: m.OperationalStatus,
+		RegistrationDate:  m.RegistrationDate,
+		Address:           m.Address,
+		ContactPhone:      m.ContactPhone,
+		Website:           m.Website,
+		DataSource:        m.DataSource,
+		QualityFlags:      m.QualityFlags,
+		NormalizedName:    normalized,
+	})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("publish: insert business: %w", err)
+	}
+	return fromPgUUID(id), nil
+}
+
+func (s store) upsertBusinessSource(ctx context.Context, q *database.Queries, businessID uuid.UUID, rank int, method string, confidence float64) error {
+	err := q.UpsertBusinessSource(ctx, database.UpsertBusinessSourceParams{
+		BusinessID: toPgUUID(businessID),
+		Source:     s.source,
+		TrustRank:  int32(rank),
+		LinkMethod: method,
+		Confidence: confidence,
+	})
+	if err != nil {
+		return fmt.Errorf("publish: upsert business source %s for %s: %w", s.source, businessID, err)
+	}
+	return nil
+}
+
+// replacePhones deletes only this source's rows, inserts the record's phones,
+// and recomputes the single primary phone across every source.
+func (s store) replacePhones(ctx context.Context, q *database.Queries, businessID uuid.UUID, phones []ingest.Phone) (phoneChoice, error) {
+	if err := q.DeleteBusinessPhonesBySource(ctx, database.DeleteBusinessPhonesBySourceParams{
+		BusinessID: toPgUUID(businessID),
+		Source:     s.source,
+	}); err != nil {
+		return phoneChoice{}, fmt.Errorf("publish: delete phones for %s: %w", businessID, err)
+	}
+
+	seen := make(map[string]bool, len(phones))
+	for _, phone := range phones {
+		e164, last9 := identity.NormalizePhone(phone.Number)
+		normalized := e164
+		if normalized == "" {
+			normalized = last9
+		}
+		if normalized == "" {
+			// Truncated or non-numeric listings never enter business_phones.
+			continue
+		}
+
+		kind := phoneKind(phone.Kind)
+		key := kind + "\x00" + normalized
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		number := strings.TrimSpace(phone.Number)
+		if number == "" {
+			number = normalized
+		}
+		if err := q.InsertBusinessPhone(ctx, database.InsertBusinessPhoneParams{
+			BusinessID: toPgUUID(businessID),
+			Source:     s.source,
+			Kind:       pgtype.Text{String: kind, Valid: true},
+			Number:     number,
+			Normalized: normalized,
+		}); err != nil {
+			return phoneChoice{}, fmt.Errorf("publish: insert phone for %s: %w", businessID, err)
+		}
+	}
+
+	if err := q.ClearPrimaryPhones(ctx, toPgUUID(businessID)); err != nil {
+		return phoneChoice{}, fmt.Errorf("publish: clear primary phone for %s: %w", businessID, err)
+	}
+
+	primary, err := q.SelectPrimaryPhone(ctx, toPgUUID(businessID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// No phone rows at all. Leave any legacy contact_phone in place
+			// rather than erasing a manually entered value.
+			return phoneChoice{}, nil
+		}
+		return phoneChoice{}, fmt.Errorf("publish: select primary phone for %s: %w", businessID, err)
+	}
+
+	if err := q.SetPrimaryPhone(ctx, primary.ID); err != nil {
+		return phoneChoice{}, fmt.Errorf("publish: set primary phone for %s: %w", businessID, err)
+	}
+	if err := q.UpdateBusinessContactPhone(ctx, database.UpdateBusinessContactPhoneParams{
+		ContactPhone: primary.Number,
+		ID:           toPgUUID(businessID),
+	}); err != nil {
+		return phoneChoice{}, fmt.Errorf("publish: update contact phone for %s: %w", businessID, err)
+	}
+
+	return phoneChoice{source: primary.Source, number: primary.Number}, nil
+}
+
+// replaceCategories swaps only this source's category rows.
+func (s store) replaceCategories(ctx context.Context, q *database.Queries, businessID uuid.UUID, rec *ingest.Record) error {
+	if err := q.DeleteBusinessCategoriesBySource(ctx, database.DeleteBusinessCategoriesBySourceParams{
+		BusinessID: toPgUUID(businessID),
+		Source:     s.source,
+	}); err != nil {
+		return fmt.Errorf("publish: delete categories for %s: %w", businessID, err)
+	}
+
+	categorySlug := strings.TrimSpace(rec.CategorySlug)
+	categoryLabel := strings.TrimSpace(rec.Category)
+	if categorySlug == "" {
+		categorySlug = slugify(categoryLabel)
+	}
+	if categorySlug == "" && categoryLabel == "" {
+		return nil
+	}
+	if categoryLabel == "" {
+		categoryLabel = categorySlug
+	}
+
+	sectorSlug := strings.TrimSpace(rec.SectorSlug)
+	sectorLabel := strings.TrimSpace(rec.Sector)
+	if sectorSlug == "" {
+		sectorSlug = slugify(sectorLabel)
+	}
+	if sectorSlug == "" {
+		sectorSlug = "other"
+	}
+	if sectorLabel == "" {
+		sectorLabel = sectorSlug
+	}
+
+	if err := q.InsertBusinessCategory(ctx, database.InsertBusinessCategoryParams{
+		BusinessID:    toPgUUID(businessID),
+		Source:        s.source,
+		SectorSlug:    sectorSlug,
+		CategorySlug:  categorySlug,
+		SectorLabel:   sectorLabel,
+		CategoryLabel: categoryLabel,
+	}); err != nil {
+		return fmt.Errorf("publish: insert category for %s: %w", businessID, err)
+	}
+	return nil
+}
+
+func (s store) upsertProvenance(ctx context.Context, q *database.Queries, businessID uuid.UUID, field string, recordID int64, value any) error {
+	hash, err := canonicalHash(value)
+	if err != nil {
+		return fmt.Errorf("publish: hash provenance for field %q: %w", field, err)
+	}
+	err = q.UpsertFieldProvenance(ctx, database.UpsertFieldProvenanceParams{
+		BusinessID:     toPgUUID(businessID),
+		Field:          field,
+		Source:         s.source,
+		SourceRecordID: pgtype.Int8{Int64: recordID, Valid: true},
+		ValueHash:      hash,
+	})
+	if err != nil {
+		return fmt.Errorf("publish: write provenance for field %q: %w", field, err)
+	}
+	return nil
+}
+
+func (s store) touchBusinessSync(ctx context.Context, q *database.Queries, businessID uuid.UUID) error {
+	if err := q.TouchBusinessSync(ctx, toPgUUID(businessID)); err != nil {
+		return fmt.Errorf("publish: touch business %s: %w", businessID, err)
+	}
+	return nil
+}
+
+func (s store) loadMatchCandidate(ctx context.Context, q *database.Queries, leftKey, rightSource, rightKey string) (database.GetMatchCandidateRow, bool, error) {
+	row, err := q.GetMatchCandidate(ctx, database.GetMatchCandidateParams{
+		LeftSource:  s.source,
+		LeftKey:     leftKey,
+		RightSource: pgtype.Text{String: rightSource, Valid: true},
+		RightKey:    pgtype.Text{String: rightKey, Valid: true},
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return database.GetMatchCandidateRow{}, false, nil
+		}
+		return database.GetMatchCandidateRow{}, false, fmt.Errorf("publish: read match candidate %s/%s: %w", s.source, leftKey, err)
+	}
+	return row, true, nil
+}
+
+func (s store) storeMatchCandidate(ctx context.Context, q *database.Queries, c *scoredCandidate, leftKey string, features []byte, status string) error {
+	businessID := toPgUUID(fromPgUUID(c.row.ID))
+	rightSource := pgtype.Text{String: c.row.AnchorSource, Valid: true}
+	rightKey := pgtype.Text{String: c.row.AnchorKey, Valid: true}
+
+	if c.currentID != 0 {
+		if err := q.UpdateMatchCandidate(ctx, database.UpdateMatchCandidateParams{
+			BusinessID: businessID,
+			Score:      c.score,
+			Features:   features,
+			Status:     status,
+			ID:         c.currentID,
+		}); err != nil {
+			return fmt.Errorf("publish: update match candidate %d: %w", c.currentID, err)
+		}
+		return nil
+	}
+
+	if _, err := q.InsertMatchCandidate(ctx, database.InsertMatchCandidateParams{
+		LeftSource:  s.source,
+		LeftKey:     leftKey,
+		RightSource: rightSource,
+		RightKey:    rightKey,
+		BusinessID:  businessID,
+		Score:       c.score,
+		Features:    features,
+		Status:      status,
+	}); err != nil {
+		return fmt.Errorf("publish: insert match candidate %s/%s: %w", s.source, leftKey, err)
+	}
+	return nil
+}
+
+func toPgUUID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
+
+func fromPgUUID(id pgtype.UUID) uuid.UUID {
+	if !id.Valid {
+		return uuid.Nil
+	}
+	return uuid.UUID(id.Bytes)
+}
+
+func canonicalHash(value any) (string, error) {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex(payload), nil
+}
+
+func sha256Hex(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// withinRejectMemory reports whether a rejected pair is still inside the
+// source's no-repropose window.
+func (s store) withinRejectMemory(row database.GetMatchCandidateRow, days int) bool {
+	if days <= 0 || row.Status != "rejected" || !row.UpdatedAt.Valid {
+		return false
+	}
+	return time.Since(row.UpdatedAt.Time) < time.Duration(days)*24*time.Hour
+}

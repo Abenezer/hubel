@@ -100,6 +100,17 @@ func (q *Queries) ClaimWork(ctx context.Context, runID pgtype.UUID) (ClaimWorkRo
 	return i, err
 }
 
+const clearPrimaryPhones = `-- name: ClearPrimaryPhones :exec
+UPDATE business_phones
+SET is_primary = false
+WHERE business_id = $1 AND is_primary
+`
+
+func (q *Queries) ClearPrimaryPhones(ctx context.Context, businessID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearPrimaryPhones, businessID)
+	return err
+}
+
 const completeWorkItem = `-- name: CompleteWorkItem :one
 UPDATE crawl_work
 SET status = $1,
@@ -162,6 +173,246 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (CreateRun
 	return i, err
 }
 
+const deleteBusinessCategoriesBySource = `-- name: DeleteBusinessCategoriesBySource :exec
+DELETE FROM business_categories
+WHERE business_id = $1 AND source = $2
+`
+
+type DeleteBusinessCategoriesBySourceParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Source     string      `json:"source"`
+}
+
+func (q *Queries) DeleteBusinessCategoriesBySource(ctx context.Context, arg DeleteBusinessCategoriesBySourceParams) error {
+	_, err := q.db.Exec(ctx, deleteBusinessCategoriesBySource, arg.BusinessID, arg.Source)
+	return err
+}
+
+const deleteBusinessPhonesBySource = `-- name: DeleteBusinessPhonesBySource :exec
+DELETE FROM business_phones
+WHERE business_id = $1 AND source = $2
+`
+
+type DeleteBusinessPhonesBySourceParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Source     string      `json:"source"`
+}
+
+func (q *Queries) DeleteBusinessPhonesBySource(ctx context.Context, arg DeleteBusinessPhonesBySourceParams) error {
+	_, err := q.db.Exec(ctx, deleteBusinessPhonesBySource, arg.BusinessID, arg.Source)
+	return err
+}
+
+const findBusinessByTIN = `-- name: FindBusinessByTIN :one
+SELECT id, deleted_at, merged_into
+FROM businesses
+WHERE tin = $1
+ORDER BY deleted_at NULLS FIRST, id
+LIMIT 1
+`
+
+type FindBusinessByTINRow struct {
+	ID         pgtype.UUID        `json:"id"`
+	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
+	MergedInto pgtype.UUID        `json:"merged_into"`
+}
+
+func (q *Queries) FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error) {
+	row := q.db.QueryRow(ctx, findBusinessByTIN, tin)
+	var i FindBusinessByTINRow
+	err := row.Scan(&i.ID, &i.DeletedAt, &i.MergedInto)
+	return i, err
+}
+
+const findMatchCandidates = `-- name: FindMatchCandidates :many
+SELECT b.id,
+       b.tin,
+       b.registered_name,
+       b.trade_name,
+       b.address,
+       b.website,
+       b.normalized_name,
+       b.data_source,
+       COALESCE(similarity(b.normalized_name, $1::text), 0)::float8 AS name_similarity,
+       EXISTS (
+           SELECT 1 FROM business_phones bp
+           WHERE bp.business_id = b.id
+             AND right(bp.normalized, 9) = ANY($2::text[])
+       ) AS phone_exact,
+       (b.website IS NOT NULL AND $3::text <> '' AND
+        split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $3::text
+       ) AS domain_exact,
+       EXISTS (
+           SELECT 1 FROM business_sources bs
+           WHERE bs.business_id = b.id AND bs.source = $4::text
+       ) AS same_source,
+       ($5::text <> '' AND EXISTS (
+           SELECT 1 FROM business_categories bc
+           WHERE bc.business_id = b.id AND bc.category_slug = $5::text
+       )) AS same_category,
+       COALESCE(anchor.source, b.data_source) AS anchor_source,
+       COALESCE(anchor.external_key, b.id::text) AS anchor_key
+FROM businesses b
+LEFT JOIN LATERAL (
+    SELECT sr.source, sr.external_key
+    FROM business_source_records sr
+    WHERE sr.business_id = b.id
+    ORDER BY sr.id
+    LIMIT 1
+) anchor ON true
+WHERE b.deleted_at IS NULL
+  AND b.merged_into IS NULL
+  AND (
+      EXISTS (
+          SELECT 1 FROM business_phones bp2
+          WHERE bp2.business_id = b.id
+            AND right(bp2.normalized, 9) = ANY($2::text[])
+      )
+      OR (b.website IS NOT NULL AND $3::text <> '' AND
+          split_part(split_part(lower(regexp_replace(b.website, '^https?://(www\.)?', '')), '/', 1), '?', 1) = $3::text)
+      OR (b.normalized_name IS NOT NULL
+          AND similarity(b.normalized_name, $1::text) >= 0.45
+          AND ($6::text = '' OR b.address ILIKE '%' || $6::text || '%'))
+  )
+ORDER BY name_similarity DESC, b.id
+LIMIT 50
+`
+
+type FindMatchCandidatesParams struct {
+	Name         string   `json:"name"`
+	Phones       []string `json:"phones"`
+	Domain       string   `json:"domain"`
+	Source       string   `json:"source"`
+	CategorySlug string   `json:"category_slug"`
+	City         string   `json:"city"`
+}
+
+type FindMatchCandidatesRow struct {
+	ID             pgtype.UUID `json:"id"`
+	Tin            pgtype.Text `json:"tin"`
+	RegisteredName string      `json:"registered_name"`
+	TradeName      pgtype.Text `json:"trade_name"`
+	Address        string      `json:"address"`
+	Website        pgtype.Text `json:"website"`
+	NormalizedName pgtype.Text `json:"normalized_name"`
+	DataSource     string      `json:"data_source"`
+	NameSimilarity float64     `json:"name_similarity"`
+	PhoneExact     bool        `json:"phone_exact"`
+	DomainExact    pgtype.Bool `json:"domain_exact"`
+	SameSource     bool        `json:"same_source"`
+	SameCategory   pgtype.Bool `json:"same_category"`
+	AnchorSource   string      `json:"anchor_source"`
+	AnchorKey      string      `json:"anchor_key"`
+}
+
+func (q *Queries) FindMatchCandidates(ctx context.Context, arg FindMatchCandidatesParams) ([]FindMatchCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, findMatchCandidates,
+		arg.Name,
+		arg.Phones,
+		arg.Domain,
+		arg.Source,
+		arg.CategorySlug,
+		arg.City,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindMatchCandidatesRow{}
+	for rows.Next() {
+		var i FindMatchCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Tin,
+			&i.RegisteredName,
+			&i.TradeName,
+			&i.Address,
+			&i.Website,
+			&i.NormalizedName,
+			&i.DataSource,
+			&i.NameSimilarity,
+			&i.PhoneExact,
+			&i.DomainExact,
+			&i.SameSource,
+			&i.SameCategory,
+			&i.AnchorSource,
+			&i.AnchorKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getMatchCandidate = `-- name: GetMatchCandidate :one
+SELECT id, status, updated_at
+FROM business_match_candidates
+WHERE left_source = $1
+  AND left_key = $2
+  AND COALESCE(right_source, '') = COALESCE($3, '')
+  AND COALESCE(right_key, '') = COALESCE($4, '')
+`
+
+type GetMatchCandidateParams struct {
+	LeftSource  string      `json:"left_source"`
+	LeftKey     string      `json:"left_key"`
+	RightSource pgtype.Text `json:"right_source"`
+	RightKey    pgtype.Text `json:"right_key"`
+}
+
+type GetMatchCandidateRow struct {
+	ID        int64              `json:"id"`
+	Status    string             `json:"status"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetMatchCandidate(ctx context.Context, arg GetMatchCandidateParams) (GetMatchCandidateRow, error) {
+	row := q.db.QueryRow(ctx, getMatchCandidate,
+		arg.LeftSource,
+		arg.LeftKey,
+		arg.RightSource,
+		arg.RightKey,
+	)
+	var i GetMatchCandidateRow
+	err := row.Scan(&i.ID, &i.Status, &i.UpdatedAt)
+	return i, err
+}
+
+const getSourceRecord = `-- name: GetSourceRecord :one
+SELECT id, business_id, payload_hash, publish_status
+FROM business_source_records
+WHERE source = $1 AND kind = $2 AND external_key = $3
+`
+
+type GetSourceRecordParams struct {
+	Source      string `json:"source"`
+	Kind        string `json:"kind"`
+	ExternalKey string `json:"external_key"`
+}
+
+type GetSourceRecordRow struct {
+	ID            int64       `json:"id"`
+	BusinessID    pgtype.UUID `json:"business_id"`
+	PayloadHash   string      `json:"payload_hash"`
+	PublishStatus string      `json:"publish_status"`
+}
+
+func (q *Queries) GetSourceRecord(ctx context.Context, arg GetSourceRecordParams) (GetSourceRecordRow, error) {
+	row := q.db.QueryRow(ctx, getSourceRecord, arg.Source, arg.Kind, arg.ExternalKey)
+	var i GetSourceRecordRow
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessID,
+		&i.PayloadHash,
+		&i.PublishStatus,
+	)
+	return i, err
+}
+
 const hasRunning = `-- name: HasRunning :one
 SELECT EXISTS (
     SELECT 1 FROM crawl_work WHERE run_id = $1 AND status = 'running'
@@ -205,6 +456,152 @@ func (q *Queries) IncompleteRun(ctx context.Context, source string) (IncompleteR
 	var i IncompleteRunRow
 	err := row.Scan(&i.ID, &i.Source, &i.Status)
 	return i, err
+}
+
+const insertBusinessCategory = `-- name: InsertBusinessCategory :exec
+INSERT INTO business_categories (
+    business_id, source, sector_slug, category_slug, sector_label, category_label
+) VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertBusinessCategoryParams struct {
+	BusinessID    pgtype.UUID `json:"business_id"`
+	Source        string      `json:"source"`
+	SectorSlug    string      `json:"sector_slug"`
+	CategorySlug  string      `json:"category_slug"`
+	SectorLabel   string      `json:"sector_label"`
+	CategoryLabel string      `json:"category_label"`
+}
+
+func (q *Queries) InsertBusinessCategory(ctx context.Context, arg InsertBusinessCategoryParams) error {
+	_, err := q.db.Exec(ctx, insertBusinessCategory,
+		arg.BusinessID,
+		arg.Source,
+		arg.SectorSlug,
+		arg.CategorySlug,
+		arg.SectorLabel,
+		arg.CategoryLabel,
+	)
+	return err
+}
+
+const insertBusinessPhone = `-- name: InsertBusinessPhone :exec
+INSERT INTO business_phones (business_id, source, kind, number, normalized, is_primary)
+VALUES ($1, $2, $3, $4, NULLIF($5::text, ''), false)
+`
+
+type InsertBusinessPhoneParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Source     string      `json:"source"`
+	Kind       pgtype.Text `json:"kind"`
+	Number     string      `json:"number"`
+	Normalized string      `json:"normalized"`
+}
+
+func (q *Queries) InsertBusinessPhone(ctx context.Context, arg InsertBusinessPhoneParams) error {
+	_, err := q.db.Exec(ctx, insertBusinessPhone,
+		arg.BusinessID,
+		arg.Source,
+		arg.Kind,
+		arg.Number,
+		arg.Normalized,
+	)
+	return err
+}
+
+const insertIngestedBusiness = `-- name: InsertIngestedBusiness :one
+INSERT INTO businesses (
+    tin, registered_name, trade_name, business_type, operational_status, registration_date,
+    address, contact_phone, website, data_source, source_synced_at, quality_flags, normalized_name
+) VALUES (
+    NULLIF($1::text, ''),
+    $2,
+    NULLIF($3::text, ''),
+    $4,
+    $5,
+    $6::date,
+    $7,
+    NULLIF($8::text, ''),
+    NULLIF($9::text, ''),
+    $10,
+    now(),
+    $11::jsonb,
+    $12
+)
+RETURNING id
+`
+
+type InsertIngestedBusinessParams struct {
+	Tin               string      `json:"tin"`
+	RegisteredName    string      `json:"registered_name"`
+	TradeName         string      `json:"trade_name"`
+	BusinessType      string      `json:"business_type"`
+	OperationalStatus string      `json:"operational_status"`
+	RegistrationDate  pgtype.Date `json:"registration_date"`
+	Address           string      `json:"address"`
+	ContactPhone      string      `json:"contact_phone"`
+	Website           string      `json:"website"`
+	DataSource        string      `json:"data_source"`
+	QualityFlags      []byte      `json:"quality_flags"`
+	NormalizedName    pgtype.Text `json:"normalized_name"`
+}
+
+func (q *Queries) InsertIngestedBusiness(ctx context.Context, arg InsertIngestedBusinessParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, insertIngestedBusiness,
+		arg.Tin,
+		arg.RegisteredName,
+		arg.TradeName,
+		arg.BusinessType,
+		arg.OperationalStatus,
+		arg.RegistrationDate,
+		arg.Address,
+		arg.ContactPhone,
+		arg.Website,
+		arg.DataSource,
+		arg.QualityFlags,
+		arg.NormalizedName,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertMatchCandidate = `-- name: InsertMatchCandidate :one
+INSERT INTO business_match_candidates (
+    left_source, left_key, right_source, right_key, business_id, score, features, status,
+    created_at, updated_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6::float8,
+    $7::jsonb, $8, now(), now()
+)
+RETURNING id
+`
+
+type InsertMatchCandidateParams struct {
+	LeftSource  string      `json:"left_source"`
+	LeftKey     string      `json:"left_key"`
+	RightSource pgtype.Text `json:"right_source"`
+	RightKey    pgtype.Text `json:"right_key"`
+	BusinessID  pgtype.UUID `json:"business_id"`
+	Score       float64     `json:"score"`
+	Features    []byte      `json:"features"`
+	Status      string      `json:"status"`
+}
+
+func (q *Queries) InsertMatchCandidate(ctx context.Context, arg InsertMatchCandidateParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertMatchCandidate,
+		arg.LeftSource,
+		arg.LeftKey,
+		arg.RightSource,
+		arg.RightKey,
+		arg.BusinessID,
+		arg.Score,
+		arg.Features,
+		arg.Status,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertWorkItem = `-- name: InsertWorkItem :exec
@@ -274,6 +671,58 @@ func (q *Queries) ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const listSourceRegistry = `-- name: ListSourceRegistry :many
+SELECT source, trust_rank, enabled
+FROM source_registry
+ORDER BY source
+`
+
+type ListSourceRegistryRow struct {
+	Source    string `json:"source"`
+	TrustRank int32  `json:"trust_rank"`
+	Enabled   bool   `json:"enabled"`
+}
+
+func (q *Queries) ListSourceRegistry(ctx context.Context) ([]ListSourceRegistryRow, error) {
+	rows, err := q.db.Query(ctx, listSourceRegistry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSourceRegistryRow{}
+	for rows.Next() {
+		var i ListSourceRegistryRow
+		if err := rows.Scan(&i.Source, &i.TrustRank, &i.Enabled); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockBusiness = `-- name: LockBusiness :one
+SELECT id, deleted_at, merged_into
+FROM businesses
+WHERE id = $1
+FOR UPDATE
+`
+
+type LockBusinessRow struct {
+	ID         pgtype.UUID        `json:"id"`
+	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
+	MergedInto pgtype.UUID        `json:"merged_into"`
+}
+
+func (q *Queries) LockBusiness(ctx context.Context, id pgtype.UUID) (LockBusinessRow, error) {
+	row := q.db.QueryRow(ctx, lockBusiness, id)
+	var i LockBusinessRow
+	err := row.Scan(&i.ID, &i.DeletedAt, &i.MergedInto)
+	return i, err
 }
 
 const markRun = `-- name: MarkRun :exec
@@ -461,6 +910,77 @@ func (q *Queries) SeedWork(ctx context.Context, arg SeedWorkParams) error {
 	return err
 }
 
+const selectPrimaryPhone = `-- name: SelectPrimaryPhone :one
+SELECT bp.id, bp.number, bp.source
+FROM business_phones bp
+LEFT JOIN business_sources bs
+    ON bs.business_id = bp.business_id AND bs.source = bp.source
+WHERE bp.business_id = $1
+ORDER BY (bp.source = 'owner') DESC,
+         COALESCE(bs.trust_rank_at_link, 999) ASC,
+         CASE bp.kind
+             WHEN 'mobile' THEN 0
+             WHEN 'office' THEN 1
+             WHEN 'fax' THEN 2
+             ELSE 3
+         END,
+         bp.updated_at DESC NULLS LAST,
+         bp.id
+LIMIT 1
+`
+
+type SelectPrimaryPhoneRow struct {
+	ID     pgtype.UUID `json:"id"`
+	Number string      `json:"number"`
+	Source string      `json:"source"`
+}
+
+func (q *Queries) SelectPrimaryPhone(ctx context.Context, businessID pgtype.UUID) (SelectPrimaryPhoneRow, error) {
+	row := q.db.QueryRow(ctx, selectPrimaryPhone, businessID)
+	var i SelectPrimaryPhoneRow
+	err := row.Scan(&i.ID, &i.Number, &i.Source)
+	return i, err
+}
+
+const setPrimaryPhone = `-- name: SetPrimaryPhone :exec
+UPDATE business_phones
+SET is_primary = true
+WHERE id = $1
+`
+
+func (q *Queries) SetPrimaryPhone(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, setPrimaryPhone, id)
+	return err
+}
+
+const touchBusinessSync = `-- name: TouchBusinessSync :exec
+UPDATE businesses
+SET source_synced_at = now()
+WHERE id = $1
+`
+
+func (q *Queries) TouchBusinessSync(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, touchBusinessSync, id)
+	return err
+}
+
+const touchSourceRecord = `-- name: TouchSourceRecord :exec
+UPDATE business_source_records
+SET last_seen_at = now()
+WHERE source = $1 AND kind = $2 AND external_key = $3
+`
+
+type TouchSourceRecordParams struct {
+	Source      string `json:"source"`
+	Kind        string `json:"kind"`
+	ExternalKey string `json:"external_key"`
+}
+
+func (q *Queries) TouchSourceRecord(ctx context.Context, arg TouchSourceRecordParams) error {
+	_, err := q.db.Exec(ctx, touchSourceRecord, arg.Source, arg.Kind, arg.ExternalKey)
+	return err
+}
+
 const tryAdvisoryLock = `-- name: TryAdvisoryLock :one
 SELECT pg_try_advisory_lock(hashtext('crawler:' || $1::text))::boolean AS locked
 `
@@ -470,6 +990,52 @@ func (q *Queries) TryAdvisoryLock(ctx context.Context, source string) (bool, err
 	var locked bool
 	err := row.Scan(&locked)
 	return locked, err
+}
+
+const updateBusinessContactPhone = `-- name: UpdateBusinessContactPhone :exec
+UPDATE businesses
+SET contact_phone = NULLIF($1::text, ''),
+    source_synced_at = now()
+WHERE id = $2
+`
+
+type UpdateBusinessContactPhoneParams struct {
+	ContactPhone string      `json:"contact_phone"`
+	ID           pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) UpdateBusinessContactPhone(ctx context.Context, arg UpdateBusinessContactPhoneParams) error {
+	_, err := q.db.Exec(ctx, updateBusinessContactPhone, arg.ContactPhone, arg.ID)
+	return err
+}
+
+const updateMatchCandidate = `-- name: UpdateMatchCandidate :exec
+UPDATE business_match_candidates
+SET business_id = $1,
+    score = $2::float8,
+    features = $3::jsonb,
+    status = $4,
+    updated_at = now()
+WHERE id = $5
+`
+
+type UpdateMatchCandidateParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Score      float64     `json:"score"`
+	Features   []byte      `json:"features"`
+	Status     string      `json:"status"`
+	ID         int64       `json:"id"`
+}
+
+func (q *Queries) UpdateMatchCandidate(ctx context.Context, arg UpdateMatchCandidateParams) error {
+	_, err := q.db.Exec(ctx, updateMatchCandidate,
+		arg.BusinessID,
+		arg.Score,
+		arg.Features,
+		arg.Status,
+		arg.ID,
+	)
+	return err
 }
 
 const updateRunCounters = `-- name: UpdateRunCounters :exec
@@ -510,6 +1076,124 @@ func (q *Queries) UpdateRunCounters(ctx context.Context, arg UpdateRunCountersPa
 		arg.ID,
 	)
 	return err
+}
+
+const upsertBusinessSource = `-- name: UpsertBusinessSource :exec
+INSERT INTO business_sources (
+    business_id, source, trust_rank_at_link, link_method, confidence, first_linked_at,
+    last_synced_at, status
+) VALUES (
+    $1, $2, $3, $4, $5::float8, now(), now(), 'active'
+)
+ON CONFLICT (business_id, source) DO UPDATE SET
+    trust_rank_at_link = EXCLUDED.trust_rank_at_link,
+    last_synced_at = now(),
+    status = 'active'
+`
+
+type UpsertBusinessSourceParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Source     string      `json:"source"`
+	TrustRank  int32       `json:"trust_rank"`
+	LinkMethod string      `json:"link_method"`
+	Confidence float64     `json:"confidence"`
+}
+
+func (q *Queries) UpsertBusinessSource(ctx context.Context, arg UpsertBusinessSourceParams) error {
+	_, err := q.db.Exec(ctx, upsertBusinessSource,
+		arg.BusinessID,
+		arg.Source,
+		arg.TrustRank,
+		arg.LinkMethod,
+		arg.Confidence,
+	)
+	return err
+}
+
+const upsertFieldProvenance = `-- name: UpsertFieldProvenance :exec
+INSERT INTO business_field_provenance (
+    business_id, field, source, source_record_id, value_hash, chosen_at
+) VALUES (
+    $1, $2, $3, $4, $5, now()
+)
+ON CONFLICT (business_id, field) DO UPDATE SET
+    source = EXCLUDED.source,
+    source_record_id = EXCLUDED.source_record_id,
+    value_hash = EXCLUDED.value_hash,
+    chosen_at = now()
+`
+
+type UpsertFieldProvenanceParams struct {
+	BusinessID     pgtype.UUID `json:"business_id"`
+	Field          string      `json:"field"`
+	Source         string      `json:"source"`
+	SourceRecordID pgtype.Int8 `json:"source_record_id"`
+	ValueHash      string      `json:"value_hash"`
+}
+
+func (q *Queries) UpsertFieldProvenance(ctx context.Context, arg UpsertFieldProvenanceParams) error {
+	_, err := q.db.Exec(ctx, upsertFieldProvenance,
+		arg.BusinessID,
+		arg.Field,
+		arg.Source,
+		arg.SourceRecordID,
+		arg.ValueHash,
+	)
+	return err
+}
+
+const upsertSourceRecord = `-- name: UpsertSourceRecord :one
+INSERT INTO business_source_records (
+    source, kind, external_key, tin, business_id, source_url, payload, payload_hash,
+    publish_status, first_seen_at, last_seen_at, applied_at
+) VALUES (
+    $1, $2, $3, NULLIF($4::text, '')::char(10), $5,
+    $6, $7::jsonb, $8, $9, now(), now(), now()
+)
+ON CONFLICT (source, kind, external_key) DO UPDATE SET
+    tin = EXCLUDED.tin,
+    business_id = COALESCE(EXCLUDED.business_id, business_source_records.business_id),
+    source_url = EXCLUDED.source_url,
+    payload = EXCLUDED.payload,
+    payload_hash = EXCLUDED.payload_hash,
+    publish_status = EXCLUDED.publish_status,
+    last_seen_at = now(),
+    applied_at = now()
+RETURNING id, business_id
+`
+
+type UpsertSourceRecordParams struct {
+	Source        string      `json:"source"`
+	Kind          string      `json:"kind"`
+	ExternalKey   string      `json:"external_key"`
+	Tin           string      `json:"tin"`
+	BusinessID    pgtype.UUID `json:"business_id"`
+	SourceUrl     string      `json:"source_url"`
+	Payload       []byte      `json:"payload"`
+	PayloadHash   string      `json:"payload_hash"`
+	PublishStatus string      `json:"publish_status"`
+}
+
+type UpsertSourceRecordRow struct {
+	ID         int64       `json:"id"`
+	BusinessID pgtype.UUID `json:"business_id"`
+}
+
+func (q *Queries) UpsertSourceRecord(ctx context.Context, arg UpsertSourceRecordParams) (UpsertSourceRecordRow, error) {
+	row := q.db.QueryRow(ctx, upsertSourceRecord,
+		arg.Source,
+		arg.Kind,
+		arg.ExternalKey,
+		arg.Tin,
+		arg.BusinessID,
+		arg.SourceUrl,
+		arg.Payload,
+		arg.PayloadHash,
+		arg.PublishStatus,
+	)
+	var i UpsertSourceRecordRow
+	err := row.Scan(&i.ID, &i.BusinessID)
+	return i, err
 }
 
 const usage = `-- name: Usage :one

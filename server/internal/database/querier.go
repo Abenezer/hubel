@@ -14,6 +14,7 @@ type Querier interface {
 	AddUsage(ctx context.Context, arg AddUsageParams) error
 	BulkCreateBusinesses(ctx context.Context, arg []BulkCreateBusinessesParams) (int64, error)
 	ClaimWork(ctx context.Context, runID pgtype.UUID) (ClaimWorkRow, error)
+	ClearPrimaryPhones(ctx context.Context, businessID pgtype.UUID) error
 	CompleteWorkItem(ctx context.Context, arg CompleteWorkItemParams) (pgtype.Text, error)
 	CountBusinesses(ctx context.Context, arg CountBusinessesParams) (int64, error)
 	CreateBusiness(ctx context.Context, arg CreateBusinessParams) (Business, error)
@@ -21,12 +22,17 @@ type Querier interface {
 	CreateMembershipClaim(ctx context.Context, arg CreateMembershipClaimParams) (MembershipClaim, error)
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateRun(ctx context.Context, arg CreateRunParams) (CreateRunRow, error)
+	DeleteBusinessCategoriesBySource(ctx context.Context, arg DeleteBusinessCategoriesBySourceParams) error
+	DeleteBusinessPhonesBySource(ctx context.Context, arg DeleteBusinessPhonesBySourceParams) error
 	DeleteMembership(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipClaim(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
 	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
+	FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error)
+	FindMatchCandidates(ctx context.Context, arg FindMatchCandidatesParams) ([]FindMatchCandidatesRow, error)
 	GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business, error)
 	GetBusinessByTIN(ctx context.Context, tin pgtype.Text) (Business, error)
+	GetMatchCandidate(ctx context.Context, arg GetMatchCandidateParams) (GetMatchCandidateRow, error)
 	GetMembershipByBusinessAndUser(ctx context.Context, arg GetMembershipByBusinessAndUserParams) (Membership, error)
 	GetMembershipByID(ctx context.Context, id pgtype.UUID) (Membership, error)
 	GetMembershipClaimByBusinessID(ctx context.Context, businessID pgtype.UUID) (MembershipClaim, error)
@@ -38,12 +44,19 @@ type Querier interface {
 	GetMembershipsByUser(ctx context.Context, userID string) ([]Membership, error)
 	GetProfileByBusinessID(ctx context.Context, businessID pgtype.UUID) (Profile, error)
 	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
+	GetSourceRecord(ctx context.Context, arg GetSourceRecordParams) (GetSourceRecordRow, error)
 	HasRunning(ctx context.Context, runID pgtype.UUID) (bool, error)
 	Heartbeat(ctx context.Context, id pgtype.UUID) error
 	IncompleteRun(ctx context.Context, source string) (IncompleteRunRow, error)
+	InsertBusinessCategory(ctx context.Context, arg InsertBusinessCategoryParams) error
+	InsertBusinessPhone(ctx context.Context, arg InsertBusinessPhoneParams) error
+	InsertIngestedBusiness(ctx context.Context, arg InsertIngestedBusinessParams) (pgtype.UUID, error)
+	InsertMatchCandidate(ctx context.Context, arg InsertMatchCandidateParams) (int64, error)
 	InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) error
 	ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListBusinessSourcesRow, error)
 	ListBusinesses(ctx context.Context, arg ListBusinessesParams) ([]Business, error)
+	ListSourceRegistry(ctx context.Context) ([]ListSourceRegistryRow, error)
+	LockBusiness(ctx context.Context, id pgtype.UUID) (LockBusinessRow, error)
 	MarkRun(ctx context.Context, arg MarkRunParams) error
 	ReclaimStale(ctx context.Context, arg ReclaimStaleParams) (int64, error)
 	ReleaseAdvisoryLock(ctx context.Context, source string) (bool, error)
@@ -53,15 +66,24 @@ type Querier interface {
 	RevokeMembershipClaim(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)
 	RunCounters(ctx context.Context, id pgtype.UUID) (RunCountersRow, error)
 	SeedWork(ctx context.Context, arg SeedWorkParams) error
+	SelectPrimaryPhone(ctx context.Context, businessID pgtype.UUID) (SelectPrimaryPhoneRow, error)
+	SetPrimaryPhone(ctx context.Context, id pgtype.UUID) error
 	SoftDeleteBusiness(ctx context.Context, id pgtype.UUID) error
+	TouchBusinessSync(ctx context.Context, id pgtype.UUID) error
+	TouchSourceRecord(ctx context.Context, arg TouchSourceRecordParams) error
 	TryAdvisoryLock(ctx context.Context, source string) (bool, error)
 	UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) (Business, error)
+	UpdateBusinessContactPhone(ctx context.Context, arg UpdateBusinessContactPhoneParams) error
+	UpdateMatchCandidate(ctx context.Context, arg UpdateMatchCandidateParams) error
 	UpdateMembershipClaimStatus(ctx context.Context, arg UpdateMembershipClaimStatusParams) (MembershipClaim, error)
 	UpdateMembershipRole(ctx context.Context, arg UpdateMembershipRoleParams) (Membership, error)
 	UpdateProfileCompletion(ctx context.Context, arg UpdateProfileCompletionParams) (Profile, error)
 	UpdateProfilePublishStatus(ctx context.Context, arg UpdateProfilePublishStatusParams) (Profile, error)
 	UpdateRunCounters(ctx context.Context, arg UpdateRunCountersParams) error
+	UpsertBusinessSource(ctx context.Context, arg UpsertBusinessSourceParams) error
+	UpsertFieldProvenance(ctx context.Context, arg UpsertFieldProvenanceParams) error
 	UpsertProfile(ctx context.Context, arg UpsertProfileParams) (Profile, error)
+	UpsertSourceRecord(ctx context.Context, arg UpsertSourceRecordParams) (UpsertSourceRecordRow, error)
 	Usage(ctx context.Context, arg UsageParams) (int64, error)
 }
 
