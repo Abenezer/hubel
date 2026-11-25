@@ -89,10 +89,11 @@ const (
 // cliRuntime is everything a command needs after configuration and the pool
 // are available.
 type cliRuntime struct {
-	Sources   map[string]ingest.Source
-	Deps      ingest.Deps
-	LatestRun func(ctx context.Context, source string) (*ingest.Run, error)
-	Reindex   func(ctx context.Context, source string, limit int) (int, error)
+	Sources      map[string]ingest.Source
+	Deps         ingest.Deps
+	DepsBySource map[string]ingest.Deps
+	LatestRun    func(ctx context.Context, source string) (*ingest.Run, error)
+	Reindex      func(ctx context.Context, source string, limit int) (int, error)
 }
 
 func main() {
@@ -154,7 +155,7 @@ func run(args []string, deps cliDeps) error {
 	case "survey":
 		return cmdSurvey(ctx, rest, deps)
 	case "revalidate":
-		return usagef("revalidate is reserved for the etrade source")
+		return cmdRevalidate(ctx, rest, deps)
 	default:
 		return usagef("unknown command %q", command)
 	}
@@ -349,7 +350,93 @@ func newRuntime(
 			"addisbiz": pagecrawl.New(addisbiz.New(), store, opts),
 		}
 	}
+
+	if store != nil {
+		portalCfg := etradePortalConfig(cfg)
+
+		var etradeFetcher ingest.Fetcher
+		var etradePortal etrade.Portal
+		if needs.has(needFetcher) {
+			fetcher := etrade.NewFetcher(portalCfg)
+			etradeFetcher = fetcher
+			etradePortal = etrade.NewPortal(fetcher, portalCfg)
+		}
+
+		var etradePublisher ingest.Publisher
+		if needs.has(needPublisher) {
+			p, err := publish.New(ctx, pool, publish.Config{
+				Source:           "etrade",
+				AutoLink:         cfg.MatchAutoLink,
+				Review:           cfg.MatchReview,
+				RejectMemoryDays: cfg.MatchRejectMemoryDays,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("build etrade publisher: %w", err)
+			}
+			etradePublisher = p
+		}
+
+		var etradeIndexer ingest.Indexer
+		if needs.has(needIndexer) {
+			etradeIndexer = &Indexer{
+				Source:   "etrade",
+				Repo:     repo,
+				Searcher: searcher,
+				Store:    store,
+			}
+		}
+
+		etradeStore := etrade.NewPostgresStore(pool, store)
+		rt.DepsBySource = map[string]ingest.Deps{
+			"addisbiz": rt.Deps,
+			"etrade": {
+				Fetch:   etradeFetcher,
+				Publish: etradePublisher,
+				Store:   store,
+				Indexer: etradeIndexer,
+				Log:     logger,
+				Config: ingest.Config{
+					Source:                "etrade",
+					ContactURL:            cfg.CrawlerContactURL,
+					MinInterval:           cfg.EtradeMinInterval,
+					MaxConcurrency:        cfg.EtradeMaxConcurrency,
+					HTTPTimeout:           cfg.EtradeTimeout,
+					MaxAttempts:           cfg.CrawlerMaxAttempts,
+					DailyRequestBudget:    cfg.EtradeDailyRequestBudget,
+					Enabled:               cfg.CrawlerEnabled,
+					SearchEnabled:         cfg.CrawlerSearchEnabled,
+					MatchAutoLink:         cfg.MatchAutoLink,
+					MatchReview:           cfg.MatchReview,
+					MatchRejectMemoryDays: cfg.MatchRejectMemoryDays,
+				},
+			},
+		}
+
+		if needs.has(needSources) {
+			rt.Sources["etrade"] = etrade.NewSource(etrade.SourceConfig{
+				Portal:    etradePortal,
+				Store:     etradeStore,
+				Publisher: etradePublisher,
+				Indexer:   etradeIndexer,
+				Worker:    etradeWorkerConfig(cfg),
+				Log:       logger,
+			})
+		}
+	}
 	return rt, nil
+}
+
+// etradeWorkerConfig maps the etrade source overrides into the worker policy.
+func etradeWorkerConfig(cfg *config.Config) etrade.WorkerConfig {
+	return etrade.WorkerConfig{
+		Enabled:         cfg.CrawlerEnabled,
+		Budget:          cfg.EtradeDailyRequestBudget,
+		PriorityReserve: int64(cfg.EtradePriorityReserve),
+		StopAfterAbsent: cfg.EtradeStopAfterAbsent,
+		RecheckFetched:  time.Duration(cfg.RecheckFetchedDays) * 24 * time.Hour,
+		RecheckAbsent:   time.Duration(cfg.RecheckAbsentDays) * 24 * time.Hour,
+		ClaimedRecheck:  time.Duration(cfg.ClaimedRecheckDays) * 24 * time.Hour,
+	}
 }
 
 func userAgent(contactURL string) string {
@@ -449,6 +536,44 @@ func etradePortalConfig(cfg *config.Config) etrade.PortalConfig {
 	}
 }
 
+// cmdRevalidate enqueues every probe whose next_attempt_at is due. It is the
+// nightly gap-filler; `run` also picks these jobs up.
+func cmdRevalidate(ctx context.Context, args []string, deps cliDeps) error {
+	fs := newFlagSet("revalidate", deps)
+	source := fs.String("source", "", "source registry name")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if *source != "etrade" {
+		return usagef("revalidate: --source must be etrade")
+	}
+
+	cfg, err := loadConfig(deps)
+	if err != nil {
+		return err
+	}
+	if deps.OpenDB == nil {
+		return errors.New("crawler: OpenDB is not configured")
+	}
+	pool, err := deps.OpenDB(cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer pool.Close()
+
+	if err := database.RunMigrations(pool); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+
+	store := etrade.NewPostgresStore(pool, ingeststore.New(pool))
+	enqueued, err := store.EnqueueDueTINs(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(deps.Out, "enqueued %d due TIN(s) for source etrade\n", enqueued)
+	return err
+}
+
 func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 	fs := newFlagSet("run", deps)
 	source := fs.String("source", "", "source registry name")
@@ -474,8 +599,8 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(cfg.CrawlerContactURL) == "" {
-		return usagef("run: CRAWLER_CONTACT_URL is required")
+	if *source == "addisbiz" && strings.TrimSpace(cfg.CrawlerContactURL) == "" {
+		return usagef("run: CRAWLER_CONTACT_URL is required for addisbiz")
 	}
 
 	opts := pagecrawl.Options{
@@ -510,5 +635,10 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	return src.Run(ctx, rt.Deps)
+
+	runDeps := rt.Deps
+	if perSource, ok := rt.DepsBySource[*source]; ok {
+		runDeps = perSource
+	}
+	return src.Run(ctx, runDeps)
 }

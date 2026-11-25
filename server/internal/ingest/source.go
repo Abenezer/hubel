@@ -26,6 +26,18 @@ type Reporter interface {
 	Status(ctx context.Context, runID uuid.UUID) (any, error)
 }
 
+// SourceReporter is an optional capability for sources whose status is not a
+// crawl_runs row. The CLI asks for it before resolving a run id.
+type SourceReporter interface {
+	SourceStatus(ctx context.Context) (any, error)
+}
+
+// SourceRetrier is an optional capability for requeueing source-local work
+// without a crawl run. The CLI asks for it before resolving a run id.
+type SourceRetrier interface {
+	SourceRetry(ctx context.Context) (int64, error)
+}
+
 // Retryer is an optional Source capability: the source can requeue the failed
 // work items of one of its runs. The CLI branches on this capability and never
 // special-cases a source name.

@@ -43,6 +43,19 @@ func cmdStatus(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
+
+	// Sources with local state (probes/ranges) report without a crawl run.
+	if sourceReporter, ok := src.(ingest.SourceReporter); ok {
+		status, err := sourceReporter.SourceStatus(ctx)
+		if err != nil {
+			return fmt.Errorf("status for source %s: %w", *source, err)
+		}
+		if *jsonOut {
+			return writeJSON(deps.Out, status)
+		}
+		return writeStatusText(deps.Out, status)
+	}
+
 	reporter, ok := src.(ingest.Reporter)
 	if !ok {
 		return usagef("source %q does not support status", *source)
@@ -91,6 +104,16 @@ func cmdRetry(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
+
+	if sourceRetrier, ok := src.(ingest.SourceRetrier); ok {
+		requeued, err := sourceRetrier.SourceRetry(ctx)
+		if err != nil {
+			return fmt.Errorf("retry source %s: %w", *source, err)
+		}
+		_, err = fmt.Fprintf(deps.Out, "requeued %d due TIN(s) for source %s\n", requeued, *source)
+		return err
+	}
+
 	retryer, ok := src.(ingest.Retryer)
 	if !ok {
 		return usagef("source %q does not support retry", *source)

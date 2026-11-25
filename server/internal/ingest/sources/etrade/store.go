@@ -347,6 +347,22 @@ func (s *PostgresStore) NextRange(ctx context.Context) (*Range, error) {
 	}, nil
 }
 
+// CompleteRange marks a range done without consuming a probe (the cursor is
+// past the range end or the TIN space overflowed).
+func (s *PostgresStore) CompleteRange(ctx context.Context, r *Range) error {
+	if err := s.q.UpdateRange(ctx, database.UpdateRangeParams{
+		LastTin:           r.EndTIN,
+		ConsecutiveAbsent: int32(r.ConsecutiveAbsent),
+		ProbeIncrement:    0,
+		HitIncrement:      0,
+		Status:            "done",
+		ID:                toPGUUID(r.ID),
+	}); err != nil {
+		return fmt.Errorf("etrade: complete range %s: %w", r.Name, err)
+	}
+	return nil
+}
+
 func (s *PostgresStore) Heartbeat(ctx context.Context, mode, currentTIN, note string) error {
 	if err := s.q.UpdateEtradeState(ctx, database.UpdateEtradeStateParams{
 		Mode:       toPGText(mode),
