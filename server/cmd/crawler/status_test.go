@@ -294,6 +294,20 @@ func TestStatusReporterErrorIsRuntimeError(t *testing.T) {
 	assert.Contains(t, err.Error(), "database down")
 }
 
+func TestRetryCompletedRunIsUsageError(t *testing.T) {
+	runID := uuid.New()
+	notRetryable := fmt.Errorf("run is completed: %w", ingest.ErrRunNotRetryable)
+	src := &fakeSource{name: "addisbiz", retryErr: notRetryable}
+	rt := &cliRuntime{Sources: map[string]ingest.Source{"addisbiz": src}}
+	deps, _ := testCLIDeps(t, testConfig(), rt)
+
+	err := run([]string{"retry", "--source", "addisbiz", "--run", runID.String()}, deps)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errUsage, "a completed run cannot be reopened")
+	assert.Contains(t, err.Error(), "completed")
+}
+
 func TestForeignRunIsUsageError(t *testing.T) {
 	runID := uuid.New()
 	mismatch := fmt.Errorf("run belongs to etrade: %w", ingest.ErrRunSourceMismatch)

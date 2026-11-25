@@ -102,7 +102,7 @@ func cmdRetry(ctx context.Context, args []string, deps cliDeps) error {
 	}
 	reset, err := retryer.Retry(ctx, runID)
 	if err != nil {
-		if errors.Is(err, ingest.ErrRunSourceMismatch) {
+		if errors.Is(err, ingest.ErrRunSourceMismatch) || errors.Is(err, ingest.ErrRunNotRetryable) {
 			return usagef("%v", err)
 		}
 		return fmt.Errorf("retry run %s: %w", runID, err)

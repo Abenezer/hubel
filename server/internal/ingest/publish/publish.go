@@ -277,7 +277,7 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx 
 	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
+	if err := p.store.replacePhones(ctx, q, tx, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	// Authority is the only writer of canonical values.
@@ -285,10 +285,21 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx 
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}
+	if err := p.clearWithdrawnWebsite(ctx, tx, businessID, rec); err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.refreshQualityFlags(ctx, tx, businessID, rec); err != nil {
+		return ingest.PublishResult{}, err
+	}
 	// The skeleton row also carried origin metadata. AddisBiz's §10.8 mapping
 	// authors its directory defaults; etrade placeholders stay unattributed so
-	// a later republish can still promote the real values.
-	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, flags, p.cfg.Source == "addisbiz"); err != nil {
+	// a later republish can still promote the real values. Provenance hashes
+	// the final flags, not the pre-recompute skeleton flags.
+	state, err := q.GetBusinessQualityState(ctx, toPgUUID(businessID))
+	if err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, state.QualityFlags, p.cfg.Source == "addisbiz"); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
@@ -325,11 +336,17 @@ func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, tx pg
 	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
+	if err := p.store.replacePhones(ctx, q, tx, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID, false)
 	if err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.clearWithdrawnWebsite(ctx, tx, businessID, rec); err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.refreshQualityFlags(ctx, tx, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.touchBusinessSync(ctx, q, businessID); err != nil {
@@ -353,11 +370,17 @@ func (p *Publisher) republish(ctx context.Context, q *database.Queries, tx pgx.T
 	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.replacePhones(ctx, q, businessID, recordID, rec.Phones); err != nil {
+	if err := p.store.replacePhones(ctx, q, tx, businessID, recordID, rec.Phones); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	conflicts, err := p.applyFields(ctx, tx, businessID, rec, recordID, false)
 	if err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.clearWithdrawnWebsite(ctx, tx, businessID, rec); err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.refreshQualityFlags(ctx, tx, businessID, rec); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.touchBusinessSync(ctx, q, businessID); err != nil {

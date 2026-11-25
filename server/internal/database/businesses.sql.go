@@ -250,6 +250,22 @@ func (q *Queries) ListBusinesses(ctx context.Context, arg ListBusinessesParams) 
 	return items, nil
 }
 
+const setBusinessNormalizedName = `-- name: SetBusinessNormalizedName :exec
+UPDATE businesses
+SET normalized_name = NULLIF($1::text, '')
+WHERE id = $2
+`
+
+type SetBusinessNormalizedNameParams struct {
+	NormalizedName string      `json:"normalized_name"`
+	ID             pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) SetBusinessNormalizedName(ctx context.Context, arg SetBusinessNormalizedNameParams) error {
+	_, err := q.db.Exec(ctx, setBusinessNormalizedName, arg.NormalizedName, arg.ID)
+	return err
+}
+
 const softDeleteBusiness = `-- name: SoftDeleteBusiness :exec
 UPDATE businesses
 SET deleted_at = NOW(), updated_at = NOW()

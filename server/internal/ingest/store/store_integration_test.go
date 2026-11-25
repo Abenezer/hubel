@@ -486,6 +486,36 @@ func TestUsageIsPerDayPerSource(t *testing.T) {
 	assert.Equal(t, map[string]int64{"pages": 7, "details": 1}, details, "details JSONB is merged")
 }
 
+func TestMarkIndexedClampsToAppliedAt(t *testing.T) {
+	st := setupStore(t)
+	ctx := context.Background()
+
+	var businessID uuid.UUID
+	require.NoError(t, testPool.QueryRow(ctx, `
+		INSERT INTO businesses (registered_name, business_type, operational_status, address)
+		VALUES ('INDEX CLAMP', 'other', 'unknown', 'Addis Ababa')
+		RETURNING id`).Scan(&businessID))
+
+	future := time.Now().UTC().Add(2 * time.Hour)
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO business_source_records (
+			source, kind, external_key, business_id, source_url, payload, payload_hash,
+			publish_status, first_seen_at, last_seen_at, applied_at
+		) VALUES ('addisbiz', 'listing', 'clamp-1', $1, 'https://example.test/clamp-1',
+			'{}'::jsonb, 'seed', 'updated', now(), now(), $2)
+	`, businessID, future)
+	require.NoError(t, err)
+
+	require.NoError(t, st.MarkIndexed(ctx, "addisbiz", []uuid.UUID{businessID}))
+
+	var indexedAt time.Time
+	require.NoError(t, testPool.QueryRow(ctx, `
+		SELECT indexed_at FROM business_source_records
+		WHERE source = 'addisbiz' AND external_key = 'clamp-1'`).Scan(&indexedAt))
+	assert.False(t, indexedAt.Before(future.Add(-time.Second)),
+		"indexed_at must not be stamped before a skewed applied_at, or the row scans as stale forever")
+}
+
 func TestCreateRunEnforcesSingleIncompleteRun(t *testing.T) {
 	st := setupStore(t)
 	ctx := context.Background()
@@ -509,13 +539,20 @@ func TestCreateRunEnforcesSingleIncompleteRun(t *testing.T) {
 	next := mustCreateRun(t, st, "addisbiz")
 	require.NoError(t, st.MarkRun(ctx, next.ID, "paused"))
 
-	resumed, err := st.ResumeRun(ctx, next.ID)
+	_, err = st.ResumeRun(ctx, "etrade", next.ID)
+	require.Error(t, err, "the source predicate must reject a foreign resume")
+	var stillPaused string
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT status FROM crawl_runs WHERE id = $1`, next.ID).Scan(&stillPaused))
+	assert.Equal(t, "paused", stillPaused, "a refused resume must not mutate the run")
+
+	resumed, err := st.ResumeRun(ctx, "addisbiz", next.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "running", resumed.Status)
 	assert.NoError(t, st.Heartbeat(ctx, next.ID))
 
 	require.NoError(t, st.MarkRun(ctx, next.ID, "failed"))
-	_, err = st.ResumeRun(ctx, next.ID)
+	_, err = st.ResumeRun(ctx, "addisbiz", next.ID)
 	require.Error(t, err, "terminal runs cannot be resumed")
 
 	_, err = st.ResetFailed(ctx, "addisbiz", next.ID)

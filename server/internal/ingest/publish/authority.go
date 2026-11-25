@@ -3,6 +3,7 @@ package publish
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -345,6 +346,107 @@ func loadProvenance(ctx context.Context, tx pgx.Tx, businessID uuid.UUID) (map[s
 		return nil, fmt.Errorf("publish: read provenance for %s: %w", businessID, err)
 	}
 	return out, nil
+}
+
+// clearWithdrawnWebsite removes a website this source previously owned when a
+// later payload no longer carries one. A website owned by another source is
+// left alone: only the source that set a field may withdraw it.
+func (p *Publisher) clearWithdrawnWebsite(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, rec *ingest.Record) error {
+	if validWebsite(rec.Website) != "" {
+		return nil
+	}
+
+	q := p.queries.WithTx(tx)
+	source, err := q.GetFieldProvenanceSource(ctx, database.GetFieldProvenanceSourceParams{
+		BusinessID: toPgUUID(businessID),
+		Field:      "website",
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("publish: read website provenance for %s: %w", businessID, err)
+	}
+	if source != p.cfg.Source {
+		return nil
+	}
+
+	if err := q.ClearBusinessWebsite(ctx, toPgUUID(businessID)); err != nil {
+		return fmt.Errorf("publish: clear withdrawn website for %s: %w", businessID, err)
+	}
+	if err := q.DeleteFieldProvenance(ctx, database.DeleteFieldProvenanceParams{
+		BusinessID: toPgUUID(businessID),
+		Field:      "website",
+	}); err != nil {
+		return fmt.Errorf("publish: clear website provenance for %s: %w", businessID, err)
+	}
+	return nil
+}
+
+// refreshQualityFlags derives the gap flags from the committed business state
+// after every publish. Unrelated flags are preserved, record flags are merged
+// in, and each derived flag is present only while its gap is real: a directory
+// row enriched with a TIN loses missing_tin, and a row linked by etrade loses
+// unverified_directory.
+func (p *Publisher) refreshQualityFlags(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, rec *ingest.Record) error {
+	q := p.queries.WithTx(tx)
+	state, err := q.GetBusinessQualityState(ctx, toPgUUID(businessID))
+	if err != nil {
+		return fmt.Errorf("publish: read quality state for %s: %w", businessID, err)
+	}
+
+	flags := make(map[string]any)
+	if len(state.QualityFlags) > 0 {
+		if err := json.Unmarshal(state.QualityFlags, &flags); err != nil {
+			return fmt.Errorf("publish: decode quality flags for %s: %w", businessID, err)
+		}
+	}
+	if flags == nil {
+		flags = make(map[string]any)
+	}
+	for _, flag := range rec.Flags {
+		if flag = strings.TrimSpace(flag); flag != "" {
+			flags[flag] = true
+		}
+	}
+
+	phones, err := q.CountBusinessPhones(ctx, toPgUUID(businessID))
+	if err != nil {
+		return fmt.Errorf("publish: count phones for %s: %w", businessID, err)
+	}
+	hasEtrade, err := q.HasBusinessSource(ctx, database.HasBusinessSourceParams{
+		BusinessID: toPgUUID(businessID),
+		Source:     "etrade",
+	})
+	if err != nil {
+		return fmt.Errorf("publish: read etrade link for %s: %w", businessID, err)
+	}
+
+	setQualityFlag(flags, "missing_tin", !state.Tin.Valid || strings.TrimSpace(state.Tin.String) == "")
+	setQualityFlag(flags, "missing_phone", phones == 0)
+	setQualityFlag(flags, "missing_address", strings.TrimSpace(state.Address) == "")
+	setQualityFlag(flags, "missing_website", strings.TrimSpace(state.Website) == "")
+	setQualityFlag(flags, "unverified_directory", state.DataSource == "addisbiz" && !hasEtrade)
+
+	payload, err := json.Marshal(flags)
+	if err != nil {
+		return fmt.Errorf("publish: encode quality flags for %s: %w", businessID, err)
+	}
+	if err := q.UpdateBusinessQualityFlags(ctx, database.UpdateBusinessQualityFlagsParams{
+		ID:           toPgUUID(businessID),
+		QualityFlags: payload,
+	}); err != nil {
+		return fmt.Errorf("publish: update quality flags for %s: %w", businessID, err)
+	}
+	return nil
+}
+
+func setQualityFlag(flags map[string]any, name string, present bool) {
+	if present {
+		flags[name] = true
+		return
+	}
+	delete(flags, name)
 }
 
 func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, candidateValue, candidateSource string, candidateRecord pgtype.Int8, chosenValue, chosenSource, rule string) error {

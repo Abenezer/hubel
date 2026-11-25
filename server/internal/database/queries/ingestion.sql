@@ -60,7 +60,7 @@ UPDATE crawl_runs
 SET status = 'running',
     finished_at = NULL,
     last_heartbeat_at = now()
-WHERE id = @id AND status IN ('running', 'paused')
+WHERE id = @id AND source = @source AND status IN ('running', 'paused')
 RETURNING id, source, status;
 
 -- name: GetRun :one
@@ -467,6 +467,85 @@ SET contact_phone = NULLIF(@contact_phone::text, ''),
     source_synced_at = now()
 WHERE id = @id;
 
+-- name: ClearBusinessContactPhone :exec
+UPDATE businesses
+SET contact_phone = NULL,
+    source_synced_at = now()
+WHERE id = @id;
+
+-- name: GetContactPhoneForPreservation :one
+SELECT COALESCE(b.contact_phone::text, '')::text AS contact_phone,
+       EXISTS (
+           SELECT 1 FROM memberships m
+           WHERE m.business_id = b.id AND m.role = 'owner'
+       )::boolean AS has_owner
+FROM businesses b
+WHERE b.id = @id;
+
+-- name: InsertLegacyBusinessPhone :execrows
+INSERT INTO business_phones (
+    business_id, source, kind, number, normalized, is_primary
+)
+SELECT b.id,
+       @source,
+       'other',
+       @number,
+       @normalized,
+       NOT EXISTS (
+           SELECT 1 FROM business_phones p
+           WHERE p.business_id = b.id AND p.is_primary
+       )
+FROM businesses b
+WHERE b.id = @business_id
+  AND @normalized::text <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM business_phones p
+      WHERE p.business_id = b.id
+        AND right(regexp_replace(COALESCE(p.normalized, ''), '\D', '', 'g'), 9)
+            = right(@normalized::text, 9)
+  )
+ON CONFLICT DO NOTHING;
+
+-- name: UpsertOwnerClaimSource :exec
+INSERT INTO business_sources (
+    business_id, source, trust_rank_at_link, link_method, confidence,
+    first_linked_at, last_synced_at, status
+)
+SELECT @business_id, sr.source, sr.trust_rank, 'claim', NULL, now(), now(), 'active'
+FROM source_registry sr
+WHERE sr.source = 'owner'
+ON CONFLICT (business_id, source) DO UPDATE SET
+    trust_rank_at_link = EXCLUDED.trust_rank_at_link,
+    link_method = EXCLUDED.link_method,
+    last_synced_at = now(),
+    status = 'active';
+
+-- name: EnsureOwnerPhone :exec
+INSERT INTO business_phones (
+    business_id, source, kind, number, normalized, is_primary
+)
+SELECT b.id,
+       'owner',
+       'other',
+       btrim(b.contact_phone),
+       regexp_replace(b.contact_phone, '\D', '', 'g'),
+       NOT EXISTS (
+           SELECT 1 FROM business_phones p
+           WHERE p.business_id = b.id AND p.is_primary
+       )
+FROM businesses b
+WHERE b.id = @business_id
+  AND b.contact_phone IS NOT NULL
+  AND btrim(b.contact_phone) <> ''
+  AND regexp_replace(b.contact_phone, '\D', '', 'g') <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM business_phones p
+      WHERE p.business_id = b.id
+        AND p.source = 'owner'
+        AND p.normalized = regexp_replace(b.contact_phone, '\D', '', 'g')
+  )
+ON CONFLICT DO NOTHING;
+
 -- name: TouchBusinessSync :exec
 UPDATE businesses
 SET source_synced_at = now()
@@ -528,6 +607,46 @@ ON CONFLICT (business_id, source) DO UPDATE SET
     trust_rank_at_link = EXCLUDED.trust_rank_at_link,
     last_synced_at = now(),
     status = 'active';
+
+-- name: GetBusinessQualityState :one
+SELECT tin,
+       address,
+       COALESCE(website, '')::text AS website,
+       data_source,
+       quality_flags
+FROM businesses
+WHERE id = @id;
+
+-- name: CountBusinessPhones :one
+SELECT count(*)::bigint AS phones
+FROM business_phones
+WHERE business_id = @business_id;
+
+-- name: HasBusinessSource :one
+SELECT EXISTS (
+    SELECT 1 FROM business_sources
+    WHERE business_id = @business_id AND source = @source
+)::boolean AS linked;
+
+-- name: UpdateBusinessQualityFlags :exec
+UPDATE businesses
+SET quality_flags = @quality_flags::jsonb
+WHERE id = @id;
+
+-- name: GetFieldProvenanceSource :one
+SELECT source
+FROM business_field_provenance
+WHERE business_id = @business_id AND field = @field;
+
+-- name: DeleteFieldProvenance :exec
+DELETE FROM business_field_provenance
+WHERE business_id = @business_id AND field = @field;
+
+-- name: ClearBusinessWebsite :exec
+UPDATE businesses
+SET website = NULL,
+    source_synced_at = now()
+WHERE id = @id;
 
 -- name: UpsertFieldProvenance :exec
 INSERT INTO business_field_provenance (

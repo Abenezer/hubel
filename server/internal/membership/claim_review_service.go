@@ -11,14 +11,22 @@ import (
 type ClaimReviewService struct {
 	claimsRepo      ClaimsRepository
 	membershipsRepo MembershipsRepository
+	claimApprover   ClaimApprover
 }
 
-// NewClaimReviewService creates a new claim review service
-func NewClaimReviewService(claimsRepo ClaimsRepository, membershipsRepo MembershipsRepository) *ClaimReviewService {
-	return &ClaimReviewService{
+// NewClaimReviewService creates a new claim review service. The optional
+// approver owns the transactional approval writes, including the owner source
+// and phone rows; without one the service keeps its legacy membership-only
+// path for callers that have no shared-spine storage.
+func NewClaimReviewService(claimsRepo ClaimsRepository, membershipsRepo MembershipsRepository, approvers ...ClaimApprover) *ClaimReviewService {
+	service := &ClaimReviewService{
 		claimsRepo:      claimsRepo,
 		membershipsRepo: membershipsRepo,
 	}
+	if len(approvers) > 0 {
+		service.claimApprover = approvers[0]
+	}
+	return service
 }
 
 // ReviewClaimRequest represents a request to review a claim
@@ -55,6 +63,15 @@ func (s *ClaimReviewService) ReviewClaim(ctx context.Context, req *ReviewClaimRe
 	case "approve":
 		newStatus = "approved"
 
+		if s.claimApprover != nil {
+			// Membership, claim status, owner source, and owner phone commit
+			// together so an approved claim is always visible to ingestion.
+			if err := s.claimApprover.ApproveClaim(ctx, claim, req.ReviewedByUserID); err != nil {
+				return nil, err
+			}
+			break
+		}
+
 		// Create membership for the requester
 		membership := &Membership{
 			BusinessID: claim.BusinessID,
@@ -75,10 +92,12 @@ func (s *ClaimReviewService) ReviewClaim(ctx context.Context, req *ReviewClaimRe
 		return nil, ErrInvalidDecision
 	}
 
-	// Update claim status
-	err = s.claimsRepo.UpdateStatus(ctx, req.ClaimID, newStatus, &req.ReviewedByUserID, rejectionReason)
-	if err != nil {
-		return nil, err
+	if s.claimApprover == nil || req.Decision != "approve" {
+		// Update claim status
+		err = s.claimsRepo.UpdateStatus(ctx, req.ClaimID, newStatus, &req.ReviewedByUserID, rejectionReason)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Get updated claim

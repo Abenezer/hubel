@@ -177,9 +177,13 @@ func (s *Postgres) GetRun(ctx context.Context, runID uuid.UUID) (ingest.Run, err
 	return runFromRow(row.ID, row.Source, row.Status), nil
 }
 
-// ResumeRun marks an incomplete run as running again.
-func (s *Postgres) ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error) {
-	row, err := s.queries.ResumeRun(ctx, toUUID(runID))
+// ResumeRun marks an incomplete run of the given source as running again. The
+// source predicate keeps a foreign run's status and finished_at untouched.
+func (s *Postgres) ResumeRun(ctx context.Context, source string, runID uuid.UUID) (ingest.Run, error) {
+	row, err := s.queries.ResumeRun(ctx, database.ResumeRunParams{
+		ID:     toUUID(runID),
+		Source: source,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ingest.Run{}, fmt.Errorf("resume run %s: run is missing or not resumable", runID)

@@ -232,7 +232,7 @@ func (s *Postgres) MarkIndexed(ctx context.Context, source string, businessIDs [
 	}
 	_, err := s.pool.Exec(ctx, `
 		UPDATE business_source_records
-		SET indexed_at = now()
+		SET indexed_at = GREATEST(now(), COALESCE(applied_at, now()))
 		WHERE source = $1 AND business_id = ANY($2::uuid[])
 	`, source, ids)
 	if err != nil {

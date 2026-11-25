@@ -192,7 +192,17 @@ func (s store) upsertBusinessSource(ctx context.Context, q *database.Queries, bu
 // writes businesses.contact_phone it records provenance for that field using
 // the primary phone's owning source; a source that does not own the primary
 // phone has no source record to point at, so source_record_id is NULL.
-func (s store) replacePhones(ctx context.Context, q *database.Queries, businessID uuid.UUID, sourceRecordID int64, phones []ingest.Phone) error {
+//
+// A legacy contact_phone with no business_phones row is preserved before the
+// source delete, so a directory refresh can never erase the only copy of a
+// manual or owner number. When the recomputed display number differs from that
+// preserved value, the loss is recorded as an open legacy_phone conflict.
+func (s store) replacePhones(ctx context.Context, q *database.Queries, tx pgx.Tx, businessID uuid.UUID, sourceRecordID int64, phones []ingest.Phone) error {
+	legacyPhone, legacySource, err := s.preserveLegacyContactPhone(ctx, q, businessID)
+	if err != nil {
+		return err
+	}
+
 	if err := q.DeleteBusinessPhonesBySource(ctx, database.DeleteBusinessPhonesBySourceParams{
 		BusinessID: toPgUUID(businessID),
 		Source:     s.source,
@@ -248,8 +258,19 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 	primary, err := q.SelectPrimaryPhone(ctx, toPgUUID(businessID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// No phone rows at all. Leave any legacy contact_phone in place
-			// rather than erasing a manually entered value.
+			// No phone rows remain. The display number is derived, so a stale
+			// value must not survive its last source row. Legacy numbers are
+			// preserved above, so this path means the business truly has no
+			// phone left.
+			if err := q.ClearBusinessContactPhone(ctx, toPgUUID(businessID)); err != nil {
+				return fmt.Errorf("publish: clear contact phone for %s: %w", businessID, err)
+			}
+			if err := q.DeleteFieldProvenance(ctx, database.DeleteFieldProvenanceParams{
+				BusinessID: toPgUUID(businessID),
+				Field:      "contact_phone",
+			}); err != nil {
+				return fmt.Errorf("publish: clear contact phone provenance for %s: %w", businessID, err)
+			}
 			return nil
 		}
 		return fmt.Errorf("publish: select primary phone for %s: %w", businessID, err)
@@ -280,7 +301,60 @@ func (s store) replacePhones(ctx context.Context, q *database.Queries, businessI
 		return err
 	}
 
+	if legacyPhone != "" && !sameFieldValue("contact_phone", legacyPhone, primary.Number) {
+		if err := writeConflict(ctx, tx, businessID, "contact_phone",
+			legacyPhone, legacySource, pgtype.Int8{}, primary.Number, primary.Source, "legacy_phone"); err != nil {
+			return err
+		}
+	}
+
 	return nil
+}
+
+// preserveLegacyContactPhone makes sure a businesses.contact_phone that has no
+// business_phones row is not invisible to the spine. It inserts the row under
+// owner (when the business has an owner membership) or manual and leaves the
+// original display value in place for the caller's conflict check.
+func (s store) preserveLegacyContactPhone(ctx context.Context, q *database.Queries, businessID uuid.UUID) (string, string, error) {
+	row, err := q.GetContactPhoneForPreservation(ctx, toPgUUID(businessID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", nil
+		}
+		return "", "", fmt.Errorf("publish: read contact phone for %s: %w", businessID, err)
+	}
+
+	legacy := strings.TrimSpace(row.ContactPhone)
+	if legacy == "" {
+		return "", "", nil
+	}
+	normalized := digitsOnly(legacy)
+	if normalized == "" {
+		return legacy, "", nil
+	}
+
+	source := "manual"
+	if row.HasOwner {
+		source = "owner"
+	}
+	if _, err := q.InsertLegacyBusinessPhone(ctx, database.InsertLegacyBusinessPhoneParams{
+		BusinessID: toPgUUID(businessID),
+		Source:     source,
+		Number:     legacy,
+		Normalized: pgtype.Text{String: normalized, Valid: true},
+	}); err != nil {
+		return "", "", fmt.Errorf("publish: preserve legacy phone for %s: %w", businessID, err)
+	}
+	return legacy, source, nil
+}
+
+func digitsOnly(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, value)
 }
 
 // replaceCategories swaps only this source's category rows.

@@ -78,6 +78,10 @@ const (
 	retryNeeds   = needStore | needSources
 	reindexNeeds = needStore | needSources | needRepository | needSearcher | needReindexer | needMigrations
 	runNeeds     = needStore | needSources | needRepository | needSearcher | needPublisher | needFetcher | needIndexer | needMigrations
+	// dryRunNeeds is deliberately just fetch and the source adapter: a dry
+	// run never opens a transaction, applies migrations, or builds the write
+	// path. Only config, the fetcher, and the AddisBiz adapter are needed.
+	dryRunNeeds = needSources | needFetcher
 )
 
 // cliRuntime is everything a command needs after configuration and the pool
@@ -335,7 +339,8 @@ func newRuntime(
 		},
 	}
 
-	if needs.has(needSources) && store != nil {
+	if needs.has(needSources) {
+		// A dry-run source has no store; its driver path writes nothing.
 		rt.Sources = map[string]ingest.Source{
 			"addisbiz": pagecrawl.New(addisbiz.New(), store, opts),
 		}
@@ -410,7 +415,11 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 		opts.Mode = "new"
 	}
 
-	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, opts, runNeeds)
+	needs := runNeeds
+	if *dryRun {
+		needs = dryRunNeeds
+	}
+	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, opts, needs)
 	if err != nil {
 		return err
 	}

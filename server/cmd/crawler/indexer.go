@@ -30,10 +30,12 @@ type indexerStore interface {
 	MarkIndexed(ctx context.Context, source string, businessIDs []uuid.UUID) error
 }
 
-// reindexStore is the stale-record source for a reindex pass.
+// reindexStore is the stale-record source for a reindex pass. It also owns the
+// per-source advisory lock so reindex cannot race a live crawl.
 type reindexStore interface {
 	indexerStore
 	StaleSourceRecords(ctx context.Context, source string, limit int) ([]uuid.UUID, error)
+	TryLock(ctx context.Context, source string) (release func(), ok bool, err error)
 }
 
 // Indexer loads one canonical business, upserts its search document, and stamps
@@ -79,6 +81,15 @@ type Reindexer struct {
 // A record whose business disappeared between the scan and the read is stamped
 // so it cannot block the scan forever.
 func (r *Reindexer) Run(ctx context.Context, source string, limit int) (int, error) {
+	release, ok, err := r.Store.TryLock(ctx, source)
+	if err != nil {
+		return 0, fmt.Errorf("reindex source %q: acquire lock: %w", source, err)
+	}
+	if !ok {
+		return 0, fmt.Errorf("reindex: a crawl is running for source %q; run reindex after it finishes", source)
+	}
+	defer release()
+
 	batch := r.Batch
 	if batch <= 0 {
 		batch = defaultReindexBatch

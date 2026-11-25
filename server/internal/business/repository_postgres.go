@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hubel/server/internal/database"
+	"hubel/server/internal/ingest/identity"
 )
 
 // maxMergeHops bounds how many merged_into redirects a read will follow.
@@ -31,53 +32,169 @@ func NewPostgresRepository(db database.DBTX) *PostgresRepository {
 	}
 }
 
-// Create inserts a new business record
+// Create inserts a new business record. The row, its manual source link, its
+// contact phone, and its normalized name commit atomically: a manual business
+// that the rest of the spine cannot see is not a valid registry entry.
 func (r *PostgresRepository) Create(ctx context.Context, business *Business) error {
 	// Validate business before creating
 	if err := ValidateBusiness(business); err != nil {
 		return err
 	}
 
-	tin := toPGText(business.TIN)
+	var created database.Business
+	err := r.withTx(ctx, func(db database.DBTX) error {
+		q := database.New(db)
 
-	// Check if TIN already exists
-	_, err := r.queries.GetBusinessByTIN(ctx, tin)
-	if err == nil {
-		return ErrDuplicateTIN
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
+		tin := toPGText(business.TIN)
 
-	// Convert to database model
-	params := database.CreateBusinessParams{
-		Tin:               tin,
-		RegisteredName:    business.RegisteredName,
-		TradeName:         toPGText(business.TradeName),
-		BusinessType:      string(business.BusinessType),
-		OperationalStatus: string(business.OperationalStatus),
-		RegistrationDate:  toPGDate(business.RegistrationDate),
-		Address:           business.Address,
-		ContactPhone:      toPGText(business.ContactPhone),
-		ContactEmail:      toPGText(business.ContactEmail),
-	}
+		// Check if TIN already exists
+		_, err := q.GetBusinessByTIN(ctx, tin)
+		if err == nil {
+			return ErrDuplicateTIN
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 
-	// Create in database
-	dbBusiness, err := r.queries.CreateBusiness(ctx, params)
+		// Convert to database model
+		params := database.CreateBusinessParams{
+			Tin:               tin,
+			RegisteredName:    business.RegisteredName,
+			TradeName:         toPGText(business.TradeName),
+			BusinessType:      string(business.BusinessType),
+			OperationalStatus: string(business.OperationalStatus),
+			RegistrationDate:  toPGDate(business.RegistrationDate),
+			Address:           business.Address,
+			ContactPhone:      toPGText(business.ContactPhone),
+			ContactEmail:      toPGText(business.ContactEmail),
+		}
+
+		// Create in database
+		dbBusiness, err := q.CreateBusiness(ctx, params)
+		if err != nil {
+			return err
+		}
+		if err := attachManualDerived(ctx, q, dbBusiness.ID, business); err != nil {
+			return err
+		}
+		// Derived writes update the businesses row (normalized_name), so the
+		// caller's optimistic-locking timestamp must reflect the final row.
+		refreshed, err := q.GetBusinessByID(ctx, dbBusiness.ID)
+		if err != nil {
+			return err
+		}
+		created = refreshed
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 
 	// Update the business with database-generated fields
-	business.ID = fromPGUUID(dbBusiness.ID)
-	business.DataSource = dbBusiness.DataSource
-	business.CreatedAt = dbBusiness.CreatedAt.Time
-	business.UpdatedAt = dbBusiness.UpdatedAt.Time
+	business.ID = fromPGUUID(created.ID)
+	business.DataSource = created.DataSource
+	business.CreatedAt = created.CreatedAt.Time
+	business.UpdatedAt = created.UpdatedAt.Time
 	if len(business.Sources) == 0 && business.DataSource != "" {
 		business.Sources = []string{business.DataSource}
 	}
 
 	return nil
+}
+
+// withTx runs fn in a transaction. A repository already constructed over a
+// transaction reuses it; a pool or single connection starts one.
+func (r *PostgresRepository) withTx(ctx context.Context, fn func(database.DBTX) error) error {
+	if tx, ok := r.db.(pgx.Tx); ok {
+		return fn(tx)
+	}
+	if beginner, ok := r.db.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}); ok {
+		tx, err := beginner.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = tx.Rollback(ctx) // best-effort rollback
+		}()
+
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	return fn(r.db)
+}
+
+// attachManualDerived writes the rows every manual business needs to be
+// visible to ingestion: a manual source link at the registry rank, a primary
+// business_phones row derived from contact_phone, and the normalized_name used
+// for blocking.
+func attachManualDerived(ctx context.Context, q *database.Queries, businessID pgtype.UUID, business *Business) error {
+	normalized := identity.NormalizeName(business.RegisteredName)
+	if normalized != "" {
+		if err := q.SetBusinessNormalizedName(ctx, database.SetBusinessNormalizedNameParams{
+			ID:             businessID,
+			NormalizedName: normalized,
+		}); err != nil {
+			return err
+		}
+	}
+
+	source, err := q.ResolveSource(ctx, "manual")
+	if err != nil {
+		return err
+	}
+	if err := q.UpsertBusinessSource(ctx, database.UpsertBusinessSourceParams{
+		BusinessID: businessID,
+		Source:     source.Source,
+		TrustRank:  source.TrustRank,
+		LinkMethod: "manual",
+		Confidence: 1,
+	}); err != nil {
+		return err
+	}
+
+	if business.ContactPhone == nil {
+		return nil
+	}
+	number := strings.TrimSpace(*business.ContactPhone)
+	if number == "" {
+		return nil
+	}
+	digits := digitsOnly(number)
+	if digits == "" {
+		return nil
+	}
+
+	if err := q.InsertBusinessPhone(ctx, database.InsertBusinessPhoneParams{
+		BusinessID: businessID,
+		Source:     "manual",
+		Kind:       pgtype.Text{String: "other", Valid: true},
+		Number:     number,
+		Normalized: digits,
+	}); err != nil {
+		return err
+	}
+
+	primary, err := q.SelectPrimaryPhone(ctx, businessID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return q.SetPrimaryPhone(ctx, primary.ID)
+}
+
+func digitsOnly(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, value)
 }
 
 // GetByID retrieves a business by internal UUID, following merged_into redirects
@@ -258,71 +375,73 @@ func (r *PostgresRepository) List(ctx context.Context, opts ListOptions) ([]Busi
 
 // BulkCreate inserts multiple businesses in a single transaction
 func (r *PostgresRepository) BulkCreate(ctx context.Context, businesses []*Business) []error {
-	// Start transaction
-	tx, err := r.db.(*pgxpool.Pool).Begin(ctx)
-	if err != nil {
-		return []error{err}
-	}
-	defer func() {
-		_ = tx.Rollback(ctx) // best-effort rollback
-	}()
-
-	txQueries := database.New(tx)
-
 	errs := make([]error, len(businesses))
 
-	for i, business := range businesses {
-		// Validate business
-		if err := ValidateBusiness(business); err != nil {
-			errs[i] = err
-			continue
-		}
+	err := r.withTx(ctx, func(db database.DBTX) error {
+		txQueries := database.New(db)
 
-		tin := toPGText(business.TIN)
+		for i, business := range businesses {
+			// Validate business
+			if err := ValidateBusiness(business); err != nil {
+				errs[i] = err
+				continue
+			}
 
-		// Check if TIN already exists
-		_, err := txQueries.GetBusinessByTIN(ctx, tin)
-		if err == nil {
-			errs[i] = ErrDuplicateTIN
-			continue
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			errs[i] = err
-			continue
-		}
+			tin := toPGText(business.TIN)
 
-		// Convert to database model
-		params := database.CreateBusinessParams{
-			Tin:               tin,
-			RegisteredName:    business.RegisteredName,
-			TradeName:         toPGText(business.TradeName),
-			BusinessType:      string(business.BusinessType),
-			OperationalStatus: string(business.OperationalStatus),
-			RegistrationDate:  toPGDate(business.RegistrationDate),
-			Address:           business.Address,
-			ContactPhone:      toPGText(business.ContactPhone),
-			ContactEmail:      toPGText(business.ContactEmail),
-		}
+			// Check if TIN already exists
+			_, err := txQueries.GetBusinessByTIN(ctx, tin)
+			if err == nil {
+				errs[i] = ErrDuplicateTIN
+				continue
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				errs[i] = err
+				continue
+			}
 
-		// Create in database
-		dbBusiness, err := txQueries.CreateBusiness(ctx, params)
-		if err != nil {
-			errs[i] = err
-			continue
-		}
+			// Convert to database model
+			params := database.CreateBusinessParams{
+				Tin:               tin,
+				RegisteredName:    business.RegisteredName,
+				TradeName:         toPGText(business.TradeName),
+				BusinessType:      string(business.BusinessType),
+				OperationalStatus: string(business.OperationalStatus),
+				RegistrationDate:  toPGDate(business.RegistrationDate),
+				Address:           business.Address,
+				ContactPhone:      toPGText(business.ContactPhone),
+				ContactEmail:      toPGText(business.ContactEmail),
+			}
 
-		// Update the business with database-generated fields
-		business.ID = fromPGUUID(dbBusiness.ID)
-		business.DataSource = dbBusiness.DataSource
-		business.CreatedAt = dbBusiness.CreatedAt.Time
-		business.UpdatedAt = dbBusiness.UpdatedAt.Time
-		if len(business.Sources) == 0 && business.DataSource != "" {
-			business.Sources = []string{business.DataSource}
-		}
-	}
+			// Create in database
+			dbBusiness, err := txQueries.CreateBusiness(ctx, params)
+			if err != nil {
+				errs[i] = err
+				continue
+			}
+			if err := attachManualDerived(ctx, txQueries, dbBusiness.ID, business); err != nil {
+				errs[i] = err
+				continue
+			}
+			refreshed, err := txQueries.GetBusinessByID(ctx, dbBusiness.ID)
+			if err != nil {
+				errs[i] = err
+				continue
+			}
+			dbBusiness = refreshed
 
-	// Commit transaction
-	if err := tx.Commit(ctx); err != nil {
+			// Update the business with database-generated fields
+			business.ID = fromPGUUID(dbBusiness.ID)
+			business.DataSource = dbBusiness.DataSource
+			business.CreatedAt = dbBusiness.CreatedAt.Time
+			business.UpdatedAt = dbBusiness.UpdatedAt.Time
+			if len(business.Sources) == 0 && business.DataSource != "" {
+				business.Sources = []string{business.DataSource}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return []error{err}
 	}
 

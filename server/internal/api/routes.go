@@ -40,7 +40,11 @@ func SetupRoutes(
 
 	// Initialize membership services
 	claimService := membership.NewClaimService(claimsRepo, membershipsRepo)
-	claimReviewService := membership.NewClaimReviewService(claimsRepo, membershipsRepo)
+	claimReviewService := membership.NewClaimReviewService(
+		claimsRepo,
+		membershipsRepo,
+		membership.NewPostgresClaimApprover(dbPool),
+	)
 
 	claimsHandler := handlers.NewClaimsHandler(claimService, claimReviewService)
 	profileHandler := handlers.NewProfileHandler()

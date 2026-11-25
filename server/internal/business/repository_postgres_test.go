@@ -403,6 +403,107 @@ func TestRepositoryRoundTripsDirectoryRow(t *testing.T) {
 	assert.Nil(t, got.MergedInto)
 }
 
+func TestRepositoryCreateWritesManualSourcePhoneAndNormalizedName(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping unit test in short mode")
+	}
+
+	ctx := context.Background()
+
+	pgContainer, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	require.NoError(t, err, "Failed to start PostgreSQL container")
+	defer func() {
+		if err := pgContainer.Terminate(ctx); err != nil {
+			t.Logf("Failed to terminate PostgreSQL container: %v", err)
+		}
+	}()
+
+	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err, "Failed to get connection string")
+
+	db, err := database.NewDatabase(connStr, database.Config{
+		MaxOpenConns:    5,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: 5 * time.Minute,
+	})
+	require.NoError(t, err, "Failed to connect to database")
+	defer db.Close()
+
+	require.NoError(t, database.RunMigrations(db), "Failed to run migrations")
+
+	repo := NewPostgresRepository(db)
+
+	created := &Business{
+		TIN:               stringPtr("1111111111"),
+		RegisteredName:    "Manual Hotel",
+		BusinessType:      PrivateLimitedCompany,
+		OperationalStatus: Active,
+		RegistrationDate:  timePtr(time.Date(2020, 1, 15, 0, 0, 0, 0, time.UTC)),
+		Address:           "Bole, Addis Ababa",
+		ContactPhone:      stringPtr("+251 911 222 333"),
+	}
+	require.NoError(t, repo.Create(ctx, created))
+
+	bulk := []*Business{{
+		TIN:               stringPtr("2222222222"),
+		RegisteredName:    "Bulk Trading",
+		BusinessType:      SoleProprietorship,
+		OperationalStatus: Active,
+		RegistrationDate:  timePtr(time.Date(2021, 2, 20, 0, 0, 0, 0, time.UTC)),
+		Address:           "Kirkos, Addis Ababa",
+		ContactPhone:      stringPtr("0911-444-555"),
+	}}
+	errs := repo.BulkCreate(ctx, bulk)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+
+	for _, tc := range []struct {
+		id         uuid.UUID
+		normalized string
+		number     string
+		digits     string
+	}{
+		{id: created.ID, normalized: "manual hotel", number: "+251 911 222 333", digits: "251911222333"},
+		{id: bulk[0].ID, normalized: "bulk trading", number: "0911-444-555", digits: "0911444555"},
+	} {
+		var rank int
+		var method string
+		require.NoError(t, db.QueryRow(ctx, `
+			SELECT trust_rank_at_link, link_method
+			FROM business_sources
+			WHERE business_id = $1 AND source = 'manual'`, tc.id).Scan(&rank, &method))
+		assert.Equal(t, 30, rank)
+		assert.Equal(t, "manual", method)
+
+		var kind, source, number, normalized string
+		var primary bool
+		require.NoError(t, db.QueryRow(ctx, `
+			SELECT kind, source, number, normalized, is_primary
+			FROM business_phones
+			WHERE business_id = $1`, tc.id).Scan(&kind, &source, &number, &normalized, &primary))
+		assert.Equal(t, "other", kind)
+		assert.Equal(t, "manual", source)
+		assert.Equal(t, tc.number, number)
+		assert.Equal(t, tc.digits, normalized)
+		assert.True(t, primary)
+
+		var storedNormalized string
+		require.NoError(t, db.QueryRow(ctx,
+			`SELECT normalized_name FROM businesses WHERE id = $1`, tc.id).Scan(&storedNormalized))
+		assert.Equal(t, tc.normalized, storedNormalized)
+	}
+}
+
 func TestRepositoryFollowsMergedInto(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping unit test in short mode")

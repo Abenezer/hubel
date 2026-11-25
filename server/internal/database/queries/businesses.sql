@@ -13,6 +13,11 @@ INSERT INTO businesses (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
 ) RETURNING id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital;
 
+-- name: SetBusinessNormalizedName :exec
+UPDATE businesses
+SET normalized_name = NULLIF(@normalized_name::text, '')
+WHERE id = @id;
+
 -- name: GetBusinessByID :one
 SELECT id, tin, registered_name, trade_name, business_type, operational_status, registration_date, address, contact_phone, contact_email, created_at, updated_at, deleted_at, website, data_source, source_synced_at, quality_flags, merged_into, normalized_name, registered_name_am, source_reg_no, paid_up_capital
 FROM businesses

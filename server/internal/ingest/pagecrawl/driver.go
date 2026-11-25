@@ -60,7 +60,7 @@ type Store interface {
 	CreateRun(ctx context.Context, source string, cfg map[string]any) (ingest.Run, error)
 	IncompleteRun(ctx context.Context, source string) (*ingest.Run, error)
 	GetRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
-	ResumeRun(ctx context.Context, runID uuid.UUID) (ingest.Run, error)
+	ResumeRun(ctx context.Context, source string, runID uuid.UUID) (ingest.Run, error)
 	CancelRun(ctx context.Context, runID uuid.UUID) error
 	SeedWork(ctx context.Context, runID uuid.UUID, items []ingest.WorkItem) error
 	ReclaimStale(ctx context.Context, runID uuid.UUID, lease time.Duration) (int64, error)
@@ -141,6 +141,16 @@ func (d *driver) Status(ctx context.Context, runID uuid.UUID) (any, error) {
 func (d *driver) Retry(ctx context.Context, runID uuid.UUID) (int64, error) {
 	if err := d.verifyRunSource(ctx, runID); err != nil {
 		return 0, err
+	}
+	run, err := d.st.GetRun(ctx, runID)
+	if err != nil {
+		return 0, err
+	}
+	if run.Status != "running" && run.Status != "paused" {
+		return 0, fmt.Errorf(
+			"pagecrawl: run %s is %q; a completed run cannot be reopened, start a new run: %w",
+			run.ID, run.Status, ingest.ErrRunNotRetryable,
+		)
 	}
 	st, ok := d.st.(interface {
 		ResetFailed(ctx context.Context, source string, runID uuid.UUID) (int64, error)
@@ -274,7 +284,9 @@ func (d *driver) prepareRun(ctx context.Context, deps ingest.Deps, source string
 		if d.opts.RunID == uuid.Nil {
 			return ingest.Run{}, errors.New("pagecrawl: resume mode requires a run id")
 		}
-		run, err := d.st.ResumeRun(ctx, d.opts.RunID)
+		// Verify ownership before the UPDATE. A foreign run must not have its
+		// status or finished_at touched, even transiently.
+		run, err := d.st.GetRun(ctx, d.opts.RunID)
 		if err != nil {
 			return ingest.Run{}, err
 		}
@@ -284,7 +296,7 @@ func (d *driver) prepareRun(ctx context.Context, deps ingest.Deps, source string
 				run.ID, run.Source, source,
 			)
 		}
-		return run, nil
+		return d.st.ResumeRun(ctx, source, d.opts.RunID)
 	default:
 		return ingest.Run{}, fmt.Errorf("pagecrawl: unknown mode %q", d.opts.Mode)
 	}
@@ -315,6 +327,11 @@ func (d *driver) now() time.Time {
 	return d.opts.Now().UTC()
 }
 
+// maxAttempts bounds the number of work-item attempts. The fetch client also
+// retries transient HTTP failures within one work attempt, so the worst case
+// for one item is bounded but multiplicative: maxAttempts × the client's own
+// HTTP attempt budget. Permanent fetch errors bypass this count entirely and
+// terminate after the first work attempt.
 func (d *driver) maxAttempts(cfg ingest.Config) int {
 	if cfg.MaxAttempts > 0 {
 		return cfg.MaxAttempts
@@ -637,7 +654,17 @@ func (c *crawler) fetchFailed(
 			ErrText:    fetchErr.Error(),
 			Requests:   attempts,
 		}
-		if work.Attempts < c.driver.maxAttempts(c.deps.Config) {
+		if errors.Is(fetchErr, ingest.ErrPermanent) {
+			// A permanent fetch error cannot improve by fetching again:
+			// unexpected 4xx, off-site redirect, or an oversized body. The
+			// work item is terminal after this one attempt. Off-site and
+			// oversized responses are skips because the URL is valid but the
+			// payload is not usable.
+			outcome.Status = "failed"
+			if isOffsiteOrTooLarge(fetchErr) {
+				outcome.Status = "skipped"
+			}
+		} else if work.Attempts < c.driver.maxAttempts(c.deps.Config) {
 			outcome.Status = "queued"
 			outcome.NextAttemptAt = now.Add(retryDelay(work.Attempts))
 		} else {
@@ -649,6 +676,22 @@ func (c *crawler) fetchFailed(
 		c.heartbeat(ctx)
 		return false, nil
 	}
+}
+
+// isOffsiteOrTooLarge distinguishes a permanent URL/payload rejection that is
+// best recorded as skipped from an unexpected error status that is a failure.
+func isOffsiteOrTooLarge(err error) bool {
+	var httpErr *ingest.HTTPError
+	if errors.As(err, &httpErr) {
+		reason := strings.ToLower(httpErr.Body)
+		if strings.Contains(reason, "off-site") || strings.Contains(reason, "body exceeds") {
+			return true
+		}
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "off-site") ||
+		strings.Contains(message, "8 mib") ||
+		strings.Contains(message, "body exceeds")
 }
 
 // finish publishes (when there is a record), records the work outcome, and

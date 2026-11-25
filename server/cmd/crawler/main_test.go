@@ -285,8 +285,16 @@ type fakeSourceRecord struct {
 }
 
 type fakeReindexStore struct {
-	records []fakeSourceRecord
-	marked  map[uuid.UUID]bool
+	records  []fakeSourceRecord
+	marked   map[uuid.UUID]bool
+	lockHeld bool
+}
+
+func (s *fakeReindexStore) TryLock(context.Context, string) (func(), bool, error) {
+	if s.lockHeld {
+		return nil, false, nil
+	}
+	return func() {}, true, nil
 }
 
 func (s *fakeReindexStore) StaleSourceRecords(_ context.Context, _ string, limit int) ([]uuid.UUID, error) {
@@ -376,6 +384,59 @@ func TestReindexPicksStaleSourceRecords(t *testing.T) {
 	assert.True(t, store.marked[staleAfterUpdate])
 	assert.False(t, store.marked[fresh])
 	assert.Contains(t, outBuffer(deps).String(), "2")
+}
+
+func TestReindexRefusesWhileSourceLockHeld(t *testing.T) {
+	store := &fakeReindexStore{lockHeld: true, marked: map[uuid.UUID]bool{}}
+	repo := &fakeBusinessGetter{}
+	searcher := &fakeBusinessIndexer{}
+	reindexer := &Reindexer{Store: store, Repo: repo, Searcher: searcher, Log: zerolog.Nop()}
+
+	rt := &cliRuntime{
+		Sources: map[string]ingest.Source{"addisbiz": &fakeSource{name: "addisbiz"}},
+		Reindex: reindexer.Run,
+	}
+	deps, _ := testCLIDeps(t, testConfig(), rt)
+
+	err := run([]string{"reindex", "--source", "addisbiz"}, deps)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "crawl is running")
+	assert.Empty(t, searcher.indexed, "no record is indexed while a crawl owns the source")
+}
+
+func TestDryRunBuildsNoWritePath(t *testing.T) {
+	src := &fakeSource{name: "addisbiz"}
+	rt := &cliRuntime{
+		Sources: map[string]ingest.Source{"addisbiz": src},
+		Deps:    ingest.Deps{Log: zerolog.Nop()},
+	}
+	deps, capture := testCLIDeps(t, testConfig(), rt)
+
+	err := run([]string{"run", "--source", "addisbiz", "--dry-run"}, deps)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, capture.calls)
+	assert.Equal(t, dryRunNeeds, capture.needs)
+	assert.True(t, capture.needs.has(needFetcher))
+	assert.True(t, capture.needs.has(needSources))
+	for _, need := range []runtimeNeeds{
+		needMigrations, needPublisher, needRepository, needSearcher, needIndexer, needReindexer, needStore,
+	} {
+		assert.False(t, capture.needs.has(need), "dry run must not request %d", need)
+	}
+	assert.Equal(t, 1, src.runCount())
+}
+
+func TestDryRunRuntimeHasNoWritePath(t *testing.T) {
+	rt, err := newRuntime(context.Background(), testConfig(), nil, pagecrawl.Options{DryRun: true}, dryRunNeeds)
+	require.NoError(t, err)
+	require.NotNil(t, rt.Sources["addisbiz"])
+	assert.Nil(t, rt.Deps.Store)
+	assert.Nil(t, rt.Deps.Publish)
+	assert.Nil(t, rt.Deps.Indexer)
+	assert.Nil(t, rt.Reindex)
+	assert.NotNil(t, rt.Deps.Fetch)
 }
 
 func TestReindexRejectsRunFlag(t *testing.T) {

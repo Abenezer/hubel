@@ -14,8 +14,11 @@ type Querier interface {
 	AddUsage(ctx context.Context, arg AddUsageParams) error
 	BulkCreateBusinesses(ctx context.Context, arg []BulkCreateBusinessesParams) (int64, error)
 	ClaimWork(ctx context.Context, runID pgtype.UUID) (ClaimWorkRow, error)
+	ClearBusinessContactPhone(ctx context.Context, id pgtype.UUID) error
+	ClearBusinessWebsite(ctx context.Context, id pgtype.UUID) error
 	ClearPrimaryPhones(ctx context.Context, businessID pgtype.UUID) error
 	CompleteWorkItem(ctx context.Context, arg CompleteWorkItemParams) (pgtype.Text, error)
+	CountBusinessPhones(ctx context.Context, businessID pgtype.UUID) (int64, error)
 	CountBusinesses(ctx context.Context, arg CountBusinessesParams) (int64, error)
 	CreateBusiness(ctx context.Context, arg CreateBusinessParams) (Business, error)
 	CreateMembership(ctx context.Context, arg CreateMembershipParams) (Membership, error)
@@ -24,10 +27,12 @@ type Querier interface {
 	CreateRun(ctx context.Context, arg CreateRunParams) (CreateRunRow, error)
 	DeleteBusinessCategoriesBySource(ctx context.Context, arg DeleteBusinessCategoriesBySourceParams) error
 	DeleteBusinessPhonesBySource(ctx context.Context, arg DeleteBusinessPhonesBySourceParams) error
+	DeleteFieldProvenance(ctx context.Context, arg DeleteFieldProvenanceParams) error
 	DeleteMembership(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipClaim(ctx context.Context, id pgtype.UUID) error
 	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
 	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
+	EnsureOwnerPhone(ctx context.Context, businessID pgtype.UUID) error
 	FindBusinessBySourceTIN(ctx context.Context, tin string) (FindBusinessBySourceTINRow, error)
 	FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error)
 	FindDeletedBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindDeletedBusinessByTINRow, error)
@@ -36,6 +41,9 @@ type Querier interface {
 	FindPhoneCandidates(ctx context.Context, arg FindPhoneCandidatesParams) ([]FindPhoneCandidatesRow, error)
 	GetBusinessByID(ctx context.Context, id pgtype.UUID) (Business, error)
 	GetBusinessByTIN(ctx context.Context, tin pgtype.Text) (Business, error)
+	GetBusinessQualityState(ctx context.Context, id pgtype.UUID) (GetBusinessQualityStateRow, error)
+	GetContactPhoneForPreservation(ctx context.Context, id pgtype.UUID) (GetContactPhoneForPreservationRow, error)
+	GetFieldProvenanceSource(ctx context.Context, arg GetFieldProvenanceSourceParams) (string, error)
 	GetMatchCandidate(ctx context.Context, arg GetMatchCandidateParams) (GetMatchCandidateRow, error)
 	GetMembershipByBusinessAndUser(ctx context.Context, arg GetMembershipByBusinessAndUserParams) (Membership, error)
 	GetMembershipByID(ctx context.Context, id pgtype.UUID) (Membership, error)
@@ -50,12 +58,14 @@ type Querier interface {
 	GetPublishedProfiles(ctx context.Context) ([]Profile, error)
 	GetRun(ctx context.Context, id pgtype.UUID) (GetRunRow, error)
 	GetSourceRecord(ctx context.Context, arg GetSourceRecordParams) (GetSourceRecordRow, error)
+	HasBusinessSource(ctx context.Context, arg HasBusinessSourceParams) (bool, error)
 	HasRunning(ctx context.Context, runID pgtype.UUID) (bool, error)
 	Heartbeat(ctx context.Context, id pgtype.UUID) error
 	IncompleteRun(ctx context.Context, source string) (IncompleteRunRow, error)
 	InsertBusinessCategory(ctx context.Context, arg InsertBusinessCategoryParams) error
 	InsertBusinessPhone(ctx context.Context, arg InsertBusinessPhoneParams) error
 	InsertIngestedBusiness(ctx context.Context, arg InsertIngestedBusinessParams) (pgtype.UUID, error)
+	InsertLegacyBusinessPhone(ctx context.Context, arg InsertLegacyBusinessPhoneParams) (int64, error)
 	InsertMatchCandidate(ctx context.Context, arg InsertMatchCandidateParams) (int64, error)
 	InsertWorkItem(ctx context.Context, arg InsertWorkItemParams) error
 	ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUID) ([]ListBusinessSourcesRow, error)
@@ -67,11 +77,12 @@ type Querier interface {
 	ReleaseAdvisoryLock(ctx context.Context, source string) (bool, error)
 	ResetFailed(ctx context.Context, arg ResetFailedParams) (int64, error)
 	ResolveSource(ctx context.Context, source string) (ResolveSourceRow, error)
-	ResumeRun(ctx context.Context, id pgtype.UUID) (ResumeRunRow, error)
+	ResumeRun(ctx context.Context, arg ResumeRunParams) (ResumeRunRow, error)
 	RevokeMembershipClaim(ctx context.Context, id pgtype.UUID) (MembershipClaim, error)
 	RunCounters(ctx context.Context, id pgtype.UUID) (RunCountersRow, error)
 	SeedWork(ctx context.Context, arg SeedWorkParams) error
 	SelectPrimaryPhone(ctx context.Context, businessID pgtype.UUID) (SelectPrimaryPhoneRow, error)
+	SetBusinessNormalizedName(ctx context.Context, arg SetBusinessNormalizedNameParams) error
 	SetPrimaryPhone(ctx context.Context, id pgtype.UUID) error
 	SoftDeleteBusiness(ctx context.Context, id pgtype.UUID) error
 	TouchBusinessSync(ctx context.Context, id pgtype.UUID) error
@@ -79,6 +90,7 @@ type Querier interface {
 	TryAdvisoryLock(ctx context.Context, source string) (bool, error)
 	UpdateBusiness(ctx context.Context, arg UpdateBusinessParams) (Business, error)
 	UpdateBusinessContactPhone(ctx context.Context, arg UpdateBusinessContactPhoneParams) error
+	UpdateBusinessQualityFlags(ctx context.Context, arg UpdateBusinessQualityFlagsParams) error
 	UpdateMatchCandidate(ctx context.Context, arg UpdateMatchCandidateParams) error
 	UpdateMembershipClaimStatus(ctx context.Context, arg UpdateMembershipClaimStatusParams) (MembershipClaim, error)
 	UpdateMembershipRole(ctx context.Context, arg UpdateMembershipRoleParams) (Membership, error)
@@ -87,6 +99,7 @@ type Querier interface {
 	UpdateRunCounters(ctx context.Context, arg UpdateRunCountersParams) error
 	UpsertBusinessSource(ctx context.Context, arg UpsertBusinessSourceParams) error
 	UpsertFieldProvenance(ctx context.Context, arg UpsertFieldProvenanceParams) error
+	UpsertOwnerClaimSource(ctx context.Context, businessID pgtype.UUID) error
 	UpsertProfile(ctx context.Context, arg UpsertProfileParams) (Profile, error)
 	UpsertSourceRecord(ctx context.Context, arg UpsertSourceRecordParams) (UpsertSourceRecordRow, error)
 	Usage(ctx context.Context, arg UsageParams) (int64, error)

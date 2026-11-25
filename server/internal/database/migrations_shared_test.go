@@ -271,6 +271,85 @@ func TestSharedIngestionBackfill(t *testing.T) {
 	assert.Equal(t, "claim", ownerMethod)
 }
 
+func TestBackfillContactPhonesMigration(t *testing.T) {
+	pool := newSharedTestPool(t)
+	sqlDB := gooseDB(t, pool)
+	ctx := context.Background()
+
+	require.NoError(t, goose.UpTo(sqlDB, "migrations", 6), "migrations before the phone backfill should apply")
+
+	var ownerID, manualID string
+	require.NoError(t, pool.QueryRow(ctx, `
+		INSERT INTO businesses (registered_name, business_type, operational_status, address, contact_phone)
+		VALUES ('OWNER BUSINESS', 'other', 'unknown', 'Addis Ababa', '+251 911 000 001')
+		RETURNING id::text`).Scan(&ownerID))
+	require.NoError(t, pool.QueryRow(ctx, `
+		INSERT INTO businesses (registered_name, business_type, operational_status, address, contact_phone)
+		VALUES ('MANUAL BUSINESS', 'other', 'unknown', 'Addis Ababa', '0911-000-002')
+		RETURNING id::text`).Scan(&manualID))
+
+	_, err := pool.Exec(ctx, `
+		INSERT INTO memberships (business_id, user_id, role) VALUES ($1, 'owner-user', 'owner')`, ownerID)
+	require.NoError(t, err)
+
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "phone backfill should apply over existing rows")
+
+	for _, tc := range []struct {
+		name       string
+		businessID string
+		source     string
+		number     string
+		normalized string
+	}{
+		{name: "owner", businessID: ownerID, source: "owner", number: "+251 911 000 001", normalized: "251911000001"},
+		{name: "manual", businessID: manualID, source: "manual", number: "0911-000-002", normalized: "0911000002"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var kind, number, normalized, source string
+			var primary bool
+			require.NoError(t, pool.QueryRow(ctx, `
+				SELECT kind, number, normalized, source, is_primary
+				FROM business_phones
+				WHERE business_id = $1`, tc.businessID).
+				Scan(&kind, &number, &normalized, &source, &primary))
+			assert.Equal(t, "other", kind)
+			assert.Equal(t, tc.number, number)
+			assert.Equal(t, tc.normalized, normalized)
+			assert.Equal(t, tc.source, source)
+			assert.True(t, primary, "the backfilled phone is the business's only phone")
+
+			var rank int
+			var method, status string
+			require.NoError(t, pool.QueryRow(ctx, `
+				SELECT trust_rank_at_link, link_method, status
+				FROM business_sources
+				WHERE business_id = $1 AND source = $2`, tc.businessID, tc.source).
+				Scan(&rank, &method, &status))
+			assert.Equal(t, map[string]int{"owner": 10, "manual": 30}[tc.source], rank)
+			assert.Equal(t, "manual", method)
+			assert.Equal(t, "active", status)
+		})
+	}
+
+	// Down removes only the backfilled phones; re-applying recreates them
+	// without duplicating the source links.
+	require.NoError(t, goose.DownTo(sqlDB, "migrations", 6), "phone backfill Down should succeed")
+	assert.Equal(t, 0, scalarCount(t, pool, `SELECT count(*) FROM business_phones WHERE business_id IN ($1, $2)`, ownerID, manualID))
+
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "phone backfill should re-apply")
+	assert.Equal(t, 1, scalarCount(t, pool, `SELECT count(*) FROM business_phones WHERE business_id = $1`, ownerID))
+	assert.Equal(t, 1, scalarCount(t, pool, `SELECT count(*) FROM business_phones WHERE business_id = $1`, manualID))
+	assert.Equal(t, 1, scalarCount(t, pool, `SELECT count(*) FROM business_sources WHERE business_id = $1 AND source = 'owner'`, ownerID))
+	assert.Equal(t, 1, scalarCount(t, pool, `SELECT count(*) FROM business_sources WHERE business_id = $1 AND source = 'manual'`, manualID))
+}
+
+func scalarCount(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+	t.Helper()
+	var count int
+	require.NoError(t, pool.QueryRow(context.Background(), query, args...).Scan(&count))
+	return count
+}
+
 func TestSharedIngestionBlockingIndexes(t *testing.T) {
 	pool := newMigratedSharedPool(t)
 	ctx := context.Background()

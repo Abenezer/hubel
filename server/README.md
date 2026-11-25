@@ -316,7 +316,9 @@ go run ./cmd/crawler reindex --source addisbiz --limit 1000
 source data was applied after their last index. It is not a full rebuild and cannot
 refresh an already-indexed document or recreate a wiped collection. To recreate the
 collection and index existing business rows, run `make typesense-init` after
-migrations. Neither command fetches AddisBiz.
+migrations. Neither command fetches AddisBiz. `reindex` takes the per-source
+advisory lock with a try-lock and refuses to run while a crawl owns that source;
+wait for the crawl to finish (or pause it) before reindexing.
 
 ### Daily request budget
 
@@ -354,6 +356,12 @@ Re-enable the crawler and `--resume` that run, or abandon it with `--new`.
   queues the item for a backoff, marks the run `paused`, and exits, so the operator
   must `--resume` it later. Wait rather than lowering the interval and retrying
   immediately.
+- **Permanent errors:** unexpected 4xx responses, off-site redirects, and
+  oversized bodies are terminal after one work attempt. They are marked `failed`
+  (or `skipped` for off-site/size) with the error text and are never requeued.
+  `CRAWLER_MAX_ATTEMPTS` applies at the work-item layer; the fetch client also
+  retries transient HTTP failures inside one work attempt, so the worst case per
+  item is bounded but multiplicative (work attempts × HTTP attempts).
 
 ### Crash recovery and leases
 

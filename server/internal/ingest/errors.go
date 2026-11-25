@@ -8,6 +8,7 @@ import (
 var (
 	ErrNotFound          = errors.New("not found")
 	ErrRunSourceMismatch = errors.New("run belongs to another source")
+	ErrRunNotRetryable   = errors.New("run cannot be retried")
 	ErrPermanent         = errors.New("permanent")
 	ErrRateLimited       = errors.New("rate limited")
 	ErrTransient         = errors.New("transient")

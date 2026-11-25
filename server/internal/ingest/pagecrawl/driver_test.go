@@ -596,6 +596,87 @@ func TestRetryableErrorRequeuesThenFailsAtExactlyMaxAttempts(t *testing.T) {
 		`SELECT http_requests FROM crawl_usage WHERE source = 'addisbiz'`))
 }
 
+func TestPermanentFetchErrorStopsAfterOneAttempt(t *testing.T) {
+	st := setupTest(t)
+	pages := map[string]*sitePage{
+		"/": {status: http.StatusBadRequest},
+	}
+	server := newTestSite(t, "", pages)
+	src := newFakeSource(server.URL, pages)
+	pub := &fakePublisher{}
+	cfg := testConfig()
+	cfg.MaxAttempts = 3
+	deps := testDeps(st, pub, nil, cfg)
+
+	require.NoError(t, drive(context.Background(), t, src, st, deps, Options{Mode: "new"}, nil))
+
+	runID, status := latestRun(t)
+	assert.Equal(t, "completed", status)
+
+	state := workByKey(t, runID, "index", "root")
+	assert.Equal(t, "failed", state.Status, "a permanent 4xx is terminal")
+	assert.Equal(t, 1, state.Attempts, "a permanent error must not be requeued")
+	assert.Equal(t, 1, requestCount(t, server, "/"))
+	require.NotNil(t, state.LastError)
+	assert.Contains(t, *state.LastError, "400")
+}
+
+func TestResumeForeignRunIsRejectedWithoutMutation(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	foreign, err := st.CreateRun(ctx, "etrade", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.MarkRun(ctx, foreign.ID, "paused"))
+
+	var beforeStatus string
+	var beforeFinished *time.Time
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT status, finished_at FROM crawl_runs WHERE id = $1`, foreign.ID).
+		Scan(&beforeStatus, &beforeFinished))
+	require.Equal(t, "paused", beforeStatus)
+
+	src := newFakeSource("", nil)
+	d := newDriver(src, st, Options{Mode: modeResume, RunID: foreign.ID}, io.Discard)
+	_, err = d.prepareRun(ctx, ingest.Deps{}, "addisbiz")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "etrade")
+
+	var afterStatus string
+	var afterFinished *time.Time
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT status, finished_at FROM crawl_runs WHERE id = $1`, foreign.ID).
+		Scan(&afterStatus, &afterFinished))
+	assert.Equal(t, "paused", afterStatus, "a foreign run must not be flipped to running")
+	assert.Equal(t, beforeFinished, afterFinished, "a foreign run's finished_at must be untouched")
+}
+
+func TestRetryCompletedRunIsRefused(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+	require.NoError(t, st.SeedWork(ctx, run.ID, []ingest.WorkItem{{
+		Kind: "detail", URL: "https://example.test/failed", Key: "failed", Depth: 1, Priority: 10,
+	}}))
+	_, err = testPool.Exec(ctx, `
+		UPDATE crawl_work SET status = 'failed', attempts = 3, last_error = 'http 500'
+		WHERE run_id = $1`, run.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.MarkRun(ctx, run.ID, "completed"))
+
+	src := New(newFakeSource("", nil), st, Options{})
+	retryer, ok := src.(ingest.Retryer)
+	require.True(t, ok)
+
+	_, err = retryer.Retry(ctx, run.ID)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ingest.ErrRunNotRetryable)
+	assert.Equal(t, "failed", workByKey(t, run.ID, "detail", "failed").Status,
+		"a completed run's failed work must not be reopened")
+}
+
 func TestRestartReclaimsStaleRunningItem(t *testing.T) {
 	st := setupTest(t)
 	ctx := context.Background()
