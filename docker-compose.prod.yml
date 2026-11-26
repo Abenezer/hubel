@@ -1,0 +1,139 @@
+name: hubel
+
+x-server-image: &server-image
+  ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/server:${IMAGE_TAG:-latest}
+
+services:
+  hubel-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: hubel
+      POSTGRES_USER: hubel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - hubel-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hubel -d hubel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [truwrk]
+
+  hubel-typesense:
+    image: typesense/typesense:26.0
+    command: '--data-dir /data --api-key=${TYPESENSE_API_KEY:?TYPESENSE_API_KEY is required}'
+    volumes:
+      - hubel-typesense-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8108'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [truwrk]
+
+  hubel-api:
+    image: *server-image
+    platform: linux/arm64
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-3202}:3000"
+    environment:
+      PORT: "3000"
+      DATABASE_URL: postgres://hubel:${POSTGRES_PASSWORD}@hubel-postgres:5432/hubel?sslmode=disable
+      TYPESENSE_URL: http://hubel-typesense:8108
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
+      TRUAUTH_URL: ${TRUAUTH_URL:-https://iam.truwrk.com}
+    depends_on:
+      hubel-postgres:
+        condition: service_healthy
+      hubel-typesense:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [truwrk]
+
+  hubel-crawler-addisbiz:
+    image: *server-image
+    entrypoint: ["/crawler"]
+    command: ["serve", "--source", "addisbiz"]
+    environment: &crawler-env
+      DATABASE_URL: postgres://hubel:${POSTGRES_PASSWORD}@hubel-postgres:5432/hubel?sslmode=disable
+      TYPESENSE_URL: http://hubel-typesense:8108
+      TYPESENSE_API_KEY: ${TYPESENSE_API_KEY}
+      CRAWLER_CONTACT_URL: ${CRAWLER_CONTACT_URL:-https://hubel.truwrk.com/bot}
+      CRAWLER_ENABLED: ${CRAWLER_ENABLED:-true}
+      CRAWLER_DAILY_REQUEST_BUDGET: ${CRAWLER_DAILY_REQUEST_BUDGET:-100000}
+      CRAWLER_SERVE_POLL_INTERVAL: ${CRAWLER_SERVE_POLL_INTERVAL:-3s}
+    depends_on:
+      hubel-postgres:
+        condition: service_healthy
+      hubel-typesense:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [truwrk]
+
+  hubel-crawler-etrade:
+    image: *server-image
+    entrypoint: ["/crawler"]
+    command: ["serve", "--source", "etrade"]
+    environment:
+      <<: *crawler-env
+      ETRADE_USER_AGENT: ${ETRADE_USER_AGENT:-HubelBot/1.0 (+https://hubel.truwrk.com/bot)}
+      ETRADE_CA_FILE: /certs/gsgccr3evtlsca2025.crt
+      ETRADE_DAILY_REQUEST_BUDGET: ${ETRADE_DAILY_REQUEST_BUDGET:-30000}
+    depends_on:
+      hubel-postgres:
+        condition: service_healthy
+      hubel-typesense:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [truwrk]
+
+  hubel-admin:
+    image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/admin:${IMAGE_TAG:-latest}
+    platform: linux/arm64
+    build:
+      context: ./admin
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${ADMIN_HOST_PORT:-3201}:3001"
+    environment:
+      HOSTNAME: "0.0.0.0"
+      HUBEL_API_URL: http://hubel-api:3000
+      TRUAUTH_LOGIN_URL: ${TRUAUTH_LOGIN_URL:-https://iam.truwrk.com/auth/signin}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-https://hubco.truwrk.com}
+      PORT: "3001"
+    depends_on:
+      - hubel-api
+    restart: unless-stopped
+    networks: [truwrk]
+
+  hubel-web:
+    image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/web:${IMAGE_TAG:-latest}
+    platform: linux/arm64
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-3200}:3000"
+    environment:
+      HOSTNAME: "0.0.0.0"
+      HUBEL_API_URL: http://hubel-api:3000
+      HUBEL_AUTH_MODE: ${HUBEL_AUTH_MODE:-session}
+      HUBEL_API_KEY: ${HUBEL_API_KEY:-}
+      PORT: "3000"
+    depends_on:
+      - hubel-api
+    restart: unless-stopped
+    networks: [truwrk]
+
+volumes:
+  hubel-postgres-data:
+  hubel-typesense-data:
+
+networks:
+  truwrk:
+    external: true
