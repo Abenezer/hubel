@@ -1,0 +1,260 @@
+package admin
+
+import (
+	"context"
+	"flag"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"hubel/server/internal/database"
+)
+
+var testPool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if testing.Short() {
+		os.Exit(m.Run())
+	}
+	ctx := context.Background()
+	container, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_admin_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	if err != nil {
+		panic(err)
+	}
+	connStr, err := container.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		panic(err)
+	}
+	pool, err := database.NewDatabase(connStr, database.Config{
+		MaxOpenConns: 5, MaxIdleConns: 2, ConnMaxLifetime: 5 * time.Minute,
+	})
+	if err != nil {
+		panic(err)
+	}
+	testPool = pool
+	if err := database.RunMigrations(pool); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	pool.Close()
+	_ = container.Terminate(ctx)
+	os.Exit(code)
+}
+
+func setupAdmin(t *testing.T) *Store {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping database test in short mode")
+	}
+	ctx := context.Background()
+	_, err := testPool.Exec(ctx, `
+		TRUNCATE businesses, crawl_commands, crawl_worker_state RESTART IDENTITY CASCADE
+	`)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		UPDATE crawl_control SET desired_state = 'stopped', version = 1, note = '', updated_by = 'system'
+	`)
+	require.NoError(t, err)
+	return NewStore(testPool)
+}
+
+func seedBusiness(t *testing.T, name, tin, source string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := testPool.QueryRow(context.Background(), `
+		INSERT INTO businesses (tin, registered_name, normalized_name, business_type,
+		                        operational_status, data_source, address)
+		VALUES ($1, $2::text, lower($2::text), 'sole_proprietorship', 'active', $3, '')
+		RETURNING id
+	`, tin, name, source).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
+
+func seedOwner(t *testing.T, businessID uuid.UUID) {
+	t.Helper()
+	_, err := testPool.Exec(context.Background(), `
+		INSERT INTO memberships (business_id, user_id, role) VALUES ($1, 'usr_owner', 'owner')
+	`, businessID)
+	require.NoError(t, err)
+}
+
+func seedClaim(t *testing.T, businessID uuid.UUID, status string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := testPool.QueryRow(context.Background(), `
+		INSERT INTO membership_claims (business_id, requester_user_id, status, requested_at)
+		VALUES ($1, 'usr_requester', $2, now())
+		RETURNING id
+	`, businessID, status).Scan(&id)
+	require.NoError(t, err)
+	return id
+}
+
+func TestStoreOverviewAndCompanies(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	memberClaimed := seedBusiness(t, "Alpha Trading PLC", "1000000001", "etrade")
+	seedOwner(t, memberClaimed)
+	approvedClaimed := seedBusiness(t, "Beta Services", "1000000002", "addisbiz")
+	seedClaim(t, approvedClaimed, "approved")
+	unclaimed := seedBusiness(t, "Gamma Retail", "1000000003", "manual")
+	seedClaim(t, unclaimed, "pending")
+	merged := seedBusiness(t, "Merged Co", "1000000004", "manual")
+	deleted := seedBusiness(t, "Deleted Co", "1000000005", "manual")
+
+	_, err := testPool.Exec(ctx, `UPDATE businesses SET merged_into = $1 WHERE id = $2`, memberClaimed, merged)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `UPDATE businesses SET deleted_at = now() WHERE id = $1`, deleted)
+	require.NoError(t, err)
+
+	var conflictID int64
+	err = testPool.QueryRow(ctx, `
+		INSERT INTO business_conflicts (business_id, field, candidate_value, candidate_source,
+		                                chosen_value, chosen_source, rule, status)
+		VALUES ($1, 'registered_name', '"Gamma Retail LLC"', 'etrade',
+		        '"Gamma Retail"', 'manual', 'trust', 'open')
+		RETURNING id
+	`, unclaimed).Scan(&conflictID)
+	require.NoError(t, err)
+
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_phones (business_id, source, kind, number, is_primary)
+		VALUES ($1, 'owner', 'mobile', '0911000000', true)
+	`, memberClaimed)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_sources (business_id, source, trust_rank_at_link, link_method, status, last_synced_at)
+		VALUES ($1, 'etrade', 20, 'tin', 'active', now())
+	`, memberClaimed)
+	require.NoError(t, err)
+
+	overview, err := store.Overview(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), overview.Businesses.Total)
+	assert.Equal(t, int64(2), overview.Businesses.Claimed)
+	assert.Equal(t, int64(1), overview.Businesses.Unclaimed)
+	assert.Equal(t, int64(3), overview.Businesses.AddedToday)
+	assert.Equal(t, int64(1), overview.Claims.Pending)
+	assert.Equal(t, int64(1), overview.Claims.Approved)
+	assert.Equal(t, int64(1), overview.Conflicts.Open)
+	assert.NotEmpty(t, overview.BySource)
+	assert.NotEmpty(t, overview.ByStatus)
+
+	items, total, err := store.ListCompanies(ctx, CompanyFilter{Page: 1, PerPage: 50})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), total)
+	assert.Len(t, items, 3, "merged and deleted rows are excluded by default")
+
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{
+		IncludeMerged: true, IncludeDeleted: true, Page: 1, PerPage: 50,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), total)
+	assert.Len(t, items, 5)
+
+	yes := true
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{Claimed: &yes, Page: 1, PerPage: 50})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	for _, item := range items {
+		assert.True(t, item.Claimed)
+	}
+
+	no := false
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{Claimed: &no, Page: 1, PerPage: 50})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, unclaimed, items[0].ID)
+	assert.True(t, items[0].PendingClaim)
+	assert.Equal(t, int64(1), items[0].OpenConflicts)
+
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{Query: "beta serv", Page: 1, PerPage: 50})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, approvedClaimed, items[0].ID)
+
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{Query: "1000000003", Page: 1, PerPage: 50})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, unclaimed, items[0].ID)
+
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{Page: 1, PerPage: 2})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), total)
+	assert.Len(t, items, 2)
+	items, total, err = store.ListCompanies(ctx, CompanyFilter{Page: 2, PerPage: 2})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), total)
+	assert.Len(t, items, 1)
+
+	detail, err := store.Company(ctx, memberClaimed)
+	require.NoError(t, err)
+	assert.Equal(t, "Alpha Trading PLC", detail.Business.RegisteredName)
+	assert.True(t, detail.Business.Claimed)
+	require.Len(t, detail.Phones, 1)
+	assert.Equal(t, "0911000000", detail.Phones[0].Number)
+	require.Len(t, detail.Sources, 1)
+	assert.Equal(t, "etrade", detail.Sources[0].Source)
+
+	detail, err = store.Company(ctx, unclaimed)
+	require.NoError(t, err)
+	require.Len(t, detail.Conflicts, 1)
+	assert.Equal(t, "registered_name", detail.Conflicts[0].Field)
+	require.Len(t, detail.Claims, 1)
+	assert.Equal(t, "pending", detail.Claims[0].Status)
+
+	_, err = store.Company(ctx, uuid.New())
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	records, total, err := store.CompanySourceRecords(ctx, memberClaimed, 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), total)
+	assert.Empty(t, records)
+}
+
+func TestStoreCompanySourceRecords(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+	id := seedBusiness(t, "Record Co", "1000000010", "etrade")
+
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO business_source_records
+			(source, kind, external_key, tin, business_id, source_url, payload, payload_hash, publish_status, first_seen_at, last_seen_at)
+		VALUES
+			('etrade', 'registration', '1000000010', '1000000010', $1,
+			 'https://example.test/1', '{"name":"Record Co"}', 'h1', 'applied', now(), now()),
+			('addisbiz', 'detail', 'detail-1', '1000000010', $1,
+			 'https://example.test/2', '{"name":"Record Co"}', 'h2', 'applied', now() - interval '1 day', now())
+	`, id)
+	require.NoError(t, err)
+
+	records, total, err := store.CompanySourceRecords(ctx, id, 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].FirstSeenAt.Before(time.Now().Add(-time.Minute)), "newest first")
+}
