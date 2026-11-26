@@ -416,12 +416,14 @@ Create `web/Dockerfile`, modeled on `admin/Dockerfile`:
 
 - deps stage: `npm ci`
 - builder stage: `npm run build`
-- runner stage: copy `.next/standalone`, `.next/static`, and `public/`
+- runner stage: copy `.next/standalone` and `.next/static` (no `public/` copy; there is no `web/public` directory today)
 - non-root `nextjs` user, `PORT=3000`, `CMD ["node", "server.js"]`
 
 Modify `web/next.config.ts` to add `output: "standalone"`. Without it, `.next/standalone` does not exist and the image fails at runtime.
 
-The web app's `public/` directory exists, so the runner stage must copy it; the admin Dockerfile can stay as is (no `admin/public` today).
+The web app has no `public/` directory today, so the runner stage must not copy
+`public/`; add that `COPY` only if a `web/public` directory is introduced later.
+The admin Dockerfile can stay as is (no `admin/public` today).
 
 ### 7.8 Typesense bootstrap
 

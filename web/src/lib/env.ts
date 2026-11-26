@@ -16,4 +16,3 @@ export type HubelAuthMode = "session" | "api-key";
 
 export const HUBEL_AUTH_MODE: HubelAuthMode =
   (process.env.HUBEL_AUTH_MODE as HubelAuthMode) || "session";
-

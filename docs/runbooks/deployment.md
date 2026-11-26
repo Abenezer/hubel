@@ -111,9 +111,14 @@ Add these under **Settings → Secrets and variables → Actions** in the reposi
 | `SSH_HOST` | Server address. |
 | `SSH_USERNAME` | Deploy user that owns `/opt/hubel`. |
 | `SSH_KEY` | Private key for that user. |
+| `SSH_FINGERPRINT` | SHA256 host-key fingerprint, e.g. `SHA256:...`. Obtain it with `ssh-keyscan -t ed25519 <host> \| ssh-keygen -lf -`. |
 | `POSTGRES_PASSWORD` | Hex string: `openssl rand -hex 24`. |
 | `TYPESENSE_API_KEY` | Hex string: `openssl rand -hex 24`. |
 | `HUBEL_API_KEY` | Optional. Only used when the web BFF runs in `api-key` mode; the default is `session`. |
+
+The deploy verifies the server's host key against `SSH_FINGERPRINT` before
+authenticating, so the first deploy **fails if this secret is missing or does not
+match the host**. Re-run `ssh-keyscan` after any host-key rotation.
 
 Generate each secret separately:
 
@@ -143,16 +148,25 @@ export POSTGRES_PASSWORD='...'   # GitHub secret / password-manager copy
 export TYPESENSE_API_KEY='...'  # GitHub secret / password-manager copy
 ```
 
-`IMAGE_TAG` is only needed for `pull`, `up`, and `run`. The current deployed tag
-is the newest file in `/opt/hubel/releases`:
+`IMAGE_TAG` is only needed for `pull`, `up`, and `run`. The deploy writes the
+snapshot file before pulling and starting the new images, so the newest file in
+`/opt/hubel/releases` is **not** a reliable record of the running release. Derive
+the deployed tag from the running containers instead:
 
 ```bash
-ls -1t /opt/hubel/releases | head -n 1 | sed 's/\.yml$//'
-export IMAGE_TAG=...  # the SHA printed above, or another built SHA
+docker compose -f /opt/hubel/docker-compose.prod.yml ps --format json \
+  | grep -o 'ghcr.io/[^"]*:[0-9a-f]\{40\}' | head -n 1 | sed 's/.*://'
+# or inspect the image references directly:
+docker compose -f /opt/hubel/docker-compose.prod.yml images |
+  awk '$2 ~ /hubel-/ { print $3; exit }'
 ```
 
-The `sed` strips the `.yml` suffix; without it the command prints a file name
-such as `abc1234.yml`, not the bare SHA.
+Export the tag you need explicitly, for example the full 40-character SHA of a
+release you are reinstalling:
+
+```bash
+export IMAGE_TAG=<40-char-sha>  # full commit SHA previously built by the pipeline
+```
 
 ## 6. Caddy
 
@@ -408,8 +422,8 @@ redeploying a previously built SHA. There is no rebuild.
 
 1. Open **Actions → CI/CD → Run workflow**.
 2. Select branch `main`.
-3. Set `deploy_tag` to the previous image SHA (`7`–`40` lowercase hex
-   characters).
+3. Set `deploy_tag` to the previous image SHA (exactly 40 lowercase hex
+   characters, the full commit SHA this pipeline built).
 4. Run.
 
 The workflow checks out that commit (so it uses that release's Compose file),
@@ -431,7 +445,7 @@ set -euo pipefail
 cd /opt/hubel
 export REGISTRY=ghcr.io
 export GITHUB_REPOSITORY=abenezer/hubel
-export IMAGE_TAG=...            # target SHA previously built by the pipeline
+export IMAGE_TAG=<40-char-sha>  # full target SHA previously built by the pipeline
 export POSTGRES_PASSWORD='...'  # password-manager copy
 export TYPESENSE_API_KEY='...'  # password-manager copy
 export HUBEL_API_KEY=''         # optional; leave empty for session mode
@@ -622,8 +636,8 @@ The first command shows everything except the ten newest snapshots. The second
 shows snapshots older than 90 days. Delete selected files explicitly:
 
 ```bash
-# Replace 0123abc with a SHA you selected from the list above.
-rm /opt/hubel/releases/0123abc.yml
+# Replace <40-char-sha> with a full commit SHA you selected from the list above.
+rm /opt/hubel/releases/<40-char-sha>.yml
 ```
 
 Keep at least the current release and the rollback target you still rely on.

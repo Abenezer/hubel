@@ -1,4 +1,4 @@
-import { HUBEL_API_URL } from "@/lib/env";
+import { HUBEL_API_KEY, HUBEL_API_URL, HUBEL_AUTH_MODE } from "@/lib/env";
 
 /** Same-origin check for BFF mutations. Absent Origin is allowed for curl/tests. */
 export function isSameOrigin(request: Request): boolean {
@@ -41,8 +41,11 @@ export async function forwardResponse(response: Response): Promise<Response> {
 }
 
 /**
- * proxyToHubel calls the Go API from the server only, forwarding the browser's
- * session cookie and the request query string. Never forwards authorization.
+ * proxyToHubel calls the Go API from the server only, forwarding the request
+ * query string. In the default "session" mode it forwards the browser's session
+ * cookie. In "api-key" mode with HUBEL_API_KEY set it authenticates with a
+ * Bearer token instead and does not forward the cookie. The browser's
+ * authorization header is never forwarded.
  */
 export async function proxyToHubel(
   request: Request,
@@ -53,10 +56,19 @@ export async function proxyToHubel(
   url.search = new URL(request.url).search;
 
   const headers = new Headers();
-  for (const name of ["cookie", "content-type", "accept"]) {
+  for (const name of ["content-type", "accept"]) {
     const value = request.headers.get(name);
     if (value) {
       headers.set(name, value);
+    }
+  }
+
+  if (HUBEL_AUTH_MODE === "api-key" && HUBEL_API_KEY) {
+    headers.set("authorization", `Bearer ${HUBEL_API_KEY}`);
+  } else {
+    const cookie = request.headers.get("cookie");
+    if (cookie) {
+      headers.set("cookie", cookie);
     }
   }
 

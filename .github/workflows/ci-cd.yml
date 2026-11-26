@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy_tag:
-        description: "Existing image SHA to redeploy; leave empty to build current main"
+        description: "Full 40-character commit SHA of an image previously pushed by this pipeline; leave empty to build current main"
         required: false
         type: string
 
@@ -26,6 +26,7 @@ jobs:
   server:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    if: github.event_name != 'workflow_dispatch' || inputs.deploy_tag == ''
     services:
       postgres:
         image: postgres:16
@@ -54,6 +55,7 @@ jobs:
   admin:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    if: github.event_name != 'workflow_dispatch' || inputs.deploy_tag == ''
     defaults:
       run:
         working-directory: admin
@@ -72,6 +74,7 @@ jobs:
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    if: github.event_name != 'workflow_dispatch' || inputs.deploy_tag == ''
     defaults:
       run:
         working-directory: web
@@ -130,16 +133,24 @@ jobs:
 
   deploy:
     needs: [server, admin, web, images]
-    if: >-
+    if: |
       always() &&
-      needs.server.result == 'success' &&
-      needs.admin.result == 'success' &&
-      needs.web.result == 'success' &&
-      (needs.images.result == 'success' || needs.images.result == 'skipped') &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_tag != '') ||
+        (
+          needs.server.result == 'success' &&
+          needs.admin.result == 'success' &&
+          needs.web.result == 'success' &&
+          needs.images.result == 'success'
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Validate deploy tag
         if: inputs.deploy_tag != ''
@@ -147,8 +158,8 @@ jobs:
           DEPLOY_TAG: ${{ inputs.deploy_tag }}
         run: |
           echo "deploy_tag: $DEPLOY_TAG"
-          if ! printf '%s' "$DEPLOY_TAG" | grep -Eq '^[0-9a-f]{7,40}$'; then
-            echo "invalid deploy_tag: expected 7-40 lowercase hex characters" >&2
+          if ! printf '%s' "$DEPLOY_TAG" | grep -Ex '[0-9a-f]{40}'; then
+            echo "invalid deploy_tag: expected exactly 40 lowercase hex characters" >&2
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -160,6 +171,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USERNAME }}
           key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
           source: docker-compose.prod.yml
           target: /opt/hubel/
       - name: Deploy over SSH
@@ -176,6 +188,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USERNAME }}
           key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
           envs: GITHUB_TOKEN,GITHUB_ACTOR,GITHUB_REPOSITORY,IMAGE_TAG,POSTGRES_PASSWORD,TYPESENSE_API_KEY,HUBEL_API_KEY
           script: |
             set -eu
@@ -196,12 +209,12 @@ jobs:
             docker image prune -f
 
             for i in $(seq 1 30); do
-              if curl -fsS http://127.0.0.1:3202/api/v1/health >/dev/null; then
+              if curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:3202/api/v1/health >/dev/null; then
                 break
               fi
               sleep 2
             done
-            curl -fsS http://127.0.0.1:3202/api/v1/health >/dev/null
+            curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:3202/api/v1/health >/dev/null
 
             running="$(docker compose -f docker-compose.prod.yml ps --services --status running)"
             for service in hubel-postgres hubel-typesense hubel-api hubel-admin hubel-web \
@@ -213,6 +226,6 @@ jobs:
               }
             done
 
-            curl -fsS -o /dev/null http://127.0.0.1:3200/
-            curl -fsS -o /dev/null http://127.0.0.1:3201/
+            curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null http://127.0.0.1:3200/
+            curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null http://127.0.0.1:3201/
             docker logout ghcr.io
