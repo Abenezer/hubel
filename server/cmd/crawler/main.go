@@ -24,6 +24,7 @@ import (
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
 	"hubel/server/internal/ingest"
+	"hubel/server/internal/ingest/control"
 	"hubel/server/internal/ingest/fetch"
 	"hubel/server/internal/ingest/pagecrawl"
 	"hubel/server/internal/ingest/publish"
@@ -80,6 +81,9 @@ const (
 	retryNeeds   = needStore | needSources
 	reindexNeeds = needStore | needSources | needRepository | needSearcher | needReindexer | needMigrations
 	runNeeds     = needStore | needSources | needRepository | needSearcher | needPublisher | needFetcher | needIndexer | needMigrations
+	// serveNeeds is the full run path plus the reindexer, so a queued reindex
+	// command can execute without restarting the worker.
+	serveNeeds = runNeeds | needReindexer
 	// dryRunNeeds is deliberately just fetch and the source adapter: a dry
 	// run never opens a transaction, applies migrations, or builds the write
 	// path. Only config, the fetcher, and the AddisBiz adapter are needed.
@@ -94,6 +98,16 @@ type cliRuntime struct {
 	DepsBySource map[string]ingest.Deps
 	LatestRun    func(ctx context.Context, source string) (*ingest.Run, error)
 	Reindex      func(ctx context.Context, source string, limit int) (int, error)
+
+	// Control-plane access used by the serve command. Nil in tests that only
+	// exercise the one-shot commands.
+	Control       control.Store
+	Budgets       map[string]int64
+	IncompleteRun func(ctx context.Context, source string) (*ingest.Run, error)
+	RunStatus     func(ctx context.Context, runID uuid.UUID) (ingeststore.RunStatus, error)
+	MarkRun       func(ctx context.Context, runID uuid.UUID, status string) error
+	CancelRun     func(ctx context.Context, runID uuid.UUID) error
+	Usage         func(ctx context.Context, source string, day time.Time) (int64, error)
 }
 
 func main() {
@@ -136,7 +150,7 @@ func run(args []string, deps cliDeps) error {
 	deps = withDefaults(deps)
 
 	if len(args) == 0 {
-		return usagef("expected a command: run, status, retry, or reindex")
+		return usagef("expected a command: run, serve, status, retry, reindex, survey, or revalidate")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -152,6 +166,8 @@ func run(args []string, deps cliDeps) error {
 		return cmdRetry(ctx, rest, deps)
 	case "reindex":
 		return cmdReindex(ctx, rest, deps)
+	case "serve":
+		return cmdServe(ctx, rest, deps)
 	case "survey":
 		return cmdSurvey(ctx, rest, deps)
 	case "revalidate":
@@ -252,13 +268,24 @@ func newRuntime(
 	opts pagecrawl.Options,
 	needs runtimeNeeds,
 ) (*cliRuntime, error) {
-	rt := &cliRuntime{}
+	rt := &cliRuntime{
+		Budgets: map[string]int64{
+			"addisbiz": cfg.CrawlerDailyRequestBudget,
+			"etrade":   cfg.EtradeDailyRequestBudget,
+		},
+	}
 	logger := zerolog.New(os.Stderr).With().Timestamp().Logger()
 
 	var store *ingeststore.Postgres
 	if needs.has(needStore) {
 		store = ingeststore.New(pool)
 		rt.LatestRun = store.LatestRun
+		rt.Control = control.NewPostgres(pool)
+		rt.IncompleteRun = store.IncompleteRun
+		rt.RunStatus = store.RunStatus
+		rt.MarkRun = store.MarkRun
+		rt.CancelRun = store.CancelRun
+		rt.Usage = store.Usage
 	}
 
 	var publisher ingest.Publisher

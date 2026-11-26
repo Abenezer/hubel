@@ -42,6 +42,7 @@ type Config struct {
 	CrawlerMaxDepth           int           `env:"CRAWLER_MAX_DEPTH" envDefault:"6"`
 	CrawlerDailyRequestBudget int64         `env:"CRAWLER_DAILY_REQUEST_BUDGET" envDefault:"100000"`
 	CrawlerEnabled            bool          `env:"CRAWLER_ENABLED" envDefault:"true"`
+	CrawlerServePollInterval  time.Duration `env:"CRAWLER_SERVE_POLL_INTERVAL" envDefault:"3s"`
 	CrawlerSearchEnabled      bool          `env:"CRAWLER_SEARCH_ENABLED" envDefault:"true"`
 
 	// Identity matching thresholds (shared by every ingestion source)

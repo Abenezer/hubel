@@ -108,7 +108,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 
 		if lastHeartbeat.IsZero() || w.now().Sub(lastHeartbeat) >= 30*time.Second {
-			_ = w.store.Heartbeat(ctx, "run", "", "")
+			_ = w.store.Heartbeat(ctx, "running", "", "")
 			lastHeartbeat = w.now()
 		}
 
