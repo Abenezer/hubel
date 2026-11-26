@@ -170,6 +170,28 @@ type BusinessSourceRecord struct {
 	IndexedAt     pgtype.Timestamptz `json:"indexed_at"`
 }
 
+type CrawlCommand struct {
+	ID          int64              `json:"id"`
+	Source      string             `json:"source"`
+	Command     string             `json:"command"`
+	Args        []byte             `json:"args"`
+	RequestedBy string             `json:"requested_by"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+	ConsumedAt  pgtype.Timestamptz `json:"consumed_at"`
+	ConsumedBy  pgtype.Text        `json:"consumed_by"`
+	Result      pgtype.Text        `json:"result"`
+	Error       pgtype.Text        `json:"error"`
+}
+
+type CrawlControl struct {
+	Source       string             `json:"source"`
+	DesiredState string             `json:"desired_state"`
+	Version      int64              `json:"version"`
+	Note         string             `json:"note"`
+	UpdatedBy    string             `json:"updated_by"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type CrawlRun struct {
 	ID              pgtype.UUID        `json:"id"`
 	Source          string             `json:"source"`
@@ -212,6 +234,18 @@ type CrawlWork struct {
 	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
 	StartedAt      pgtype.Timestamptz `json:"started_at"`
 	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+}
+
+type CrawlWorkerState struct {
+	Source       string             `json:"source"`
+	WorkerID     string             `json:"worker_id"`
+	Mode         string             `json:"mode"`
+	EnvEnabled   bool               `json:"env_enabled"`
+	DailyBudget  int64              `json:"daily_budget"`
+	CurrentRunID pgtype.UUID        `json:"current_run_id"`
+	CurrentItem  pgtype.Text        `json:"current_item"`
+	Note         string             `json:"note"`
+	LastSeen     pgtype.Timestamptz `json:"last_seen"`
 }
 
 type EtradeCrawlRange struct {
@@ -319,11 +353,13 @@ type Profile struct {
 }
 
 type SourceRegistry struct {
-	Source      string             `json:"source"`
-	DisplayName string             `json:"display_name"`
-	Kind        string             `json:"kind"`
-	TrustRank   int32              `json:"trust_rank"`
-	Enabled     bool               `json:"enabled"`
-	Notes       pgtype.Text        `json:"notes"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Source          string             `json:"source"`
+	DisplayName     string             `json:"display_name"`
+	Kind            string             `json:"kind"`
+	TrustRank       int32              `json:"trust_rank"`
+	Enabled         bool               `json:"enabled"`
+	Notes           pgtype.Text        `json:"notes"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	SupportsRetry   bool               `json:"supports_retry"`
+	SupportsReindex bool               `json:"supports_reindex"`
 }
