@@ -736,3 +736,35 @@ func TestEnqueueFetchReportsExistingDoneJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, queued, "a failed job is requeued")
 }
+
+func TestStatusQueueAndThroughput(t *testing.T) {
+	store, _ := setupEtrade(t)
+	ctx := context.Background()
+
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO etrade_tin_fetch_jobs (tin, status) VALUES
+			('3000000001', 'queued'),
+			('3000000002', 'queued'),
+			('3000000003', 'running')
+	`)
+	require.NoError(t, err)
+
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO etrade_tin_probes (tin, status, next_attempt_at, fetched_at) VALUES
+			('4000000001', 'failed',  now() - interval '1 minute', NULL),
+			('4000000002', 'skipped', NULL, NULL),
+			('4000000003', 'fetched', NULL, now() - interval '10 minutes'),
+			('4000000004', 'fetched', NULL, now() - interval '2 hours')
+	`)
+	require.NoError(t, err)
+
+	status, err := store.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), status.Queue.Queued)
+	assert.Equal(t, int64(1), status.Queue.Running)
+	assert.Equal(t, int64(1), status.Queue.Failed)
+	assert.Equal(t, int64(1), status.Queue.Skipped)
+	assert.Equal(t, int64(1), status.Queue.DueProbes)
+	assert.InDelta(t, 1.0/3600.0, status.ThroughputPerSecond, 0.00001,
+		"only probes completed in the last hour count toward throughput")
+}

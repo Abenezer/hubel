@@ -279,3 +279,18 @@ ON CONFLICT (source, kind, external_key) DO UPDATE SET
     last_seen_at = now(),
     applied_at = now()
 RETURNING id;
+
+-- name: CountFetchJobsByStatus :many
+SELECT status, count(*)::bigint AS count
+FROM etrade_tin_fetch_jobs
+GROUP BY status;
+
+-- name: CountDueProbes :one
+SELECT count(*)::bigint AS count
+FROM etrade_tin_probes
+WHERE next_attempt_at IS NOT NULL AND next_attempt_at <= now();
+
+-- name: CountProbesCompletedSince :one
+SELECT count(*)::bigint AS count
+FROM etrade_tin_probes
+WHERE fetched_at IS NOT NULL AND fetched_at >= @since;

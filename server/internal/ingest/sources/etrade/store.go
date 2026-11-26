@@ -70,13 +70,25 @@ type State struct {
 	Note       string    `json:"note,omitempty"`
 }
 
+// Queue is the admin queue view. Fetch jobs and due probes overlap after the
+// worker's enqueue pass, so callers must not add them together.
+type Queue struct {
+	Queued    int64 `json:"queued"`
+	Running   int64 `json:"running"`
+	Failed    int64 `json:"failed"`
+	Skipped   int64 `json:"skipped"`
+	DueProbes int64 `json:"due_probes"`
+}
+
 // Status is the admin status payload.
 type Status struct {
-	Worker       State                 `json:"worker"`
-	Today        Usage                 `json:"today"`
-	Totals       map[ProbeStatus]int64 `json:"totals"`
-	Ranges       []Range               `json:"ranges"`
-	RecentErrors []Probe               `json:"recent_errors"`
+	Worker              State                 `json:"worker"`
+	Today               Usage                 `json:"today"`
+	Totals              map[ProbeStatus]int64 `json:"totals"`
+	Ranges              []Range               `json:"ranges"`
+	RecentErrors        []Probe               `json:"recent_errors"`
+	Queue               Queue                 `json:"queue"`
+	ThroughputPerSecond float64               `json:"throughput_per_second"`
 }
 
 // Outcome is everything one TIN attempt must commit atomically.
@@ -544,13 +556,56 @@ func (s *PostgresStore) Status(ctx context.Context) (*Status, error) {
 		})
 	}
 
+	queue, throughput, err := s.queueStatus(ctx, totals)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Status{
-		Worker:       state,
-		Today:        usage,
-		Totals:       totals,
-		Ranges:       ranges,
-		RecentErrors: recent,
+		Worker:              state,
+		Today:               usage,
+		Totals:              totals,
+		Ranges:              ranges,
+		RecentErrors:        recent,
+		Queue:               queue,
+		ThroughputPerSecond: throughput,
 	}, nil
+}
+
+// queueStatus derives the admin queue counters. Throughput is probes completed
+// in the last hour divided by 3600; there is no meaningful global ETA for an
+// open-ended range sweep.
+func (s *PostgresStore) queueStatus(ctx context.Context, totals map[ProbeStatus]int64) (Queue, float64, error) {
+	var queue Queue
+	rows, err := s.q.CountFetchJobsByStatus(ctx)
+	if err != nil {
+		return Queue{}, 0, fmt.Errorf("etrade: fetch job counts: %w", err)
+	}
+	for _, row := range rows {
+		switch row.Status {
+		case "queued":
+			queue.Queued = row.Count
+		case "running":
+			queue.Running = row.Count
+		}
+	}
+	queue.Failed = totals[ProbeFailed]
+	queue.Skipped = totals[ProbeSkipped]
+
+	due, err := s.q.CountDueProbes(ctx)
+	if err != nil {
+		return Queue{}, 0, fmt.Errorf("etrade: due probes: %w", err)
+	}
+	queue.DueProbes = due
+
+	completed, err := s.q.CountProbesCompletedSince(ctx, pgtype.Timestamptz{
+		Time:  time.Now().UTC().Add(-time.Hour),
+		Valid: true,
+	})
+	if err != nil {
+		return Queue{}, 0, fmt.Errorf("etrade: recent throughput: %w", err)
+	}
+	return queue, float64(completed) / 3600, nil
 }
 
 func (s *PostgresStore) state(ctx context.Context) (State, error) {

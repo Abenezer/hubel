@@ -40,6 +40,50 @@ func (q *Queries) ClaimFetchJob(ctx context.Context) (ClaimFetchJobRow, error) {
 	return i, err
 }
 
+const countDueProbes = `-- name: CountDueProbes :one
+SELECT count(*)::bigint AS count
+FROM etrade_tin_probes
+WHERE next_attempt_at IS NOT NULL AND next_attempt_at <= now()
+`
+
+func (q *Queries) CountDueProbes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countDueProbes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countFetchJobsByStatus = `-- name: CountFetchJobsByStatus :many
+SELECT status, count(*)::bigint AS count
+FROM etrade_tin_fetch_jobs
+GROUP BY status
+`
+
+type CountFetchJobsByStatusRow struct {
+	Status string `json:"status"`
+	Count  int64  `json:"count"`
+}
+
+func (q *Queries) CountFetchJobsByStatus(ctx context.Context) ([]CountFetchJobsByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countFetchJobsByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountFetchJobsByStatusRow{}
+	for rows.Next() {
+		var i CountFetchJobsByStatusRow
+		if err := rows.Scan(&i.Status, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countProbesByStatus = `-- name: CountProbesByStatus :many
 SELECT status, count(*)::bigint AS count
 FROM etrade_tin_probes
@@ -69,6 +113,19 @@ func (q *Queries) CountProbesByStatus(ctx context.Context) ([]CountProbesByStatu
 		return nil, err
 	}
 	return items, nil
+}
+
+const countProbesCompletedSince = `-- name: CountProbesCompletedSince :one
+SELECT count(*)::bigint AS count
+FROM etrade_tin_probes
+WHERE fetched_at IS NOT NULL AND fetched_at >= $1
+`
+
+func (q *Queries) CountProbesCompletedSince(ctx context.Context, since pgtype.Timestamptz) (int64, error) {
+	row := q.db.QueryRow(ctx, countProbesCompletedSince, since)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deleteManagers = `-- name: DeleteManagers :exec
