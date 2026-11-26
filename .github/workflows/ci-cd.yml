@@ -165,6 +165,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.deploy_tag || github.sha }}
+      - name: Require SSH host fingerprint
+        env:
+          SSH_FINGERPRINT: ${{ secrets.SSH_FINGERPRINT }}
+        run: |
+          if [ -z "$SSH_FINGERPRINT" ]; then
+            echo "::error::SSH_FINGERPRINT is required; refusing to deploy with host-key verification disabled."
+            exit 1
+          fi
       - name: Copy production Compose file
         uses: appleboy/scp-action@v1
         with:

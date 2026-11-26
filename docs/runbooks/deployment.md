@@ -158,7 +158,7 @@ docker compose -f /opt/hubel/docker-compose.prod.yml ps --format json \
   | grep -o 'ghcr.io/[^"]*:[0-9a-f]\{40\}' | head -n 1 | sed 's/.*://'
 # or inspect the image references directly:
 docker compose -f /opt/hubel/docker-compose.prod.yml images |
-  awk '$2 ~ /hubel-/ { print $3; exit }'
+  awk 'NR > 1 && $1 ~ /^hubel-/ { print $3; exit }'
 ```
 
 Export the tag you need explicitly, for example the full 40-character SHA of a
