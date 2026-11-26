@@ -23,7 +23,9 @@ services:
     volumes:
       - typesense-data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8108/health"]
+      # The pinned Typesense image has no curl/wget; bash's /dev/tcp is the
+      # only TCP probe guaranteed to be present.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8108'"]
       interval: 10s
       timeout: 5s
       retries: 5
