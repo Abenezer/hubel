@@ -258,3 +258,189 @@ func TestStoreCompanySourceRecords(t *testing.T) {
 	require.Len(t, records, 1)
 	assert.False(t, records[0].FirstSeenAt.Before(time.Now().Add(-time.Minute)), "newest first")
 }
+
+func TestStoreClaims(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	firstBusiness := seedBusiness(t, "Claim Co", "2000000001", "manual")
+	first := seedClaim(t, firstBusiness, "pending")
+	_, err := testPool.Exec(ctx, `UPDATE membership_claims SET requested_at = now() - interval '2 days' WHERE id = $1`, first)
+	require.NoError(t, err)
+
+	secondBusiness := seedBusiness(t, "Second Claim Co", "2000000003", "manual")
+	prior := seedClaim(t, secondBusiness, "rejected")
+	_, err = testPool.Exec(ctx, `UPDATE membership_claims SET requested_at = now() - interval '3 days' WHERE id = $1`, prior)
+	require.NoError(t, err)
+	second := seedClaim(t, secondBusiness, "pending")
+	_, err = testPool.Exec(ctx, `UPDATE membership_claims SET requested_at = now() - interval '1 day' WHERE id = $1`, second)
+	require.NoError(t, err)
+
+	approved := seedBusiness(t, "Approved Co", "2000000002", "manual")
+	seedClaim(t, approved, "approved")
+
+	claims, total, err := store.ListClaims(ctx, "pending", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	require.Len(t, claims, 2)
+	assert.Equal(t, first, claims[0].ID, "pending claims are oldest first")
+	assert.Equal(t, second, claims[1].ID)
+	assert.Equal(t, int64(0), claims[0].PriorClaims)
+	assert.Equal(t, int64(1), claims[1].PriorClaims)
+	assert.Equal(t, "Claim Co", claims[0].BusinessName)
+
+	claims, total, err = store.ListClaims(ctx, "approved", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	assert.Equal(t, "approved", claims[0].Status)
+
+	claims, total, err = store.ListClaims(ctx, "", 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), total)
+	assert.Len(t, claims, 1)
+}
+
+func TestStoreConflicts(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+	business := seedBusiness(t, "Conflict Co", "3000000001", "etrade")
+
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO business_conflicts (business_id, field, candidate_value, candidate_source,
+		                                chosen_value, chosen_source, rule, status, created_at, resolved_at)
+		VALUES
+			($1, 'address', '"A"', 'etrade', '"B"', 'manual', 'trust', 'open', now(), NULL),
+			($1, 'phone', '"1"', 'addisbiz', '"2"', 'manual', 'trust', 'resolved', now(), now())
+	`, business)
+	require.NoError(t, err)
+
+	items, total, err := store.ListConflicts(ctx, "open", "", "", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, "address", items[0].Field)
+
+	items, total, err = store.ListConflicts(ctx, "", "phone", "addisbiz", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, "phone", items[0].Field)
+
+	items, total, err = store.ListConflicts(ctx, "", "", "", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Len(t, items, 2)
+}
+
+func TestStoreCrawlerSources(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	sources, err := store.ListCrawlerSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, sources, 2, "only page/api sources with a control row are crawlers")
+	assert.Equal(t, "etrade", sources[0].Source)
+	assert.Equal(t, "addisbiz", sources[1].Source)
+	for _, source := range sources {
+		assert.True(t, source.SupportsRetry)
+		assert.True(t, source.SupportsReindex)
+		assert.Nil(t, source.Worker, "the worker has not reported yet")
+	}
+
+	_, err = store.GetCrawlerSource(ctx, "owner")
+	assert.ErrorIs(t, err, ErrNotCrawler)
+	_, err = store.GetCrawlerSource(ctx, "manual")
+	assert.ErrorIs(t, err, ErrNotCrawler)
+	_, err = store.GetCrawlerSource(ctx, "missing")
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO crawl_worker_state (source, worker_id, mode, env_enabled, daily_budget, last_seen)
+		VALUES ('etrade', 'w1', 'running', false, 30000, now())
+	`)
+	require.NoError(t, err)
+	item, err := store.GetCrawlerSource(ctx, "etrade")
+	require.NoError(t, err)
+	require.NotNil(t, item.Worker)
+	assert.True(t, item.Worker.Online)
+	assert.False(t, item.Worker.EnvEnabled)
+	assert.Equal(t, int64(30000), item.Worker.DailyBudget)
+}
+
+func TestStoreCreateCommand(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	cmd, control, err := store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "start", RequestedBy: "usr_admin", Note: "kick off",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "start", cmd.Command)
+	assert.Equal(t, "usr_admin", cmd.RequestedBy)
+	assert.Equal(t, "running", control.DesiredState)
+	assert.Equal(t, int64(2), control.ControlVersion)
+	assert.Equal(t, "kick off", control.ControlNote)
+
+	again, control, err := store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "start", RequestedBy: "usr_admin", Note: "double click",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, cmd.ID, again.ID, "an identical unconsumed command is deduped")
+	assert.Equal(t, int64(2), control.ControlVersion, "dedupe does not bump the version")
+
+	var count int64
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT count(*) FROM crawl_commands WHERE source = 'addisbiz'`).Scan(&count))
+	assert.Equal(t, int64(1), count)
+
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "pause", RequestedBy: "usr_admin",
+	})
+	require.NoError(t, err)
+	st, err := store.GetCrawlerSource(ctx, "addisbiz")
+	require.NoError(t, err)
+	assert.Equal(t, "paused", st.DesiredState)
+	assert.Equal(t, int64(3), st.ControlVersion)
+
+	_, _, err = store.CreateCommand(ctx, "owner", CommandInput{Command: "start", RequestedBy: "usr_admin"})
+	assert.ErrorIs(t, err, ErrNotCrawler)
+
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{Command: "bogus", RequestedBy: "usr_admin"})
+	assert.ErrorIs(t, err, ErrUnsupportedCommand)
+
+	_, err = testPool.Exec(ctx, `UPDATE source_registry SET supports_retry = false WHERE source = 'addisbiz'`)
+	require.NoError(t, err)
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{Command: "retry", RequestedBy: "usr_admin"})
+	assert.ErrorIs(t, err, ErrUnsupportedCommand)
+
+	_, err = testPool.Exec(ctx, `UPDATE source_registry SET supports_retry = true, supports_reindex = true WHERE source = 'addisbiz'`)
+	require.NoError(t, err)
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "retry", Args: []byte(`{"run_id":"` + uuid.NewString() + `"}`), RequestedBy: "usr_admin",
+	})
+	require.NoError(t, err)
+}
+
+func TestStoreListCommands(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	_, _, err := store.CreateCommand(ctx, "etrade", CommandInput{Command: "pause", RequestedBy: "alice"})
+	require.NoError(t, err)
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{Command: "start", RequestedBy: "bob"})
+	require.NoError(t, err)
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{Command: "stop", RequestedBy: "alice"})
+	require.NoError(t, err)
+
+	items, total, err := store.ListCommands(ctx, "addisbiz", "", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Len(t, items, 2)
+
+	items, total, err = store.ListCommands(ctx, "", "alice", 1, 50)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	for _, item := range items {
+		assert.Equal(t, "alice", item.RequestedBy)
+	}
+}

@@ -707,3 +707,530 @@ func (s *Store) CompanySourceRecords(ctx context.Context, id uuid.UUID, page, pe
 	}
 	return out, total, rows.Err()
 }
+
+// --- claims -----------------------------------------------------------------
+
+type ClaimListItem struct {
+	ID               uuid.UUID  `json:"id"`
+	BusinessID       uuid.UUID  `json:"business_id"`
+	BusinessName     string     `json:"business_name"`
+	TIN              string     `json:"tin"`
+	RequesterUserID  string     `json:"requester_user_id"`
+	Status           string     `json:"status"`
+	RequestedAt      time.Time  `json:"requested_at"`
+	ReviewedAt       *time.Time `json:"reviewed_at,omitempty"`
+	ReviewedByUserID *string    `json:"reviewed_by_user_id,omitempty"`
+	RejectionReason  *string    `json:"rejection_reason,omitempty"`
+	PriorClaims      int64      `json:"prior_claims"`
+}
+
+// ListClaims returns a page of claims. Pending claims are oldest first; every
+// other status is newest first.
+func (s *Store) ListClaims(ctx context.Context, status string, page, perPage int) ([]ClaimListItem, int64, error) {
+	page, perPage = clampPage(page, perPage)
+
+	var total int64
+	countQuery := `SELECT count(*) FROM membership_claims c`
+	args := []any{}
+	if status != "" {
+		countQuery += ` WHERE c.status = $1`
+		args = append(args, status)
+	}
+	if err := s.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("admin: count claims: %w", err)
+	}
+
+	where := ""
+	listArgs := []any{}
+	if status != "" {
+		where = " WHERE c.status = $1"
+		listArgs = append(listArgs, status)
+	}
+	order := "c.requested_at DESC, c.id DESC"
+	if status == "pending" {
+		order = "c.requested_at ASC, c.id ASC"
+	}
+	listArgs = append(listArgs, perPage, (page-1)*perPage)
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.id, c.business_id, b.registered_name, COALESCE(b.tin, ''),
+		       c.requester_user_id, c.status, c.requested_at, c.reviewed_at,
+		       c.reviewed_by_user_id, c.rejection_reason,
+		       (SELECT count(*) FROM membership_claims prior
+		        WHERE prior.business_id = c.business_id
+		          AND prior.requested_at < c.requested_at) AS prior_claims
+		FROM membership_claims c
+		JOIN businesses b ON b.id = c.business_id`+where+`
+		ORDER BY `+order+`
+		LIMIT $`+fmt.Sprint(len(listArgs)-1)+` OFFSET $`+fmt.Sprint(len(listArgs)), listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("admin: list claims: %w", err)
+	}
+	defer rows.Close()
+
+	out := []ClaimListItem{}
+	for rows.Next() {
+		var item ClaimListItem
+		if err := rows.Scan(&item.ID, &item.BusinessID, &item.BusinessName, &item.TIN,
+			&item.RequesterUserID, &item.Status, &item.RequestedAt, &item.ReviewedAt,
+			&item.ReviewedByUserID, &item.RejectionReason, &item.PriorClaims); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
+// --- conflicts --------------------------------------------------------------
+
+type ConflictListItem struct {
+	ID              int64           `json:"id"`
+	BusinessID      uuid.UUID       `json:"business_id"`
+	BusinessName    string          `json:"business_name"`
+	Field           string          `json:"field"`
+	CandidateValue  json.RawMessage `json:"candidate_value,omitempty"`
+	CandidateSource string          `json:"candidate_source"`
+	ChosenValue     json.RawMessage `json:"chosen_value,omitempty"`
+	ChosenSource    string          `json:"chosen_source"`
+	Rule            *string         `json:"rule,omitempty"`
+	Status          string          `json:"status"`
+	CreatedAt       *time.Time      `json:"created_at,omitempty"`
+	ResolvedAt      *time.Time      `json:"resolved_at,omitempty"`
+}
+
+// ListConflicts returns a read-only page of field conflicts.
+func (s *Store) ListConflicts(ctx context.Context, status, field, source string, page, perPage int) ([]ConflictListItem, int64, error) {
+	page, perPage = clampPage(page, perPage)
+
+	var (
+		where []string
+		args  []any
+	)
+	add := func(format string, value any) {
+		args = append(args, value)
+		where = append(where, fmt.Sprintf(format, len(args)))
+	}
+	if status != "" {
+		add("c.status = $%d", status)
+	}
+	if field != "" {
+		add("c.field = $%d", field)
+	}
+	if source != "" {
+		args = append(args, source)
+		n := len(args)
+		where = append(where, fmt.Sprintf("(c.candidate_source = $%d OR c.chosen_source = $%d)", n, n))
+	}
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM business_conflicts c`+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("admin: count conflicts: %w", err)
+	}
+
+	listArgs := append(append([]any{}, args...), perPage, (page-1)*perPage)
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.id, c.business_id, b.registered_name, c.field, c.candidate_value,
+		       c.candidate_source, c.chosen_value, c.chosen_source, c.rule,
+		       c.status, c.created_at, c.resolved_at
+		FROM business_conflicts c
+		JOIN businesses b ON b.id = c.business_id`+whereSQL+`
+		ORDER BY c.created_at DESC NULLS LAST, c.id DESC
+		LIMIT $`+fmt.Sprint(len(args)+1)+` OFFSET $`+fmt.Sprint(len(args)+2), listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("admin: list conflicts: %w", err)
+	}
+	defer rows.Close()
+
+	out := []ConflictListItem{}
+	for rows.Next() {
+		var item ConflictListItem
+		if err := rows.Scan(&item.ID, &item.BusinessID, &item.BusinessName, &item.Field,
+			&item.CandidateValue, &item.CandidateSource, &item.ChosenValue,
+			&item.ChosenSource, &item.Rule, &item.Status, &item.CreatedAt,
+			&item.ResolvedAt); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
+// --- crawler sources --------------------------------------------------------
+
+type WorkerView struct {
+	WorkerID     string     `json:"worker_id"`
+	Mode         string     `json:"mode"`
+	Online       bool       `json:"online"`
+	EnvEnabled   bool       `json:"env_enabled"`
+	DailyBudget  int64      `json:"daily_budget"`
+	CurrentRunID *uuid.UUID `json:"current_run_id,omitempty"`
+	CurrentItem  string     `json:"current_item"`
+	LastSeen     *time.Time `json:"last_seen,omitempty"`
+	Note         string     `json:"note"`
+}
+
+type CrawlerSource struct {
+	Source            string      `json:"source"`
+	DisplayName       string      `json:"display_name"`
+	Kind              string      `json:"kind"`
+	TrustRank         int         `json:"trust_rank"`
+	Enabled           bool        `json:"enabled"`
+	SupportsRetry     bool        `json:"supports_retry"`
+	SupportsReindex   bool        `json:"supports_reindex"`
+	DesiredState      string      `json:"desired_state"`
+	ControlVersion    int64       `json:"control_version"`
+	ControlNote       string      `json:"control_note"`
+	ControlUpdatedBy  string      `json:"control_updated_by"`
+	ControlUpdatedAt  time.Time   `json:"control_updated_at"`
+	Worker            *WorkerView `json:"worker,omitempty"`
+	TodayHTTPRequests int64       `json:"today_http_requests"`
+	DailyBudget       int64       `json:"daily_budget"`
+}
+
+const crawlerSourceSelect = `
+	SELECT r.source, r.display_name, r.kind, r.trust_rank, r.enabled,
+	       r.supports_retry, r.supports_reindex,
+	       c.desired_state, c.version, c.note, c.updated_by, c.updated_at,
+	       w.worker_id, w.mode, w.env_enabled, w.daily_budget,
+	       w.current_run_id, w.current_item, w.note, w.last_seen,
+	       COALESCE(u.http_requests, 0)
+	FROM source_registry r
+	JOIN crawl_control c ON c.source = r.source
+	LEFT JOIN crawl_worker_state w ON w.source = r.source
+	LEFT JOIN crawl_usage u ON u.source = r.source
+	                       AND u.day = (now() AT TIME ZONE 'UTC')::date
+	WHERE r.kind IN ('page', 'api')`
+
+// ListCrawlerSources returns crawl-capable sources only, so provenance labels
+// never appear as fake crawlers.
+func (s *Store) ListCrawlerSources(ctx context.Context) ([]CrawlerSource, error) {
+	rows, err := s.pool.Query(ctx, crawlerSourceSelect+` ORDER BY r.trust_rank, r.source`)
+	if err != nil {
+		return nil, fmt.Errorf("admin: list crawler sources: %w", err)
+	}
+	defer rows.Close()
+
+	out := []CrawlerSource{}
+	for rows.Next() {
+		item, err := scanCrawlerSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// GetCrawlerSource reads one crawler source or reports why it is not one.
+func (s *Store) GetCrawlerSource(ctx context.Context, source string) (*CrawlerSource, error) {
+	item, err := scanCrawlerSource(s.pool.QueryRow(ctx, crawlerSourceSelect+` AND r.source = $1`, source))
+	if errors.Is(err, pgx.ErrNoRows) {
+		var kind string
+		kerr := s.pool.QueryRow(ctx, `SELECT kind FROM source_registry WHERE source = $1`, source).Scan(&kind)
+		if errors.Is(kerr, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if kerr != nil {
+			return nil, kerr
+		}
+		return nil, ErrNotCrawler
+	}
+	if err != nil {
+		return nil, fmt.Errorf("admin: crawler source %q: %w", source, err)
+	}
+	return &item, nil
+}
+
+func scanCrawlerSource(row rowScanner) (CrawlerSource, error) {
+	var (
+		item       CrawlerSource
+		workerID   pgtype.Text
+		mode       pgtype.Text
+		envEnabled pgtype.Bool
+		daily      pgtype.Int8
+		runID      pgtype.UUID
+		itemText   pgtype.Text
+		workerNote pgtype.Text
+		lastSeen   pgtype.Timestamptz
+	)
+	if err := row.Scan(&item.Source, &item.DisplayName, &item.Kind, &item.TrustRank,
+		&item.Enabled, &item.SupportsRetry, &item.SupportsReindex,
+		&item.DesiredState, &item.ControlVersion, &item.ControlNote,
+		&item.ControlUpdatedBy, &item.ControlUpdatedAt,
+		&workerID, &mode, &envEnabled, &daily, &runID, &itemText,
+		&workerNote, &lastSeen, &item.TodayHTTPRequests); err != nil {
+		return CrawlerSource{}, err
+	}
+	if workerID.Valid {
+		w := &WorkerView{
+			WorkerID:    workerID.String,
+			Mode:        mode.String,
+			EnvEnabled:  envEnabled.Bool,
+			DailyBudget: daily.Int64,
+			CurrentItem: itemText.String,
+			Note:        workerNote.String,
+		}
+		if runID.Valid {
+			id := uuid.UUID(runID.Bytes)
+			w.CurrentRunID = &id
+		}
+		if lastSeen.Valid {
+			t := lastSeen.Time
+			w.LastSeen = &t
+			w.Online = time.Since(t) < 60*time.Second
+		}
+		item.Worker = w
+		item.DailyBudget = daily.Int64
+	}
+	return item, nil
+}
+
+// --- commands ---------------------------------------------------------------
+
+type Command struct {
+	ID          int64           `json:"id"`
+	Source      string          `json:"source"`
+	Command     string          `json:"command"`
+	Args        json.RawMessage `json:"args"`
+	RequestedBy string          `json:"requested_by"`
+	RequestedAt time.Time       `json:"requested_at"`
+	ConsumedAt  *time.Time      `json:"consumed_at,omitempty"`
+	ConsumedBy  *string         `json:"consumed_by,omitempty"`
+	Result      *string         `json:"result,omitempty"`
+	Error       *string         `json:"error,omitempty"`
+}
+
+type CommandInput struct {
+	Command     string
+	Args        json.RawMessage
+	RequestedBy string
+	Note        string
+}
+
+var validCommands = map[string]bool{
+	"start": true, "pause": true, "stop": true, "retry": true, "reindex": true,
+}
+
+// CreateCommand applies operator intent and records the audit row in one
+// transaction. An identical unconsumed command is returned instead of inserting
+// a duplicate, and does not bump the control version again.
+func (s *Store) CreateCommand(ctx context.Context, source string, in CommandInput) (Command, CrawlerSource, error) {
+	if !validCommands[in.Command] {
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: unknown command %q", ErrUnsupportedCommand, in.Command)
+	}
+	if len(in.Args) == 0 {
+		in.Args = json.RawMessage(`{}`)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Command{}, CrawlerSource{}, fmt.Errorf("admin: begin command: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		kind            string
+		enabled         bool
+		supportsRetry   bool
+		supportsReindex bool
+		desiredState    string
+		version         int64
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT r.kind, r.enabled, r.supports_retry, r.supports_reindex,
+		       c.desired_state, c.version
+		FROM source_registry r
+		JOIN crawl_control c ON c.source = r.source
+		WHERE r.source = $1
+		FOR UPDATE OF c
+	`, source).Scan(&kind, &enabled, &supportsRetry, &supportsReindex, &desiredState, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var exists string
+		kerr := tx.QueryRow(ctx, `SELECT source FROM source_registry WHERE source = $1`, source).Scan(&exists)
+		if errors.Is(kerr, pgx.ErrNoRows) {
+			return Command{}, CrawlerSource{}, ErrNotFound
+		}
+		return Command{}, CrawlerSource{}, ErrNotCrawler
+	}
+	if err != nil {
+		return Command{}, CrawlerSource{}, fmt.Errorf("admin: command source %q: %w", source, err)
+	}
+	if in.Command == "retry" && !supportsRetry {
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: retry", ErrUnsupportedCommand)
+	}
+	if in.Command == "reindex" && !supportsReindex {
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: reindex", ErrUnsupportedCommand)
+	}
+	if !enabled {
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: source %q is disabled", ErrUnsupportedCommand, source)
+	}
+
+	existing, err := queryCommand(ctx, tx, `
+		SELECT id, source, command, args, requested_by, requested_at,
+		       consumed_at, consumed_by, result, error
+		FROM crawl_commands
+		WHERE source = $1 AND command = $2 AND args = $3::jsonb AND consumed_at IS NULL
+		ORDER BY requested_at DESC, id DESC
+		LIMIT 1
+	`, source, in.Command, string(in.Args))
+	if err == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return Command{}, CrawlerSource{}, fmt.Errorf("admin: commit command: %w", err)
+		}
+		item, gerr := s.GetCrawlerSource(ctx, source)
+		if gerr != nil {
+			return Command{}, CrawlerSource{}, gerr
+		}
+		return existing, *item, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Command{}, CrawlerSource{}, err
+	}
+
+	if in.Command == "start" || in.Command == "pause" || in.Command == "stop" {
+		target := map[string]string{
+			"start": "running", "pause": "paused", "stop": "stopped",
+		}[in.Command]
+		if _, err := tx.Exec(ctx, `
+			UPDATE crawl_control
+			SET desired_state = $2, version = version + 1, note = $3,
+			    updated_by = $4, updated_at = NOW()
+			WHERE source = $1
+		`, source, target, in.Note, in.RequestedBy); err != nil {
+			return Command{}, CrawlerSource{}, fmt.Errorf("admin: update control: %w", err)
+		}
+	}
+
+	created, err := queryCommand(ctx, tx, `
+		INSERT INTO crawl_commands (source, command, args, requested_by)
+		VALUES ($1, $2, $3::jsonb, $4)
+		RETURNING id, source, command, args, requested_by, requested_at,
+		          consumed_at, consumed_by, result, error
+	`, source, in.Command, string(in.Args), in.RequestedBy)
+	if err != nil {
+		return Command{}, CrawlerSource{}, fmt.Errorf("admin: insert command: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Command{}, CrawlerSource{}, fmt.Errorf("admin: commit command: %w", err)
+	}
+
+	item, err := s.GetCrawlerSource(ctx, source)
+	if err != nil {
+		return Command{}, CrawlerSource{}, err
+	}
+	return created, *item, nil
+}
+
+// ListCommands pages the command journal.
+func (s *Store) ListCommands(ctx context.Context, source, actor string, page, perPage int) ([]Command, int64, error) {
+	page, perPage = clampPage(page, perPage)
+
+	var (
+		where []string
+		args  []any
+	)
+	add := func(format string, value any) {
+		args = append(args, value)
+		where = append(where, fmt.Sprintf(format, len(args)))
+	}
+	if source != "" {
+		add("source = $%d", source)
+	}
+	if actor != "" {
+		add("requested_by = $%d", actor)
+	}
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM crawl_commands`+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("admin: count commands: %w", err)
+	}
+
+	listArgs := append(append([]any{}, args...), perPage, (page-1)*perPage)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, source, command, args, requested_by, requested_at,
+		       consumed_at, consumed_by, result, error
+		FROM crawl_commands`+whereSQL+`
+		ORDER BY requested_at DESC, id DESC
+		LIMIT $`+fmt.Sprint(len(args)+1)+` OFFSET $`+fmt.Sprint(len(args)+2), listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("admin: list commands: %w", err)
+	}
+	defer rows.Close()
+
+	out := []Command{}
+	for rows.Next() {
+		item, err := scanAdminCommand(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
+type queryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func queryCommand(ctx context.Context, q queryRower, query string, args ...any) (Command, error) {
+	return scanAdminCommand(q.QueryRow(ctx, query, args...))
+}
+
+func scanAdminCommand(row rowScanner) (Command, error) {
+	var (
+		item       Command
+		consumedAt pgtype.Timestamptz
+		consumedBy pgtype.Text
+		result     pgtype.Text
+		errText    pgtype.Text
+	)
+	if err := row.Scan(&item.ID, &item.Source, &item.Command, &item.Args,
+		&item.RequestedBy, &item.RequestedAt, &consumedAt, &consumedBy,
+		&result, &errText); err != nil {
+		return Command{}, err
+	}
+	if consumedAt.Valid {
+		t := consumedAt.Time
+		item.ConsumedAt = &t
+	}
+	if consumedBy.Valid {
+		v := consumedBy.String
+		item.ConsumedBy = &v
+	}
+	if result.Valid {
+		v := result.String
+		item.Result = &v
+	}
+	if errText.Valid {
+		v := errText.String
+		item.Error = &v
+	}
+	return item, nil
+}
+
+func clampPage(page, perPage int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 {
+		perPage = 50
+	}
+	if perPage > 100 {
+		perPage = 100
+	}
+	return page, perPage
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
