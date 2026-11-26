@@ -3,7 +3,7 @@ import { HUBEL_API_URL } from "@/lib/env";
 /** Same-origin check for BFF mutations. Absent Origin is allowed for curl/tests. */
 export function isSameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
-  if (!origin) {
+  if (origin === null) {
     return true;
   }
   const host = request.headers.get("host");
@@ -29,7 +29,9 @@ export function errorResponse(status: number, title: string, detail: string): Re
 /** Forwards a Hubel API response body and status unchanged. */
 export async function forwardResponse(response: Response): Promise<Response> {
   const body = await response.text();
-  return new Response(body, {
+  const nullBody =
+    response.status === 204 || response.status === 205 || response.status === 304;
+  return new Response(nullBody ? null : body, {
     status: response.status,
     headers: {
       "content-type": response.headers.get("content-type") ?? "application/json",
