@@ -64,6 +64,11 @@ func SetupRoutes(
 	claimsHandler := handlers.NewClaimsHandler(claimService, claimReviewService)
 	profileHandler := handlers.NewProfileHandler()
 
+	// Claim routes (authenticated)
+	claims := api.Group("/claims")
+	claims.Use(middleware.AuthMiddleware(truAuthClient))
+	claims.Get("/me", claimsHandler.ListMyClaims)
+
 	// Business routes
 	businesses := api.Group("/businesses")
 
