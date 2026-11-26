@@ -13,7 +13,9 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/typesense/typesense-go/typesense"
 
+	"hubel/server/internal/admin"
 	"hubel/server/internal/api"
+	"hubel/server/internal/api/handlers"
 	"hubel/server/internal/business"
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
@@ -118,7 +120,9 @@ func main() {
 	etradeReader := etrade.NewPostgresStore(dbPool, sharedStore)
 	etradeReader.SetBaseURL(cfg.EtradeBaseURL)
 	etradeReader.SetDailyBudget(cfg.EtradeDailyRequestBudget)
-	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool, etradeReader, cfg.LookupWait, cfg.EtradeHeartbeatTTL, etradeReader)
+	adminStore := admin.NewStore(dbPool)
+	adminHandler := handlers.NewAdminHandler(adminStore, sharedStore, etradeReader, cfg.AdminQueryTimeout)
+	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool, etradeReader, cfg.LookupWait, cfg.EtradeHeartbeatTTL, etradeReader, adminHandler)
 
 	// Start server
 	go func() {

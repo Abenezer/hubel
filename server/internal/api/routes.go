@@ -27,6 +27,7 @@ func SetupRoutes(
 	lookupWait time.Duration,
 	workerTTL time.Duration,
 	registryReader etrade.Reader,
+	adminHandler *handlers.AdminHandler,
 ) {
 	// Middleware setup
 	app.Use(recover.New())
@@ -100,12 +101,15 @@ func SetupRoutes(
 	onboardingGroup.Get("/:businessId/profile/completion", profileHandler.GetCompletion)
 	onboardingGroup.Post("/:businessId/profile/publish", profileHandler.PublishProfile)
 
-	// Admin-only claim review endpoints
+	// Admin-only endpoints. Go remains the authorization authority; the admin
+	// app only forwards the session cookie.
 	admin := api.Group("/admin")
-	adminClaims := admin.Group("/claims")
-	adminClaims.Use(middleware.AuthMiddleware(truAuthClient))
-	adminClaims.Use(middleware.RequireRole("admin"))
-	adminClaims.Post("/:claimId/review", claimsHandler.ReviewClaim)
+	admin.Use(middleware.AuthMiddleware(truAuthClient))
+	admin.Use(middleware.RequireRole("admin"))
+	admin.Post("/claims/:claimId/review", claimsHandler.ReviewClaim)
+	if adminHandler != nil {
+		adminHandler.Register(admin)
+	}
 
 	if registryReader != nil {
 		registryHandler := handlers.NewRegistryHandler(registryReader)

@@ -30,7 +30,8 @@ type Config struct {
 	TruAuthCacheTTL time.Duration `env:"TRUAUTH_CACHE_TTL" envDefault:"5m"`
 
 	// Performance
-	BulkImportBatchSize int `env:"BULK_IMPORT_BATCH_SIZE" envDefault:"250"`
+	BulkImportBatchSize int           `env:"BULK_IMPORT_BATCH_SIZE" envDefault:"250"`
+	AdminQueryTimeout   time.Duration `env:"ADMIN_QUERY_TIMEOUT" envDefault:"5s"`
 
 	// Crawler (shared by every ingestion source; see design §12.2)
 	CrawlerContactURL         string        `env:"CRAWLER_CONTACT_URL" envDefault:""`

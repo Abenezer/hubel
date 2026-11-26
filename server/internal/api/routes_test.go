@@ -75,6 +75,7 @@ func adminApp(t *testing.T) *fiber.App {
 		0,
 		0,
 		stubRegistryReader{},
+		nil,
 	)
 	return app
 }
