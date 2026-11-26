@@ -253,3 +253,6 @@ out/
 *.iml
 *.log
 .env*
+# Admin app source lives under src/lib, which the generic lib/ rule would ignore
+!admin/src/lib/
+!admin/src/lib/**
