@@ -143,3 +143,22 @@ func TestMalformed200IsTransient(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrTransient), "got %v", err)
 }
+
+func TestProvenanceURLsFollowConfiguredBase(t *testing.T) {
+	assert.Equal(t,
+		"https://staging.example/api/Registration/GetRegistrationInfoByTin/0036747459/en",
+		RegistrationURLFor("https://staging.example/", "0036747459"))
+
+	license := LicenseURLFor("https://staging.example", "AACATB/14/673/43371532/2018", "0036747459")
+	assert.Contains(t, license, "https://staging.example/api/BusinessMain/GetBusinessByLicenseNo?")
+	assert.Equal(t, "https://etrade.gov.et", normalizeBase(""))
+}
+
+func TestBuildRecordUsesConfiguredBaseForProvenance(t *testing.T) {
+	reg := fixture[Registration](t, "reg_sole_proprietor.json")
+	rec, err := BuildRecord(reg, nil, legalTypes(), "https://staging.example")
+	require.NoError(t, err)
+	assert.Equal(t,
+		"https://staging.example/api/Registration/GetRegistrationInfoByTin/0036747459/en",
+		rec.SourceURL)
+}

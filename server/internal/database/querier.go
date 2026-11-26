@@ -36,7 +36,7 @@ type Querier interface {
 	DeleteMembershipsByBusiness(ctx context.Context, businessID pgtype.UUID) error
 	DeleteProfile(ctx context.Context, businessID pgtype.UUID) error
 	EnqueueDueTINs(ctx context.Context) (int64, error)
-	EnqueueFetchJob(ctx context.Context, arg EnqueueFetchJobParams) error
+	EnqueueFetchJob(ctx context.Context, arg EnqueueFetchJobParams) (int64, error)
 	EnsureOwnerPhone(ctx context.Context, businessID pgtype.UUID) error
 	FindBusinessBySourceTIN(ctx context.Context, tin string) (FindBusinessBySourceTINRow, error)
 	FindBusinessByTIN(ctx context.Context, tin pgtype.Text) (FindBusinessByTINRow, error)

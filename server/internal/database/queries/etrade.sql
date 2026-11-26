@@ -29,7 +29,7 @@ ON CONFLICT (tin) DO UPDATE SET
     fetched_at = COALESCE(EXCLUDED.fetched_at, etrade_tin_probes.fetched_at),
     quality_flags = EXCLUDED.quality_flags;
 
--- name: EnqueueFetchJob :exec
+-- name: EnqueueFetchJob :execrows
 INSERT INTO etrade_tin_fetch_jobs (tin, priority, status)
 VALUES (@tin::char(10), @priority, 'queued')
 ON CONFLICT (tin) DO UPDATE SET

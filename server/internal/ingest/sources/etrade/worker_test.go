@@ -35,23 +35,24 @@ func (f *fakeWorkerPortal) License(_ context.Context, licenseNo, tin string) (*L
 }
 
 type fakeWorkerStore struct {
-	commits      []Outcome
-	onCommit     func(Outcome)
-	jobs         []*Job
-	ranges       []*Range
-	usage        int64
-	claimed      bool
-	legal        map[string]business.BusinessType
-	heartbeats   []string
-	enqueued     int64
-	rangeClaims  int
-	completed    int
-	probes       map[string]*Probe
-	skips        int
-	onSkip       func()
-	released     []string
-	reclaimCalls int
-	enqueueCalls int
+	commits       []Outcome
+	onCommit      func(Outcome)
+	jobs          []*Job
+	ranges        []*Range
+	usage         int64
+	claimed       bool
+	legal         map[string]business.BusinessType
+	heartbeats    []string
+	enqueued      int64
+	rangeClaims   int
+	completed     int
+	probes        map[string]*Probe
+	skips         int
+	onSkip        func()
+	released      []string
+	reclaimCalls  int
+	enqueueCalls  int
+	failCancelled bool
 }
 
 func (f *fakeWorkerStore) TryLock(context.Context) (func(), bool, error) {
@@ -93,7 +94,10 @@ func (f *fakeWorkerStore) CompleteRange(context.Context, *Range) error {
 	return nil
 }
 
-func (f *fakeWorkerStore) CommitOutcome(_ context.Context, out Outcome, _ ingest.Publisher) (uuid.UUID, error) {
+func (f *fakeWorkerStore) CommitOutcome(ctx context.Context, out Outcome, _ ingest.Publisher) (uuid.UUID, error) {
+	if f.failCancelled && ctx.Err() != nil {
+		return uuid.Nil, ctx.Err()
+	}
 	f.commits = append(f.commits, out)
 	if out.RangeID != uuid.Nil && len(f.ranges) > 0 && f.ranges[0].ID == out.RangeID {
 		f.ranges[0].LastTIN = out.NextTIN
@@ -479,4 +483,75 @@ func TestWorkerPermanentErrorIsSkipped(t *testing.T) {
 	require.Len(t, store.commits, 1)
 	assert.Equal(t, ProbeSkipped, store.commits[0].Status)
 	assert.Equal(t, workerNow.Add(30*24*time.Hour), store.commits[0].NextAttemptAt)
+}
+
+func TestWorkerPriorityReserveRunsAboveBackgroundCap(t *testing.T) {
+	cfg := testWorkerConfig()
+	cfg.Budget = 10
+	cfg.PriorityReserve = 5
+	portal := &fakeWorkerPortal{reg: func(tin string) (*Registration, error) {
+		return workerRegistration(tin, "ASSEFA DEMISSE"), nil
+	}}
+	store := &fakeWorkerStore{
+		usage: 10, // background cap reached, reserve still available
+		jobs:  []*Job{{TIN: "0036747459", Priority: 100}},
+	}
+	worker, runCtx, cancel := testWorker(portal, store, cfg)
+	store.onCommit = func(Outcome) { cancel() }
+
+	require.NoError(t, worker.Run(runCtx))
+	require.Len(t, store.commits, 1, "a priority job may use the reserve")
+	assert.Equal(t, "0036747459", store.commits[0].TIN)
+}
+
+func TestWorkerPausesAnHourAfterFiveRateLimits(t *testing.T) {
+	portal := &fakeWorkerPortal{reg: func(string) (*Registration, error) { return nil, ErrRateLimited }}
+	store := &fakeWorkerStore{ranges: []*Range{testRange(0)}}
+	worker, runCtx, cancel := testWorker(portal, store, testWorkerConfig())
+
+	var paused []time.Duration
+	worker.sleep = func(ctx context.Context, d time.Duration) error {
+		paused = append(paused, d)
+		if d == time.Hour {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	}
+
+	require.NoError(t, worker.Run(runCtx))
+	assert.Len(t, store.commits, 5)
+	assert.Contains(t, paused, time.Hour, "five consecutive 417s must pause the worker")
+	assert.Contains(t, store.heartbeats, "paused_waf")
+	assert.Equal(t, 5, portal.regCalls, "no fetch happens during the pause")
+}
+
+func TestWorkerCancelledContextIsClean(t *testing.T) {
+	portal := &fakeWorkerPortal{reg: func(string) (*Registration, error) {
+		t.Fatal("a cancelled worker must not fetch")
+		return nil, nil
+	}}
+	store := &fakeWorkerStore{ranges: []*Range{testRange(0)}}
+	worker, runCtx, cancel := testWorker(portal, store, testWorkerConfig())
+	cancel()
+
+	require.NoError(t, worker.Run(runCtx))
+	assert.Zero(t, portal.regCalls)
+}
+
+func TestWorkerReleasesJobWhenShutdownInterrupts(t *testing.T) {
+	store := &fakeWorkerStore{
+		jobs:          []*Job{{TIN: "0036747459", Priority: 100}},
+		failCancelled: true,
+	}
+	var cancel context.CancelFunc
+	portal := &fakeWorkerPortal{reg: func(string) (*Registration, error) {
+		cancel()
+		return nil, context.Canceled
+	}}
+	worker, runCtx, cancelFn := testWorker(portal, store, testWorkerConfig())
+	cancel = cancelFn
+
+	require.NoError(t, worker.Run(runCtx))
+	assert.Equal(t, []string{"0036747459"}, store.released, "an interrupted job returns to the queue")
 }

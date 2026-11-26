@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"hubel/server/internal/business"
 	"hubel/server/internal/ingest"
@@ -43,6 +44,8 @@ type WorkerConfig struct {
 	// EnqueueEvery controls how often the run loop turns due probes and stale
 	// running jobs back into work. Zero means five minutes.
 	EnqueueEvery time.Duration
+	// BaseURL is the portal base recorded in provenance URLs.
+	BaseURL string
 }
 
 // Worker processes priority jobs first, then budgeted ranges.
@@ -55,6 +58,7 @@ type Worker struct {
 
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
+	log   zerolog.Logger
 }
 
 func NewWorker(portal Portal, store WorkerStore, publisher ingest.Publisher, indexer ingest.Indexer, cfg WorkerConfig) *Worker {
@@ -66,6 +70,7 @@ func NewWorker(portal Portal, store WorkerStore, publisher ingest.Publisher, ind
 		cfg:       cfg,
 		now:       func() time.Time { return time.Now().UTC() },
 		sleep:     sleepContext,
+		log:       zerolog.Nop(),
 	}
 }
 
@@ -114,8 +119,16 @@ func (w *Worker) Run(ctx context.Context) error {
 			every = 5 * time.Minute
 		}
 		if lastMaintenance.IsZero() || w.now().Sub(lastMaintenance) >= every {
-			_, _ = w.store.EnqueueDueTINs(ctx)
-			_, _ = w.store.ReclaimStaleJobs(ctx, w.now().Add(-15*time.Minute))
+			if n, qerr := w.store.EnqueueDueTINs(ctx); qerr != nil {
+				w.log.Warn().Err(qerr).Msg("etrade: enqueue due probes failed")
+			} else if n > 0 {
+				w.log.Info().Int64("jobs", n).Msg("etrade: enqueued due probes")
+			}
+			if n, rerr := w.store.ReclaimStaleJobs(ctx, w.now().Add(-15*time.Minute)); rerr != nil {
+				w.log.Warn().Err(rerr).Msg("etrade: reclaim stale jobs failed")
+			} else if n > 0 {
+				w.log.Info().Int64("jobs", n).Msg("etrade: reclaimed stale jobs")
+			}
 			lastMaintenance = w.now()
 		}
 
@@ -291,7 +304,7 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 			details[summary.LicenceNumber] = detail
 		}
 
-		record, buildErr := BuildRecord(reg, details, legal)
+		record, buildErr := BuildRecord(reg, details, legal, w.cfg.BaseURL)
 		if buildErr != nil {
 			// An unparseable or incomplete identity is not retried soon.
 			out.Status = ProbeSkipped
@@ -323,8 +336,12 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 		return limited, fmt.Errorf("etrade worker: commit %s: %w", tin, err)
 	}
 	if businessID != uuid.Nil && w.indexer != nil {
-		// Indexing is derived; the shared reindex command repairs a failure.
-		_ = w.indexer.IndexBusiness(ctx, businessID)
+		// Indexing is derived; the shared reindex command repairs a failure, but
+		// a silent failure hides drift until someone notices.
+		if err := w.indexer.IndexBusiness(ctx, businessID); err != nil {
+			w.log.Warn().Err(err).Str("tin", tin).Str("business_id", businessID.String()).
+				Msg("etrade: index business failed; run crawler reindex")
+		}
 	}
 	return limited, nil
 }

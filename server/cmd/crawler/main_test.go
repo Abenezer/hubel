@@ -269,6 +269,25 @@ func TestSurveyAndRevalidateAreUsageErrors(t *testing.T) {
 	}
 }
 
+func TestRunRejectsPageCrawlFlagsForEtrade(t *testing.T) {
+	cases := map[string][]string{
+		"--dry-run":      {"run", "--source", "etrade", "--dry-run"},
+		"--new":          {"run", "--source", "etrade", "--new"},
+		"--max-details":  {"run", "--source", "etrade", "--max-details", "5"},
+		"--max-requests": {"run", "--source", "etrade", "--max-requests", "5"},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			deps, capture := testCLIDeps(t, testConfig(), &cliRuntime{})
+			err := run(args, deps)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, errUsage)
+			assert.Contains(t, err.Error(), "not supported for source etrade")
+			assert.Zero(t, capture.calls, "the runtime must not be built for a rejected invocation")
+		})
+	}
+}
+
 func TestExitCode(t *testing.T) {
 	assert.Equal(t, 0, exitCode(nil))
 	assert.Equal(t, 2, exitCode(errUsage))

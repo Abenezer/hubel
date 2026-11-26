@@ -42,5 +42,6 @@ func (s *Source) Run(ctx context.Context, _ ingest.Deps) error {
 		return errors.New("etrade: portal is not configured")
 	}
 	worker := NewWorker(s.cfg.Portal, s.cfg.Store, s.cfg.Publisher, s.cfg.Indexer, s.cfg.Worker)
+	worker.log = s.cfg.Log
 	return worker.Run(ctx)
 }

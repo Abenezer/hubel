@@ -28,7 +28,9 @@ func (s *stubRegistryReader) GetDetail(context.Context, string) (*business.Detai
 func (s *stubRegistryReader) GetProbe(context.Context, string) (*etrade.Probe, error) {
 	return nil, etrade.ErrNotFound
 }
-func (s *stubRegistryReader) EnqueueFetch(context.Context, string) error { return nil }
+func (s *stubRegistryReader) EnqueueFetch(context.Context, string) (bool, error) {
+	return true, nil
+}
 func (s *stubRegistryReader) WorkerHealthy(context.Context, time.Duration) (bool, error) {
 	return true, nil
 }

@@ -100,7 +100,7 @@ func (q *Queries) EnqueueDueTINs(ctx context.Context) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
-const enqueueFetchJob = `-- name: EnqueueFetchJob :exec
+const enqueueFetchJob = `-- name: EnqueueFetchJob :execrows
 INSERT INTO etrade_tin_fetch_jobs (tin, priority, status)
 VALUES ($1::char(10), $2, 'queued')
 ON CONFLICT (tin) DO UPDATE SET
@@ -115,9 +115,12 @@ type EnqueueFetchJobParams struct {
 	Priority int32  `json:"priority"`
 }
 
-func (q *Queries) EnqueueFetchJob(ctx context.Context, arg EnqueueFetchJobParams) error {
-	_, err := q.db.Exec(ctx, enqueueFetchJob, arg.Tin, arg.Priority)
-	return err
+func (q *Queries) EnqueueFetchJob(ctx context.Context, arg EnqueueFetchJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enqueueFetchJob, arg.Tin, arg.Priority)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const finishFetchJob = `-- name: FinishFetchJob :exec

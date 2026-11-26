@@ -18,11 +18,13 @@ import (
 // sequenceTINReader returns one queued detail per GetDetail call; a nil entry
 // is a cache miss. It records enqueues so tests can assert queue policy.
 type sequenceTINReader struct {
-	details []*business.Detail
-	probe   *business.RegistryProbe
-	healthy bool
-	queued  []string
-	calls   int
+	details    []*business.Detail
+	probes     []*business.RegistryProbe
+	probe      *business.RegistryProbe
+	healthy    bool
+	queueFalse bool
+	queued     []string
+	calls      int
 }
 
 func (s *sequenceTINReader) GetDetail(context.Context, string) (*business.Detail, error) {
@@ -35,12 +37,19 @@ func (s *sequenceTINReader) GetDetail(context.Context, string) (*business.Detail
 }
 
 func (s *sequenceTINReader) GetProbe(context.Context, string) (*business.RegistryProbe, error) {
+	if len(s.probes) > 0 {
+		probe := s.probes[0]
+		if len(s.probes) > 1 {
+			s.probes = s.probes[1:]
+		}
+		return probe, nil
+	}
 	return s.probe, nil
 }
 
-func (s *sequenceTINReader) EnqueueFetch(_ context.Context, tin string) error {
+func (s *sequenceTINReader) EnqueueFetch(_ context.Context, tin string) (bool, error) {
 	s.queued = append(s.queued, tin)
-	return nil
+	return !s.queueFalse, nil
 }
 
 func (s *sequenceTINReader) WorkerHealthy(context.Context, time.Duration) (bool, error) {
@@ -211,4 +220,31 @@ func TestDefaultMissFailedFreshDoesNotQueue(t *testing.T) {
 	assert.False(t, body.Meta.FetchQueued)
 	assert.NotEmpty(t, body.Meta.NextAttemptAt)
 	assert.Empty(t, reader.queued)
+}
+
+func TestDefaultMissDoneJobDoesNotClaimQueue(t *testing.T) {
+	reader := &sequenceTINReader{healthy: true, queueFalse: true}
+	handler := handlers.NewBusinessHandler(nil, nil, handlers.WithEtrade(reader, time.Second))
+
+	resp, body := doTINRequest(t, handler, "0036747459", false)
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	assert.False(t, body.Meta.FetchQueued, "an already-done job must not be reported as queued")
+}
+
+func TestWaitObservesFailureDuringWait(t *testing.T) {
+	next := futureTime()
+	reader := &sequenceTINReader{
+		healthy: true,
+		probes: []*business.RegistryProbe{
+			nil, // first probe in registryMiss: no prior attempt
+			{Status: "failed", NextAttemptAt: next},
+		},
+	}
+	handler := handlers.NewBusinessHandler(nil, nil, handlers.WithEtrade(reader, 700*time.Millisecond))
+
+	resp, body := doTINRequest(t, handler, "0036747459", true)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	assert.NotEmpty(t, body.Meta.NextAttemptAt)
 }

@@ -59,6 +59,7 @@ type Usage struct {
 	TinLookups     int       `json:"tin_lookups"`
 	LicenseLookups int       `json:"license_lookups"`
 	HTTPRequests   int       `json:"http_requests"`
+	Budget         int64     `json:"budget,omitempty"`
 }
 
 // State is the crawler heartbeat row.
@@ -99,13 +100,32 @@ type Outcome struct {
 // PostgresStore owns etrade source-local state. It delegates the advisory lock
 // and the daily budget to the shared ingest store.
 type PostgresStore struct {
-	pool   *pgxpool.Pool
-	q      *database.Queries
-	shared ingest.Store
+	pool    *pgxpool.Pool
+	q       *database.Queries
+	shared  ingest.Store
+	baseURL string
+	budget  int64
 }
 
 func NewPostgresStore(pool *pgxpool.Pool, shared ingest.Store) *PostgresStore {
-	return &PostgresStore{pool: pool, q: database.New(pool), shared: shared}
+	return &PostgresStore{
+		pool:    pool,
+		q:       database.New(pool),
+		shared:  shared,
+		baseURL: defaultBaseURL,
+	}
+}
+
+// SetBaseURL makes recorded provenance URLs match the portal the crawler
+// actually used (staging or local instead of production).
+func (s *PostgresStore) SetBaseURL(base string) {
+	s.baseURL = normalizeBase(base)
+}
+
+// SetDailyBudget lets the status endpoint report the configured cap next to
+// today's spend.
+func (s *PostgresStore) SetDailyBudget(budget int64) {
+	s.budget = budget
 }
 
 // TryLock delegates to the shared per-source advisory lock.
@@ -129,11 +149,15 @@ func (s *PostgresStore) GetProbe(ctx context.Context, tin string) (*Probe, error
 	return probeFromRow(row), nil
 }
 
-func (s *PostgresStore) EnqueueFetch(ctx context.Context, tin string) error {
-	if err := s.q.EnqueueFetchJob(ctx, database.EnqueueFetchJobParams{Tin: tin, Priority: 100}); err != nil {
-		return fmt.Errorf("etrade: enqueue fetch %s: %w", tin, err)
+// EnqueueFetch queues a priority fetch and reports whether a queued job now
+// exists. A job that is already done (or running) is left alone and reports
+// false, so the API does not advertise a queue that will never run.
+func (s *PostgresStore) EnqueueFetch(ctx context.Context, tin string) (bool, error) {
+	n, err := s.q.EnqueueFetchJob(ctx, database.EnqueueFetchJobParams{Tin: tin, Priority: 100})
+	if err != nil {
+		return false, fmt.Errorf("etrade: enqueue fetch %s: %w", tin, err)
 	}
-	return nil
+	return n > 0, nil
 }
 
 // ReleaseJob returns a claimed job to the queue after a budget gate or a
@@ -550,7 +574,7 @@ func (s *PostgresStore) usage(ctx context.Context, day time.Time) (Usage, error)
 	if err != nil {
 		return Usage{}, err
 	}
-	usage := Usage{Day: day, HTTPRequests: int(requests)}
+	usage := Usage{Day: day, HTTPRequests: int(requests), Budget: s.budget}
 
 	details, err := s.q.GetUsageDetails(ctx, toPGDate(day))
 	if err != nil {

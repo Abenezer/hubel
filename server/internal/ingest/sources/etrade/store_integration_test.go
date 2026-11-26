@@ -633,7 +633,9 @@ func TestEnqueueFetchAndClaimJob(t *testing.T) {
 	ctx := context.Background()
 	tin := "0036747459"
 
-	require.NoError(t, store.EnqueueFetch(ctx, tin))
+	queued, err := store.EnqueueFetch(ctx, tin)
+	require.NoError(t, err)
+	require.True(t, queued)
 	job, err := store.ClaimJob(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, job)
@@ -677,4 +679,60 @@ func TestStatusCountsProbesAndUsage(t *testing.T) {
 	if len(status.RecentErrors) > 0 {
 		assert.Equal(t, string(ProbeFailed), status.RecentErrors[0].Status)
 	}
+}
+
+func TestEnqueueDueTINsQueuesPastDueProbes(t *testing.T) {
+	store, _ := setupEtrade(t)
+	ctx := context.Background()
+
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO etrade_tin_probes (tin, status, next_attempt_at)
+		VALUES ('0000000042', 'failed', now() - interval '1 hour')`)
+	require.NoError(t, err)
+
+	n, err := store.EnqueueDueTINs(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, n)
+	assert.Equal(t, "queued", scalarString(t,
+		`SELECT status FROM etrade_tin_fetch_jobs WHERE tin = '0000000042'`))
+}
+
+func TestCompleteRangeDoesNotCountAProbe(t *testing.T) {
+	store, _ := setupEtrade(t)
+	ctx := context.Background()
+
+	var rangeID uuid.UUID
+	require.NoError(t, testPool.QueryRow(ctx, `
+		INSERT INTO etrade_crawl_ranges (name, start_tin, end_tin, last_tin, priority, status, probe_count)
+		VALUES ('complete-me', 100, 105, 105, 100, 'active', 7) RETURNING id`).Scan(&rangeID))
+
+	rng := &Range{ID: rangeID, Name: "complete-me", StartTIN: 100, EndTIN: 105, LastTIN: 105}
+	require.NoError(t, store.CompleteRange(ctx, rng))
+
+	assert.Equal(t, "done", scalarString(t,
+		`SELECT status FROM etrade_crawl_ranges WHERE id = $1`, rangeID))
+	assert.Equal(t, 7, scalarInt(t,
+		`SELECT probe_count FROM etrade_crawl_ranges WHERE id = $1`, rangeID))
+}
+
+func TestEnqueueFetchReportsExistingDoneJob(t *testing.T) {
+	store, _ := setupEtrade(t)
+	ctx := context.Background()
+	const tin = "0036747459"
+
+	_, err := testPool.Exec(ctx,
+		`INSERT INTO etrade_tin_fetch_jobs (tin, priority, status, finished_at) VALUES ($1, 100, 'done', now())`, tin)
+	require.NoError(t, err)
+
+	queued, err := store.EnqueueFetch(ctx, tin)
+	require.NoError(t, err)
+	assert.False(t, queued, "a done job must not be advertised as queued")
+	assert.Equal(t, "done", scalarString(t,
+		`SELECT status FROM etrade_tin_fetch_jobs WHERE tin = $1`, tin))
+
+	_, err = testPool.Exec(ctx, `UPDATE etrade_tin_fetch_jobs SET status = 'failed' WHERE tin = $1`, tin)
+	require.NoError(t, err)
+	queued, err = store.EnqueueFetch(ctx, tin)
+	require.NoError(t, err)
+	assert.True(t, queued, "a failed job is requeued")
 }

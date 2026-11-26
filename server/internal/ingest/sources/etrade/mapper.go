@@ -57,7 +57,7 @@ type ManagerRecord struct {
 // BuildRecord maps one registration response plus its licence details into a
 // shared ingest.Record. The shared publisher owns the canonical row; etrade
 // only supplies the legal and contact fields it is authoritative for.
-func BuildRecord(reg *Registration, details map[string]*LicenseDetail, legalTypes map[string]business.BusinessType) (*ingest.Record, error) {
+func BuildRecord(reg *Registration, details map[string]*LicenseDetail, legalTypes map[string]business.BusinessType, baseURLs ...string) (*ingest.Record, error) {
 	if reg == nil {
 		return nil, fmt.Errorf("%w: nil registration", ErrInvalidRecord)
 	}
@@ -153,10 +153,14 @@ func BuildRecord(reg *Registration, details map[string]*LicenseDetail, legalType
 		return nil, fmt.Errorf("%w: encode raw payload: %v", ErrInvalidRecord, err)
 	}
 
+	baseURL := ""
+	if len(baseURLs) > 0 {
+		baseURL = baseURLs[0]
+	}
 	return &ingest.Record{
 		SourceKey: regNo,
 		Kind:      "registration",
-		SourceURL: RegistrationURL(tin),
+		SourceURL: RegistrationURLFor(baseURL, tin),
 		TIN:       tin,
 		Name:      name,
 		Phones:    phones,

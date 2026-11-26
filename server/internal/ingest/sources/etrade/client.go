@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,16 +47,35 @@ type PortalConfig struct {
 
 // LicenseURL is the canonical provenance URL for a licence detail record.
 func LicenseURL(licenseNo, tin string) string {
+	return LicenseURLFor(defaultBaseURL, licenseNo, tin)
+}
+
+// LicenseURLFor is LicenseURL against an explicit base, so a staging crawler
+// records staging provenance instead of production URLs.
+func LicenseURLFor(base, licenseNo, tin string) string {
 	q := url.Values{}
 	q.Set("LicenseNo", licenseNo)
 	q.Set("Tin", tin)
 	q.Set("Lang", "en")
-	return defaultBaseURL + licensePath + "?" + q.Encode()
+	return normalizeBase(base) + licensePath + "?" + q.Encode()
 }
 
 // RegistrationURL is the canonical provenance URL for a registration record.
 func RegistrationURL(tin string) string {
-	return defaultBaseURL + fmt.Sprintf(registrationPath, url.PathEscape(tin))
+	return RegistrationURLFor(defaultBaseURL, tin)
+}
+
+// RegistrationURLFor is RegistrationURL against an explicit base.
+func RegistrationURLFor(base, tin string) string {
+	return normalizeBase(base) + fmt.Sprintf(registrationPath, url.PathEscape(tin))
+}
+
+func normalizeBase(base string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		return defaultBaseURL
+	}
+	return base
 }
 
 // NewFetcher builds the shared fetcher with etrade's headers and TLS roots.
@@ -68,6 +88,9 @@ func NewFetcher(cfg PortalConfig) *fetch.Client {
 	referer := cfg.Referer
 	if strings.TrimSpace(referer) == "" {
 		referer = defaultReferer
+	}
+	if cfg.InsecureSkipVerify {
+		log.Printf("etrade: ETRADE_INSECURE_SKIP_VERIFY is enabled; TLS certificate verification is DISABLED (debug only)")
 	}
 
 	return fetch.New(fetch.Config{
@@ -96,7 +119,7 @@ type PortalClient struct {
 func NewPortal(fetcher ingest.Fetcher, cfg PortalConfig) *PortalClient {
 	return &PortalClient{
 		fetch: fetcher,
-		base:  strings.TrimRight(cfg.BaseURL, "/"),
+		base:  normalizeBase(cfg.BaseURL),
 	}
 }
 

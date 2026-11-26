@@ -363,11 +363,17 @@ paths:
             default: false
       responses:
         '200':
-          description: Business found (full or partial registry record)
+          description: |
+            Business found. A registry cache hit returns the enriched detail
+            with `claim_state`, `licenses`, `managers`, and `meta`; a
+            deployment without the registry reader keeps the legacy
+            `BusinessResponse` shape.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TINLookupResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/TINLookupResponse'
+                  - $ref: '#/components/schemas/BusinessResponse'
         '400':
           description: Invalid TIN format
           content:
@@ -382,7 +388,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/RegistryErrorResponse'
         '202':
           description: |
             Only with `?wait=true`: the fetch is still queued or running after
@@ -413,7 +419,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/RegistryErrorResponse'
         '503':
           description: |
             Only with `?wait=true`: the registry worker is not available.
@@ -908,6 +914,14 @@ components:
           type: string
           nullable: true
 
+    RegistryErrorResponse:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          properties:
+            meta:
+              $ref: '#/components/schemas/LookupMeta'
+
     LookupMeta:
       type: object
       required:
@@ -956,6 +970,10 @@ components:
               type: integer
             http_requests:
               type: integer
+            budget:
+              type: integer
+              format: int64
+              description: Configured ETRADE_DAILY_REQUEST_BUDGET for today
         totals:
           type: object
           additionalProperties:

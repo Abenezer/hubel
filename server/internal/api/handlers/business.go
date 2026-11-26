@@ -62,7 +62,7 @@ type UpdateBusinessRequest struct {
 type TINReader interface {
 	GetDetail(ctx context.Context, tin string) (*business.Detail, error)
 	GetProbe(ctx context.Context, tin string) (*business.RegistryProbe, error)
-	EnqueueFetch(ctx context.Context, tin string) error
+	EnqueueFetch(ctx context.Context, tin string) (bool, error)
 	WorkerHealthy(ctx context.Context, ttl time.Duration) (bool, error)
 }
 
@@ -397,10 +397,10 @@ func (h *BusinessHandler) registryMiss(c *fiber.Ctx, tin string) error {
 
 	queued := false
 	if healthy && !fresh {
-		if err := h.etrade.EnqueueFetch(ctx, tin); err != nil {
+		if added, err := h.etrade.EnqueueFetch(ctx, tin); err != nil {
 			log.Warn().Str("tin", tin).Err(err).Msg("Registry fetch enqueue failed")
 		} else {
-			queued = true
+			queued = added
 		}
 	}
 
@@ -464,6 +464,14 @@ func (h *BusinessHandler) waitForRegistry(c *fiber.Ctx, tin string) error {
 				"retry_after_seconds": 2,
 			})
 		case <-ticker.C:
+			// A worker may fail the fetch while we wait; report it instead of
+			// burning the whole budget and returning 202.
+			if probe, err := h.etrade.GetProbe(c.Context(), tin); err == nil && probe != nil &&
+				(probe.Status == "failed" || probe.Status == "skipped") &&
+				probe.NextAttemptAt != nil && probe.NextAttemptAt.After(time.Now().UTC()) {
+				return h.registryMissResponse(c, http.StatusUnprocessableEntity, "miss", false, probe)
+			}
+
 			detail, err := h.etrade.GetDetail(c.Context(), tin)
 			if err != nil && !errors.Is(err, business.ErrNotFound) {
 				log.Error().Str("tin", tin).Err(err).Msg("Registry poll failed")

@@ -36,9 +36,9 @@ func (s *stubTINReader) GetProbe(context.Context, string) (*business.RegistryPro
 	return s.probe, nil
 }
 
-func (s *stubTINReader) EnqueueFetch(_ context.Context, tin string) error {
+func (s *stubTINReader) EnqueueFetch(_ context.Context, tin string) (bool, error) {
 	s.queued = append(s.queued, tin)
-	return nil
+	return true, nil
 }
 
 func (s *stubTINReader) WorkerHealthy(context.Context, time.Duration) (bool, error) {

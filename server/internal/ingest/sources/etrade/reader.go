@@ -34,7 +34,7 @@ type SourceRecord struct {
 type Reader interface {
 	GetDetail(ctx context.Context, tin string) (*business.Detail, error)
 	GetProbe(ctx context.Context, tin string) (*Probe, error)
-	EnqueueFetch(ctx context.Context, tin string) error
+	EnqueueFetch(ctx context.Context, tin string) (bool, error)
 	WorkerHealthy(ctx context.Context, ttl time.Duration) (bool, error)
 	SourceRecords(ctx context.Context, tin string) ([]SourceRecord, error)
 	Status(ctx context.Context) (*Status, error)

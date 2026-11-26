@@ -389,6 +389,8 @@ func newRuntime(
 		}
 
 		etradeStore := etrade.NewPostgresStore(pool, store)
+		etradeStore.SetBaseURL(cfg.EtradeBaseURL)
+		etradeStore.SetDailyBudget(cfg.EtradeDailyRequestBudget)
 		rt.DepsBySource = map[string]ingest.Deps{
 			"addisbiz": rt.Deps,
 			"etrade": {
@@ -438,6 +440,7 @@ func etradeWorkerConfig(cfg *config.Config) etrade.WorkerConfig {
 		RecheckFetched:  time.Duration(cfg.RecheckFetchedDays) * 24 * time.Hour,
 		RecheckAbsent:   time.Duration(cfg.RecheckAbsentDays) * 24 * time.Hour,
 		ClaimedRecheck:  time.Duration(cfg.ClaimedRecheckDays) * 24 * time.Hour,
+		BaseURL:         cfg.EtradeBaseURL,
 	}
 }
 
@@ -595,6 +598,19 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 	}
 	if *maxDetails < 0 || *maxRequests < 0 {
 		return usagef("run: --max-details and --max-requests must not be negative")
+	}
+	if *source == "etrade" {
+		// The etrade worker is job/range driven; the page crawler flags do
+		// not apply. Reject them instead of silently ignoring them.
+		if *dryRun {
+			return usagef("run: --dry-run is not supported for source etrade")
+		}
+		if *resume != "" || *fresh {
+			return usagef("run: --resume and --new are not supported for source etrade")
+		}
+		if *maxDetails != 0 || *maxRequests != 0 {
+			return usagef("run: --max-details and --max-requests are not supported for source etrade; use ETRADE_DAILY_REQUEST_BUDGET")
+		}
 	}
 
 	cfg, err := loadConfig(deps)
