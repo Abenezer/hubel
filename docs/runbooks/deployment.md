@@ -124,7 +124,7 @@ openssl rand -hex 24
 Use hex for `POSTGRES_PASSWORD` so it is safe inside `DATABASE_URL` without
 percent-encoding.
 
-Keep a copy of the secret values in a password manager. Approach A creates no
+Keep a copy of the secret values in a password manager. This approach creates no
 server-side `.env`; the password-manager copy is the only way to run
 `init-typesense`, an emergency manual deploy, or disaster recovery. Do not create
 `/opt/hubel/.env`.
@@ -147,14 +147,17 @@ export TYPESENSE_API_KEY='...'  # GitHub secret / password-manager copy
 is the newest file in `/opt/hubel/releases`:
 
 ```bash
-ls -1t /opt/hubel/releases | head -n 1
+ls -1t /opt/hubel/releases | head -n 1 | sed 's/\.yml$//'
 export IMAGE_TAG=...  # the SHA printed above, or another built SHA
 ```
 
+The `sed` strips the `.yml` suffix; without it the command prints a file name
+such as `abc1234.yml`, not the bare SHA.
+
 ## 6. Caddy
 
-The host Caddy terminates TLS and proxies the three origins. Use these site
-blocks:
+The host Caddy terminates TLS and proxies the three origins. Add these two new
+site blocks:
 
 ```caddyfile
 hubel.truwrk.com {
@@ -164,12 +167,16 @@ hubel.truwrk.com {
 hubco.truwrk.com {
     reverse_proxy 127.0.0.1:3201
 }
+```
 
-# Add this block to the existing apis.truwrk.com site.
-apis.truwrk.com {
-    handle_path /hubel/* {
-        reverse_proxy 127.0.0.1:3202
-    }
+Then merge this route into the existing `apis.truwrk.com` site. Do not create a
+second `apis.truwrk.com { ... }` block; duplicate site definitions make
+`caddy reload` fail with `ambiguous site definition`.
+
+```caddyfile
+# Paste inside the existing apis.truwrk.com site.
+handle_path /hubel/* {
+    reverse_proxy 127.0.0.1:3202
 }
 ```
 
@@ -188,9 +195,10 @@ bindings are then unnecessary but harmless.
 
 ## 7. First rollout
 
-The first rollout must be a normal push to `main`. A rollback dispatch with
-`deploy_tag` can only target an image this pipeline already built, so it cannot
-bootstrap a new environment.
+The first rollout must build and deploy from `main`: either a normal push or a
+manual dispatch on `main` with an empty `deploy_tag`. Both build and push images
+for the current `main`. A dispatch with `deploy_tag` set can only target an image
+this pipeline already built, so it cannot bootstrap a new environment.
 
 ### Deploy modes
 
@@ -211,7 +219,8 @@ A dispatch from any other branch does not deploy: the deploy job requires
 
 1. Complete §4 prerequisites and confirm DNS resolves.
 
-2. Add the Caddy site blocks from §6 and reload Caddy.
+2. Merge the `/hubel` route into the existing `apis.truwrk.com` site, add the
+   two new site blocks from §6, and reload Caddy.
 
 3. Add the GitHub secrets from §5, including the password-manager copy.
 
@@ -233,7 +242,8 @@ A dispatch from any other branch does not deploy: the deploy job requires
    - checks `http://127.0.0.1:3200/` and `http://127.0.0.1:3201/`;
    - runs `docker logout ghcr.io`.
 
-6. Confirm `hubel-typesense` is healthy before bootstrapping search:
+6. Confirm `hubel-typesense` is healthy before bootstrapping search. The shell
+   must already have the §5 exports (`POSTGRES_PASSWORD`, `TYPESENSE_API_KEY`):
 
    ```bash
    docker compose -f /opt/hubel/docker-compose.prod.yml ps hubel-typesense
@@ -282,8 +292,9 @@ that fails on the existing baseline without a separate cleanup decision.
 
 ## 8. Verification
 
-Run these from outside the server. Some servers cannot hairpin to their own
-public hostname, so the deploy job checks loopback ports instead.
+Run the public-URL checks from outside the server. Some servers cannot hairpin
+to their own public hostname, so the deploy job checks loopback ports instead.
+The service checks run on the server.
 
 ### Public URLs
 
@@ -383,6 +394,11 @@ Fallback: move the admin console under the web origin at
 configuration this Compose file already performs; re-verify both the sign-in flow
 and the admin app under the path prefix before announcing it.
 
+The deploy workflow does not pass `ADMIN_BASE_URL`, so a shell-only export lasts
+only until the next deploy. Commit the new default in `docker-compose.prod.yml`,
+or add `ADMIN_BASE_URL` to the workflow's deploy env (sourced from a GitHub
+secret), so the next deploy does not revert it.
+
 ## 10. Rollback
 
 The deploy replaces containers with images pulled by SHA. Rolling back means
@@ -410,6 +426,8 @@ Use this only when Actions is unavailable. It needs a short-lived personal acces
 token with `read:packages`; discard the token after the operation.
 
 ```bash
+set -euo pipefail
+
 cd /opt/hubel
 export REGISTRY=ghcr.io
 export GITHUB_REPOSITORY=abenezer/hubel
@@ -420,6 +438,8 @@ export HUBEL_API_KEY=''         # optional; leave empty for session mode
 export GHCR_USER=...            # GitHub username for the PAT
 export GHCR_READ_TOKEN=...      # short-lived read:packages PAT
 
+trap 'docker logout ghcr.io' EXIT
+
 echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
 
 COMPOSE="/opt/hubel/releases/${IMAGE_TAG}.yml"
@@ -428,13 +448,18 @@ docker compose -f "$COMPOSE" pull
 docker compose -f "$COMPOSE" up -d --remove-orphans --no-build
 
 for i in $(seq 1 30); do
-  curl -fsS http://127.0.0.1:3202/api/v1/health >/dev/null && break
+  if curl -fsS http://127.0.0.1:3202/api/v1/health >/dev/null; then
+    break
+  fi
   sleep 2
 done
 curl -fsS http://127.0.0.1:3202/api/v1/health >/dev/null
-
-docker logout ghcr.io
 ```
+
+`set -euo pipefail` makes a failed pull, `up`, or final health check exit
+non-zero; the retry loop is intentionally tolerant, and the unconditional
+`curl -fsS` after it is the binding check. The `EXIT` trap logs out of GHCR even
+when the script fails, so the PAT login does not linger.
 
 Using the release snapshot keeps the Compose file matched to the image. If the
 snapshot is missing, the current `/opt/hubel/docker-compose.prod.yml` is used;
@@ -597,7 +622,8 @@ The first command shows everything except the ten newest snapshots. The second
 shows snapshots older than 90 days. Delete selected files explicitly:
 
 ```bash
-rm /opt/hubel/releases/...
+# Replace 0123abc with a SHA you selected from the list above.
+rm /opt/hubel/releases/0123abc.yml
 ```
 
 Keep at least the current release and the rollback target you still rely on.
@@ -619,6 +645,10 @@ previous SHA with §10 when the cause is understood.
 
 The design leaves backup automation to the operator. Back up Postgres; Typesense
 is a derived index and can be rebuilt from Postgres.
+
+These commands use the Compose file, so export the §5 values first.
+`POSTGRES_PASSWORD` and `TYPESENSE_API_KEY` are mandatory; without them Compose
+fails with "required variable ... is missing a value" (see §11.4).
 
 Confirm the actual volume names:
 
