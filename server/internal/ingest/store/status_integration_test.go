@@ -154,3 +154,35 @@ func TestStaleSourceRecordsAndMarkIndexed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, stale, "marking a record indexed removes it from the next scan")
 }
+
+func TestListRunsOrdersNewestFirstAndPaginates(t *testing.T) {
+	st := setupStore(t)
+	ctx := context.Background()
+
+	first := mustCreateRun(t, st, "addisbiz")
+	_, err := testPool.Exec(ctx, `UPDATE crawl_runs SET status = 'completed', finished_at = now() WHERE id = $1`, first.ID)
+	require.NoError(t, err)
+	second := mustCreateRun(t, st, "addisbiz")
+	_, err = testPool.Exec(ctx, `UPDATE crawl_runs SET status = 'completed', finished_at = now() WHERE id = $1`, second.ID)
+	require.NoError(t, err)
+	third := mustCreateRun(t, st, "addisbiz")
+
+	for id, hours := range map[uuid.UUID]int{first.ID: 3, second.ID: 2, third.ID: 1} {
+		_, err = testPool.Exec(ctx, `UPDATE crawl_runs SET started_at = now() - make_interval(hours => $2) WHERE id = $1`, id, hours)
+		require.NoError(t, err)
+	}
+	require.NoError(t, err)
+
+	runs, total, err := st.ListRuns(ctx, "addisbiz", 1, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), total)
+	require.Len(t, runs, 2)
+	assert.Equal(t, third.ID, runs[0].ID)
+	assert.Equal(t, second.ID, runs[1].ID)
+
+	runs, total, err = st.ListRuns(ctx, "addisbiz", 2, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), total)
+	require.Len(t, runs, 1)
+	assert.Equal(t, first.ID, runs[0].ID)
+}

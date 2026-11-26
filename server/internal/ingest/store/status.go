@@ -240,3 +240,52 @@ func (s *Postgres) MarkIndexed(ctx context.Context, source string, businessIDs [
 	}
 	return nil
 }
+
+// ListRuns returns one page of runs for a source, newest first, plus the total
+// number of runs. Page starts at 1; perPage is clamped to 1..100.
+func (s *Postgres) ListRuns(ctx context.Context, source string, page, perPage int) ([]ingest.Run, int64, error) {
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 {
+		perPage = 50
+	}
+	if perPage > 100 {
+		perPage = 100
+	}
+
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*)::bigint FROM crawl_runs WHERE source = $1`, source).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count runs for source %q: %w", source, err)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, source, status
+		FROM crawl_runs
+		WHERE source = $1
+		ORDER BY started_at DESC NULLS LAST, id DESC
+		LIMIT $2 OFFSET $3
+	`, source, perPage, (page-1)*perPage)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list runs for source %q: %w", source, err)
+	}
+	defer rows.Close()
+
+	out := make([]ingest.Run, 0, perPage)
+	for rows.Next() {
+		var (
+			id     pgtype.UUID
+			name   string
+			status pgtype.Text
+		)
+		if err := rows.Scan(&id, &name, &status); err != nil {
+			return nil, 0, fmt.Errorf("scan run for source %q: %w", source, err)
+		}
+		out = append(out, runFromRow(id, name, status))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list runs for source %q: %w", source, err)
+	}
+	return out, total, nil
+}

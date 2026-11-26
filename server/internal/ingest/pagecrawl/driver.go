@@ -25,6 +25,9 @@ import (
 const (
 	modeNew    = "new"
 	modeResume = "resume"
+	// ModeAuto resumes the source's incomplete run when one exists and creates
+	// a fresh run otherwise. It is the serve-mode default.
+	ModeAuto = "auto"
 
 	defaultMaxAttempts = 3
 	defaultLease       = 15 * time.Minute
@@ -261,6 +264,15 @@ func (d *driver) Run(ctx context.Context, deps ingest.Deps) error {
 
 func (d *driver) prepareRun(ctx context.Context, deps ingest.Deps, source string) (ingest.Run, error) {
 	switch d.opts.Mode {
+	case ModeAuto:
+		incomplete, err := d.st.IncompleteRun(ctx, source)
+		if err != nil {
+			return ingest.Run{}, err
+		}
+		if incomplete != nil {
+			return d.st.ResumeRun(ctx, source, incomplete.ID)
+		}
+		return d.st.CreateRun(ctx, source, runConfig(deps.Config))
 	case "", modeNew:
 		incomplete, err := d.st.IncompleteRun(ctx, source)
 		if err != nil {

@@ -1274,3 +1274,56 @@ func forceDue(t *testing.T, runID uuid.UUID) {
 		`UPDATE crawl_work SET next_attempt_at = now() WHERE run_id = $1`, runID)
 	require.NoError(t, err)
 }
+
+func TestAutoModeResumesIncompleteRun(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+
+	d := newDriver(&fakeSource{}, st, Options{Mode: ModeAuto}, io.Discard)
+	got, err := d.prepareRun(ctx, ingest.Deps{Config: ingest.Config{}}, "addisbiz")
+	require.NoError(t, err)
+	assert.Equal(t, run.ID, got.ID, "auto mode must resume the incomplete run")
+	assert.Equal(t, "running", got.Status)
+
+	var count int
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT count(*) FROM crawl_runs WHERE source = 'addisbiz'`).Scan(&count))
+	assert.Equal(t, 1, count, "auto mode must not create a second run")
+}
+
+func TestAutoModeCreatesWhenNoIncompleteRun(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	d := newDriver(&fakeSource{}, st, Options{Mode: ModeAuto}, io.Discard)
+	got, err := d.prepareRun(ctx, ingest.Deps{Config: ingest.Config{}}, "addisbiz")
+	require.NoError(t, err)
+	assert.NotEqual(t, uuid.Nil, got.ID)
+	assert.Equal(t, "running", got.Status)
+
+	var count int
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT count(*) FROM crawl_runs WHERE source = 'addisbiz'`).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestAutoModeDoesNotCancelIncompleteRun(t *testing.T) {
+	st := setupTest(t)
+	ctx := context.Background()
+
+	run, err := st.CreateRun(ctx, "addisbiz", nil)
+	require.NoError(t, err)
+
+	d := newDriver(&fakeSource{}, st, Options{Mode: ModeAuto}, io.Discard)
+	_, err = d.prepareRun(ctx, ingest.Deps{Config: ingest.Config{}}, "addisbiz")
+	require.NoError(t, err)
+
+	var cancelled int
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT count(*) FROM crawl_runs WHERE source = 'addisbiz' AND status = 'cancelled'`).Scan(&cancelled))
+	assert.Equal(t, 0, cancelled)
+	assert.Equal(t, "running", run.Status)
+}
