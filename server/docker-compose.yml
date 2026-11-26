@@ -62,8 +62,9 @@ services:
 
   crawler:
     build: .
+    restart: unless-stopped
     entrypoint: ["/crawler"]
-    command: ["run", "--source", "addisbiz"]
+    command: ["serve", "--source", "addisbiz"]
     profiles: ["crawler"]
     environment:
       DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
@@ -72,6 +73,7 @@ services:
       CRAWLER_CONTACT_URL: https://hubel.example/bot
       CRAWLER_ENABLED: "true"
       CRAWLER_DAILY_REQUEST_BUDGET: "100000"
+      CRAWLER_SERVE_POLL_INTERVAL: 3s
     depends_on:
       postgres:
         condition: service_healthy
@@ -82,7 +84,7 @@ services:
     build: .
     restart: unless-stopped
     entrypoint: ["/crawler"]
-    command: ["run", "--source", "etrade"]
+    command: ["serve", "--source", "etrade"]
     profiles: ["crawler"]
     environment:
       DATABASE_URL: postgres://hubel:dev-only-password@postgres:5432/hubel?sslmode=disable
@@ -93,6 +95,7 @@ services:
       ETRADE_CA_FILE: /certs/gsgccr3evtlsca2025.crt
       CRAWLER_ENABLED: "true"
       ETRADE_DAILY_REQUEST_BUDGET: "30000"
+      CRAWLER_SERVE_POLL_INTERVAL: 3s
     depends_on:
       postgres:
         condition: service_healthy
