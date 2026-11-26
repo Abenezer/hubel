@@ -96,10 +96,10 @@ export async function hubelApiJson<T = unknown>(
   }
 
   if (!response.ok) {
-    const error = new Error(`Hubel API request failed with status ${response.status}`);
-    (error as any).status = response.status;
-    (error as any).body = data;
-    throw error;
+    throw Object.assign(
+      new Error(`Hubel API request failed with status ${response.status}`),
+      { status: response.status, body: data },
+    );
   }
 
   return data as T;

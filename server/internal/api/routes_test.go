@@ -116,3 +116,10 @@ func TestAdminRegistryRoutesServeAdmins(t *testing.T) {
 	bad := doAdminRequest(t, app, "/api/v1/admin/registry/tin/abc/source", "admin-key")
 	assert.Equal(t, http.StatusBadRequest, bad.StatusCode)
 }
+
+func TestClaimsMeRouteRequiresAuth(t *testing.T) {
+	app := adminApp(t)
+
+	resp := doAdminRequest(t, app, "/api/v1/claims/me", "")
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
