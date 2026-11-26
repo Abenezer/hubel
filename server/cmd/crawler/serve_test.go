@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -426,6 +427,15 @@ func TestServeReconciliation(t *testing.T) {
 		assert.Equal(t, []uuid.UUID{runID}, runs.paused)
 	})
 
+	t.Run("stopped intent cancels a stale paused run", func(t *testing.T) {
+		ctl := newFakeControl(control.DesiredStopped)
+		paused := &ingest.Run{ID: runID, Source: "addisbiz", Status: "paused"}
+		runs := &fakeRuns{incomplete: paused}
+		runner := newTestRunner(&fakePageSource{}, ctl, runs)
+		require.NoError(t, runner.reconcile(context.Background()))
+		assert.Equal(t, []uuid.UUID{runID}, runs.cancelledIDs())
+	})
+
 	t.Run("running intent leaves the run alone", func(t *testing.T) {
 		ctl := newFakeControl(control.DesiredRunning)
 		runs := &fakeRuns{incomplete: run}
@@ -511,4 +521,103 @@ func TestServeMissingControlRowIsStopped(t *testing.T) {
 	require.NoError(t, runner.runLoop(context.Background()))
 	assert.Zero(t, src.runCount())
 	assert.Equal(t, control.DesiredStopped, runner.modeValue())
+}
+
+func TestServeStopCancelsAPausedIncompleteRun(t *testing.T) {
+	ctl := newFakeControl(control.DesiredStopped)
+	runID := uuid.New()
+	runs := &fakeRuns{incomplete: &ingest.Run{ID: runID, Source: "addisbiz", Status: "paused"}}
+	runner := newTestRunner(&fakePageSource{}, ctl, runs)
+	runner.once = true
+
+	require.NoError(t, runner.runLoop(context.Background()))
+	assert.Equal(t, []uuid.UUID{runID}, runs.cancelledIDs(),
+		"Stop must abandon a run left paused by Pause")
+}
+
+func TestServeStartNewCancelsIncompleteRun(t *testing.T) {
+	ctl := newFakeControl(control.DesiredRunning)
+	runID := uuid.New()
+	runs := &fakeRuns{incomplete: &ingest.Run{ID: runID, Source: "addisbiz", Status: "paused"}}
+	src := &fakePageSource{}
+	runner := newTestRunner(src, ctl, runs)
+	runner.once = true
+	cmdID := ctl.addCommand(control.CommandStart, `{"mode":"new"}`)
+
+	require.NoError(t, runner.runLoop(context.Background()))
+	assert.Equal(t, []uuid.UUID{runID}, runs.cancelledIDs(),
+		"start with mode=new must cancel the incomplete run")
+	assert.Equal(t, 1, src.runCount())
+	assert.Equal(t, "applied", ctl.commandResult(cmdID))
+}
+
+func TestServeFailedStartDoesNotCompleteStaleRun(t *testing.T) {
+	ctl := newFakeControl(control.DesiredRunning)
+	runID := uuid.New()
+	runs := &fakeRuns{latest: &ingest.Run{ID: runID, Source: "addisbiz", Status: "completed"}}
+	src := &fakePageSource{runFn: func(context.Context) error {
+		return errors.New("source is already locked by another crawler")
+	}}
+	runner := newTestRunner(src, ctl, runs)
+	runner.once = true
+
+	require.NoError(t, runner.runLoop(context.Background()))
+	assert.Empty(t, ctl.completionCalls(),
+		"a failed start must not claim a previous completed run completed")
+	assert.Equal(t, "error", runner.modeValue())
+}
+
+func TestServeBudgetWaitControlChangeKeepsWorkerAlive(t *testing.T) {
+	ctl := newFakeControl(control.DesiredRunning)
+	runID := uuid.New()
+	runs := &fakeRuns{
+		latest: &ingest.Run{ID: runID, Source: "addisbiz", Status: "paused"},
+		usage:  500,
+	}
+	src := &fakePageSource{}
+	runner := newTestRunner(src, ctl, runs)
+	runner.budget = 100
+	runner.budgetWait = func(context.Context) error {
+		ctl.setDesired(control.DesiredStopped)
+		return errControlChanged
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.runLoop(ctx) }()
+
+	waitFor(t, "the budget-paused run", func() bool { return src.runCount() == 1 })
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("runLoop exited during a budget wait: %v", err)
+	default:
+	}
+	cancel()
+	<-done
+}
+
+func TestServeEnvDisabledSkipsServiceCommands(t *testing.T) {
+	ctl := newFakeControl(control.DesiredRunning)
+	reindexed := 0
+	runner := newTestRunner(&fakePageSource{}, ctl, &fakeRuns{})
+	runner.env = false
+	runner.rt.Reindex = func(context.Context, string, int) (int, error) {
+		reindexed++
+		return 1, nil
+	}
+	cmdID := ctl.addCommand(control.CommandReindex, "{}")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.executeCommands(ctx)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	<-done
+
+	assert.Zero(t, reindexed, "CRAWLER_ENABLED=false must not execute reindex")
+	assert.Empty(t, ctl.commandResult(cmdID), "the command stays pending while disabled")
 }

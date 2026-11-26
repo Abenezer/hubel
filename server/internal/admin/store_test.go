@@ -444,3 +444,54 @@ func TestStoreListCommands(t *testing.T) {
 		assert.Equal(t, "alice", item.RequestedBy)
 	}
 }
+
+func TestStoreOfflineStartStopStartKeepsLatestIntent(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	first, _, err := store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "start", RequestedBy: "admin",
+	})
+	require.NoError(t, err)
+	stopped, control, err := store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "stop", RequestedBy: "admin",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "stopped", control.DesiredState)
+
+	third, control, err := store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "start", RequestedBy: "admin",
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ID, third.ID, "the latest Start must be a new command")
+	assert.NotEqual(t, stopped.ID, third.ID)
+	assert.Equal(t, "running", control.DesiredState, "the latest Start must win")
+	assert.Equal(t, int64(4), control.ControlVersion)
+
+	var count int64
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT count(*) FROM crawl_commands WHERE source = 'addisbiz'`).Scan(&count))
+	assert.Equal(t, int64(3), count)
+}
+
+func TestStoreRedundantStateCommandDoesNotBumpVersion(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	_, control, err := store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "start", RequestedBy: "admin",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), control.ControlVersion)
+
+	// Pretend the worker consumed the first command; a redundant Start while
+	// already running is audit-only and must not invalidate a completion guard.
+	_, err = testPool.Exec(ctx, `UPDATE crawl_commands SET consumed_at = now(), consumed_by = 'w'`)
+	require.NoError(t, err)
+	_, control, err = store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "start", RequestedBy: "admin",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "running", control.DesiredState)
+	assert.Equal(t, int64(2), control.ControlVersion)
+}

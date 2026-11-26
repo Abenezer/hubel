@@ -18,6 +18,10 @@ import (
 	"hubel/server/internal/ingest/pagecrawl"
 )
 
+// errControlChanged means the operator changed intent while the worker was
+// waiting; the worker goes back to the idle branch instead of exiting.
+var errControlChanged = errors.New("control changed")
+
 const (
 	defaultServePoll = 3 * time.Second
 	heartbeatEvery   = 10 * time.Second
@@ -229,6 +233,12 @@ func (r *serveRunner) runLoop(ctx context.Context) error {
 			continue
 		}
 		if st.DesiredState != control.DesiredRunning {
+			if st.DesiredState == control.DesiredStopped {
+				// Stop means abandon the run, including a run left paused by an
+				// earlier Pause. Reconcile on every idle tick so an offline
+				// operator's Stop eventually lands.
+				r.cancelIncompleteRun(ctx)
+			}
 			r.setMode(st.DesiredState)
 			if r.once {
 				return nil
@@ -238,6 +248,10 @@ func (r *serveRunner) runLoop(ctx context.Context) error {
 			}
 			continue
 		}
+
+		// Consume a pending Start before choosing a run mode, so Start-new can
+		// cancel the incomplete run before auto mode would resume it.
+		r.consumeStateCommands(ctx)
 
 		runCtx, cancel := context.WithCancel(ctx)
 		r.setCancel(cancel)
@@ -272,6 +286,9 @@ func (r *serveRunner) runLoop(ctx context.Context) error {
 		}
 		if wait != nil {
 			if err := wait(ctx); err != nil {
+				if errors.Is(err, errControlChanged) {
+					continue
+				}
 				return nil
 			}
 		} else if err := r.sleepFor(ctx, r.poll); err != nil {
@@ -284,14 +301,17 @@ func (r *serveRunner) runLoop(ctx context.Context) error {
 // treats a paused run as completed, and a budget pause waits for the next UTC
 // day instead of re-entering the run immediately.
 func (r *serveRunner) classifyRun(ctx context.Context, version int64, runErr error) (wait func(context.Context) error, mode, note string) {
+	// A failed start (lock contention, DB error before a run exists) must not
+	// inspect a previous completed run and conclude this attempt completed.
+	if runErr != nil {
+		return r.backoff, "error", runErr.Error()
+	}
+
 	latest, err := r.latestRun(ctx)
 	if err != nil {
 		r.log.Warn().Err(err).Msg("serve: read final run")
 	}
 	if latest == nil {
-		if runErr != nil {
-			return r.backoff, "error", runErr.Error()
-		}
 		return nil, control.DesiredRunning, ""
 	}
 
@@ -331,9 +351,6 @@ func (r *serveRunner) classifyRun(ctx context.Context, version int64, runErr err
 		return nil, control.DesiredStopped, fmt.Sprintf("run %s cancelled", latest.ID)
 	}
 
-	if runErr != nil {
-		return r.backoff, "error", runErr.Error()
-	}
 	return nil, control.DesiredRunning, ""
 }
 
@@ -380,7 +397,7 @@ func (r *serveRunner) waitForBudget(ctx context.Context) error {
 		}
 		st, err := r.control.Get(ctx, r.source)
 		if err == nil && st.DesiredState != control.DesiredRunning {
-			return context.Canceled
+			return errControlChanged
 		}
 	}
 }
@@ -397,20 +414,44 @@ func (r *serveRunner) reconcile(ctx context.Context) error {
 		return err
 	}
 	run, err := r.rt.IncompleteRun(ctx, r.source)
-	if err != nil || run == nil || run.Status != "running" {
+	if err != nil || run == nil {
 		return err
 	}
 	switch st.DesiredState {
 	case control.DesiredPaused:
-		if r.rt.MarkRun != nil {
+		if run.Status == "running" && r.rt.MarkRun != nil {
 			return r.rt.MarkRun(ctx, run.ID, "paused")
 		}
 	case control.DesiredStopped:
-		if r.rt.CancelRun != nil {
-			return r.rt.CancelRun(ctx, run.ID)
-		}
+		// Stop abandons both running and paused incomplete runs.
+		return r.cancelRunRow(ctx, run.ID)
 	}
 	return nil
+}
+
+// cancelIncompleteRun applies stopped intent to any incomplete run. It is
+// idempotent and safe to call on every idle tick.
+func (r *serveRunner) cancelIncompleteRun(ctx context.Context) {
+	if !r.isPage() || r.rt == nil || r.rt.IncompleteRun == nil || r.rt.CancelRun == nil {
+		return
+	}
+	run, err := r.rt.IncompleteRun(ctx, r.source)
+	if err != nil || run == nil {
+		return
+	}
+	if run.Status != "running" && run.Status != "paused" {
+		return
+	}
+	if err := r.cancelRunRow(ctx, run.ID); err != nil {
+		r.log.Warn().Err(err).Msg("serve: cancel incomplete run")
+	}
+}
+
+func (r *serveRunner) cancelRunRow(ctx context.Context, runID uuid.UUID) error {
+	if r.rt == nil || r.rt.CancelRun == nil {
+		return nil
+	}
+	return r.rt.CancelRun(ctx, runID)
 }
 
 // supervise keeps the worker heartbeat fresh and reacts to operator intent
@@ -460,8 +501,18 @@ func (r *serveRunner) consumeStateCommands(ctx context.Context) {
 			continue
 		}
 		result := "applied"
-		if claimed.Command == control.CommandStart && r.hasActiveRun() {
-			result = "already_running"
+		if claimed.Command == control.CommandStart {
+			var args serveCommandArgs
+			if len(claimed.Args) > 0 {
+				_ = json.Unmarshal(claimed.Args, &args)
+			}
+			if r.hasActiveRun() {
+				result = "already_running"
+			} else if args.Mode == "new" {
+				// Start-new is "cancel the incomplete run, then auto starts
+				// fresh". Cancelling here makes the next auto run create one.
+				r.cancelIncompleteRun(ctx)
+			}
 		}
 		if err := r.control.FinishCommand(ctx, claimed.ID, result, ""); err != nil {
 			r.log.Warn().Err(err).Msg("serve: finish state command")
@@ -477,6 +528,10 @@ func (r *serveRunner) executeCommands(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if !r.env {
+			// The environment kill switch claims no work, including reindex.
+			continue
 		}
 		for {
 			cmds, err := r.control.PendingCommands(ctx, r.source,

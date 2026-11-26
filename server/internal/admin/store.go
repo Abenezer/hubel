@@ -1078,24 +1078,37 @@ func (s *Store) CreateCommand(ctx context.Context, source string, in CommandInpu
 		ORDER BY requested_at DESC, id DESC
 		LIMIT 1
 	`, source, in.Command, string(in.Args))
-	if err == nil {
-		if err := tx.Commit(ctx); err != nil {
-			return Command{}, CrawlerSource{}, fmt.Errorf("admin: commit command: %w", err)
-		}
-		item, gerr := s.GetCrawlerSource(ctx, source)
-		if gerr != nil {
-			return Command{}, CrawlerSource{}, gerr
-		}
-		return existing, *item, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	hasExisting := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Command{}, CrawlerSource{}, err
 	}
 
-	if in.Command == "start" || in.Command == "pause" || in.Command == "stop" {
-		target := map[string]string{
-			"start": "running", "pause": "paused", "stop": "stopped",
-		}[in.Command]
+	target := map[string]string{
+		"start": "running", "pause": "paused", "stop": "stopped",
+	}[in.Command]
+	isStateCommand := target != ""
+
+	// Service commands are safely deduped while unconsumed. State commands
+	// dedupe only when the desired state already matches: otherwise the queued
+	// row is stale intent (e.g. Start, Stop, Start while the worker is offline)
+	// and must not swallow the operator's latest action.
+	if hasExisting {
+		if !isStateCommand || desiredState == target {
+			if err := tx.Commit(ctx); err != nil {
+				return Command{}, CrawlerSource{}, fmt.Errorf("admin: commit command: %w", err)
+			}
+			item, gerr := s.GetCrawlerSource(ctx, source)
+			if gerr != nil {
+				return Command{}, CrawlerSource{}, gerr
+			}
+			return existing, *item, nil
+		}
+	}
+
+	if isStateCommand && desiredState != target {
+		// A redundant state command (target already current) is audit-only and
+		// must not bump the version: a bump would suppress a run that is about
+		// to complete.
 		if _, err := tx.Exec(ctx, `
 			UPDATE crawl_control
 			SET desired_state = $2, version = version + 1, note = $3,
