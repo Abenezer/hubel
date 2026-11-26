@@ -102,6 +102,20 @@ services:
       typesense:
         condition: service_healthy
 
+  admin:
+    build:
+      context: ../admin
+    profiles: ["admin"]
+    ports:
+      - "3001:3001"
+    environment:
+      HUBEL_API_URL: http://api:3000
+      TRUAUTH_LOGIN_URL: http://localhost:8080/login
+      ADMIN_BASE_URL: http://localhost:3001
+      PORT: 3001
+    depends_on:
+      - api
+
 volumes:
   postgres-data:
   typesense-data:
