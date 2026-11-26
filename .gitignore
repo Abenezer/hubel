@@ -256,3 +256,8 @@ out/
 # Admin app source lives under src/lib, which the generic lib/ rule would ignore
 !admin/src/lib/
 !admin/src/lib/**
+
+# Track the web env module and Docker build-context ignores
+!web/src/lib/
+!web/src/lib/**
+!.dockerignore
