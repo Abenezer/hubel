@@ -45,7 +45,7 @@ commands; see §12.
 |---|---|---|
 | `https://hubel.truwrk.com` | `127.0.0.1:3200` (`hubel-web`) | Consumer app and browser BFF at `/api` |
 | `https://hubco.truwrk.com` | `127.0.0.1:3201` (`hubel-admin`) | Admin console |
-| `https://apis.truwrk.com/hubel` | `127.0.0.1:3202` (`hubel-api`) | Go API for non-browser consumers |
+| `https://apis2.truwrk.com/hubel` | `127.0.0.1:3202` (`hubel-api`) | Go API for non-browser consumers |
 
 The browser-facing API surface is the web BFF at `https://hubel.truwrk.com/api`.
 It is an explicit allowlist of eight onboarding routes that forwards the browser
@@ -60,7 +60,7 @@ All three hostnames are public.
 - `hubco.truwrk.com` is public but the Go API enforces TruAuth role checks on
   every admin route. The admin app also sets noindex headers. Treat those as
   defense in depth, not access control.
-- `apis.truwrk.com/hubel` is public.
+- `apis2.truwrk.com/hubel` is public.
 
 v1 has no IP allowlist and no VPN. If the admin must stop being internet-reachable,
 add a Caddy `remote_ip` matcher (office IP or VPN range) in front of the existing
@@ -72,7 +72,7 @@ not describe the current admin host as private.
 Complete these once, before the first deploy.
 
 1. DNS A/AAAA records exist for `hubel.truwrk.com` and `hubco.truwrk.com`.
-   `apis.truwrk.com` is already served by the host Caddy.
+   `apis2.truwrk.com` is already served by the host Caddy.
 2. The `truwrk` network exists:
 
    ```bash
@@ -190,18 +190,23 @@ hubco.truwrk.com {
 }
 ```
 
-Then merge this route into the existing `apis.truwrk.com` site. Do not create a
-second `apis.truwrk.com { ... }` block; duplicate site definitions make
+If the DNS zone is proxied by Cloudflare, set the `hubel` and `hubco` records to
+**DNS only** (grey cloud) until Caddy has issued certificates. With the proxy on
+and no origin certificate yet, Cloudflare returns `525 SSL handshake failed`.
+
+Then merge this route into the existing `apis2.truwrk.com` site. Do not create a
+second `apis2.truwrk.com { ... }` block; duplicate site definitions make
 `caddy reload` fail with `ambiguous site definition`.
 
 ```caddyfile
-# Paste inside the existing apis.truwrk.com site.
-handle_path /hubel/* {
+# Paste inside the existing apis2.truwrk.com site.
+route /hubel* {
+    uri strip_prefix /hubel
     reverse_proxy 127.0.0.1:3202
 }
 ```
 
-`handle_path` strips the `/hubel` prefix. `https://apis.truwrk.com/hubel/api/v1/health`
+`uri strip_prefix` strips the `/hubel` prefix. `https://apis2.truwrk.com/hubel/api/v1/health`
 reaches `http://127.0.0.1:3202/api/v1/health`.
 
 Reload Caddy with the host's normal command, for example:
@@ -240,7 +245,7 @@ A dispatch from any other branch does not deploy: the deploy job requires
 
 1. Complete §4 prerequisites and confirm DNS resolves.
 
-2. Merge the `/hubel` route into the existing `apis.truwrk.com` site, add the
+2. Merge the `/hubel` route into the existing `apis2.truwrk.com` site, add the
    two new site blocks from §6, and reload Caddy.
 
 3. Add the GitHub secrets from §5, including the password-manager copy.
@@ -326,7 +331,7 @@ The service checks run on the server.
 ### Public URLs
 
 ```bash
-curl -fsS https://apis.truwrk.com/hubel/api/v1/health
+curl -fsS https://apis2.truwrk.com/hubel/api/v1/health
 curl -fsS -o /dev/null -w '%{http_code}\n' https://hubel.truwrk.com/
 ```
 

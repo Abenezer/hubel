@@ -664,7 +664,7 @@ loopback. PostgreSQL and Typesense publish no host ports.
                     ┌─────────────────┐
                     │ Caddy (TLS)     │
                     └───┬────┬────┬───┘
-       hubel.truwrk.com │    │    │ apis.truwrk.com/hubel
+       hubel.truwrk.com │    │    │apis2.truwrk.com/hubel
                         │    │    │
               ┌─────────▼─┐ ┌▼──────────┐ ┌▼──────────────┐
               │ hubel-web │ │hubel-admin│ │ hubel-api     │
@@ -684,7 +684,7 @@ loopback. PostgreSQL and Typesense publish no host ports.
 |---|---|---|---|
 | `https://hubel.truwrk.com` | `hubel-web` | `3000` (host `3200`) | Consumer app and browser BFF at `/api` |
 | `https://hubco.truwrk.com` | `hubel-admin` | `3001` (host `3201`) | Admin console |
-| `https://apis.truwrk.com/hubel` | `hubel-api` | `3000` (host `3202`) | Go API for scripts and non-browser clients |
+| `https://apis2.truwrk.com/hubel` | `hubel-api` | `3000` (host `3202`) | Go API for scripts and non-browser clients |
 
 The browser-facing API is the web BFF at `hubel.truwrk.com/api`, an explicit
 allowlist of eight onboarding routes. It is not a catch-all proxy. Browsers must
