@@ -291,9 +291,15 @@ A dispatch from any other branch does not deploy: the deploy job requires
    export IMAGE_TAG=...            # SHA deployed in step 5
    export POSTGRES_PASSWORD='...'  # password-manager copy
    export TYPESENSE_API_KEY='...'  # password-manager copy
-   docker compose -f /opt/hubel/docker-compose.prod.yml run --rm \
+   docker compose -f /opt/hubel/docker-compose.prod.yml run --rm --no-deps \
      --entrypoint /init-typesense hubel-api
    ```
+
+   `--no-deps` prevents `compose run` from recreating `hubel-postgres` and
+   `hubel-typesense` when the exported values differ from the running
+   containers' environment. Use the real password-manager values; placeholders
+   fail with `401 Forbidden` (Typesense) or `password authentication failed`
+   (Postgres).
 
    Success ends with the collection created and business data indexed. If it
    reports that Typesense is unreachable, go back to step 6.
