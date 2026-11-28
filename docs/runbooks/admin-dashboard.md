@@ -69,7 +69,8 @@ loop, and a budget pause is never treated as run completion.
 
 ## Access control
 
-- Every admin API route requires a TruAuth session with the `admin` role.
+- Every admin API route requires a TruAuth session with the `owner` or `admin`
+  organization role. `owner` outranks `admin`; both are TruAuth manager roles.
 - Remove the role in TruAuth to revoke access; the next API call re-checks it.
 - Put the admin host behind TLS and, recommended, an IP allowlist or VPN.
 - `X-Robots-Tag`, `robots.txt`, and page metadata all disable indexing. These

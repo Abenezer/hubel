@@ -5,9 +5,9 @@ import { ADMIN_BASE_URL, TRUAUTH_LOGIN_URL } from "./env";
 import type { AdminIdentity } from "./types";
 
 /**
- * getAdminIdentity enforces the admin role through the Go API on every page
- * request. Go remains the authorization authority; this only decides what to
- * render.
+ * getAdminIdentity enforces the admin/owner role through the Go API on every
+ * page request. Go remains the authorization authority; this only decides what
+ * to render.
  */
 export async function getAdminIdentity(): Promise<AdminIdentity> {
   const response = await adminApiFetch("/api/v1/admin/me");

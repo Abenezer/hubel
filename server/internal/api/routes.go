@@ -110,7 +110,8 @@ func SetupRoutes(
 	// app only forwards the session cookie.
 	admin := api.Group("/admin")
 	admin.Use(middleware.AuthMiddleware(truAuthClient))
-	admin.Use(middleware.RequireRole("admin"))
+	// TruAuth organization managers are "owner" and "admin"; owner outranks admin.
+	admin.Use(middleware.RequireAnyRole("owner", "admin"))
 	admin.Post("/claims/:claimId/review", claimsHandler.ReviewClaim)
 	if adminHandler != nil {
 		adminHandler.Register(admin)
@@ -120,7 +121,7 @@ func SetupRoutes(
 		registryHandler := handlers.NewRegistryHandler(registryReader)
 		registryAdmin := admin.Group("/registry")
 		registryAdmin.Use(middleware.AuthMiddleware(truAuthClient))
-		registryAdmin.Use(middleware.RequireRole("admin"))
+		registryAdmin.Use(middleware.RequireAnyRole("owner", "admin"))
 		registryAdmin.Get("/status", registryHandler.Status)
 		registryAdmin.Get("/tin/:tin/source", registryHandler.Source)
 	}

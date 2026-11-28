@@ -66,8 +66,10 @@ func adminApp(t *testing.T) *fiber.App {
 		nil,
 		nil,
 		stubAuth{identities: map[string]*truauth.UserIdentity{
-			"admin-key": {UserID: "u-admin", Roles: []string{"admin"}},
-			"user-key":  {UserID: "u-user", Roles: []string{"user"}},
+			"admin-key":  {UserID: "u-admin", Roles: []string{"admin"}},
+			"owner-key":  {UserID: "u-owner", Roles: []string{"owner"}},
+			"member-key": {UserID: "u-member", Roles: []string{"member"}},
+			"user-key":   {UserID: "u-user", Roles: []string{"user"}},
 		}},
 		func(c *fiber.Ctx) error { return c.SendStatus(http.StatusOK) },
 		nil,
@@ -101,6 +103,24 @@ func TestAdminRegistryRoutesRequireAuth(t *testing.T) {
 	} {
 		assert.Equal(t, http.StatusUnauthorized, doAdminRequest(t, app, path, "").StatusCode, path)
 		assert.Equal(t, http.StatusForbidden, doAdminRequest(t, app, path, "user-key").StatusCode, path)
+	}
+}
+
+func TestAdminRegistryRoutesServeOwners(t *testing.T) {
+	app := adminApp(t)
+
+	status := doAdminRequest(t, app, "/api/v1/admin/registry/status", "owner-key")
+	assert.Equal(t, http.StatusOK, status.StatusCode)
+}
+
+func TestAdminRegistryRoutesRejectMembers(t *testing.T) {
+	app := adminApp(t)
+
+	for _, path := range []string{
+		"/api/v1/admin/registry/status",
+		"/api/v1/admin/registry/tin/0036747459/source",
+	} {
+		assert.Equal(t, http.StatusForbidden, doAdminRequest(t, app, path, "member-key").StatusCode, path)
 	}
 }
 

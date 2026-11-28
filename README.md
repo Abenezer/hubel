@@ -305,7 +305,7 @@ fetch policy, queue, provenance, and publishing logic are reused unchanged.
 
 | Dependency | Type | Required | Used for | Behaviour if unavailable |
 |---|---|---|---|---|
-| **TruAuth** (`iam.truwrk.com`) | External SaaS | Yes | Sessions, user identity, roles (`admin`), sign-in page | Authenticated routes return `503`; public reads continue |
+| **TruAuth** (`iam.truwrk.com`) | External SaaS | Yes | Sessions, user identity, roles (`owner`, `admin`), sign-in page | Authenticated routes return `503`; public reads continue |
 | **etrade.gov.et** public API | External government portal | No (optional coverage) | TIN registration and licence data | Cache serves known TINs; misses queue; worker pauses |
 | **AddisBiz** (`addisbiz.com`) | External public website | No (optional coverage) | Business directory listings | Existing records remain; crawl pauses |
 | **PostgreSQL 16** | Self-hosted container | Yes | System of record | API health degrades; no reads or writes |
@@ -421,7 +421,7 @@ npm run dev
 ```
 
 Open `http://localhost:3001`. `TRUAUTH_LOGIN_URL` is required; the app refuses to
-guess a sign-in page. Your TruAuth account needs the `admin` role.
+guess a sign-in page. Your TruAuth account needs the `owner` or `admin` role.
 
 ### 8.5 Run a crawler
 

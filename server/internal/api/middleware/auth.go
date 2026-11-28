@@ -163,8 +163,9 @@ func GetUserIdentity(c *fiber.Ctx) *truauth.UserIdentity {
 	return nil
 }
 
-// RequireRole creates middleware that requires a specific role
-func RequireRole(role string) fiber.Handler {
+// RequireAnyRole creates middleware that allows the request when the identity
+// holds at least one of the given roles.
+func RequireAnyRole(roles ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		identity := GetUserIdentity(c)
 		if identity == nil {
@@ -177,14 +178,16 @@ func RequireRole(role string) fiber.Handler {
 		}
 
 		for _, userRole := range identity.Roles {
-			if userRole == role {
-				return c.Next()
+			for _, role := range roles {
+				if userRole == role {
+					return c.Next()
+				}
 			}
 		}
 
 		log.Warn().
 			Str("user_id", identity.UserID).
-			Str("required_role", role).
+			Strs("required_roles", roles).
 			Strs("user_roles", identity.Roles).
 			Msg("Insufficient permissions")
 
@@ -195,6 +198,11 @@ func RequireRole(role string) fiber.Handler {
 			"detail": "Insufficient permissions",
 		})
 	}
+}
+
+// RequireRole creates middleware that requires a specific role.
+func RequireRole(role string) fiber.Handler {
+	return RequireAnyRole(role)
 }
 
 // RequirePermission creates middleware that requires a specific permission
