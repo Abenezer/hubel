@@ -287,3 +287,43 @@ func TestDetailWithNoNameIsInvalid(t *testing.T) {
 	assert.Equal(t, detailWork().URL, rec.SourceURL)
 	assert.Equal(t, "listing", rec.Kind)
 }
+
+func TestDetailReadsAllCategoryPairs(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_multi_category.html")
+	rec := res.Record
+
+	require.Len(t, rec.Categories, 3, "duplicates across both blocks collapse")
+	require.Len(t, rec.Categories[0].Path, 2)
+	assert.Equal(t, ingest.Category{
+		SectorLabel:   "Business & Professional Services",
+		CategoryLabel: "Electro-Mechanical Works",
+		SectorSlug:    "business-professional-services",
+		CategorySlug:  "electro-mechanical-works",
+		Path: []ingest.CategoryLink{
+			{Label: "Business & Professional Services", Slug: "business-professional-services", URL: "https://addisbiz.com/business-directory/business-professional-services"},
+			{Label: "Electro-Mechanical Works", Slug: "electro-mechanical-works", URL: "https://addisbiz.com/business-directory/business-professional-services/electro-mechanical-works"},
+		},
+	}, rec.Categories[0])
+	assert.Equal(t, "construction", rec.Categories[1].SectorSlug)
+	assert.Equal(t, "electro-mechanical-works", rec.Categories[1].CategorySlug,
+		"the same subcategory under a second sector must survive")
+	assert.Equal(t, "importers", rec.Categories[2].SectorSlug)
+
+	assert.Equal(t, "Business & Professional Services", rec.Sector, "legacy fields use the first pair")
+	assert.Equal(t, "Electro-Mechanical Works", rec.Category)
+	assert.Equal(t, "business-professional-services", rec.SectorSlug)
+	assert.Equal(t, "electro-mechanical-works", rec.CategorySlug)
+	assert.NotContains(t, rec.Flags, "category_incomplete")
+}
+
+func TestDetailCategoryFallsBackToBreadcrumb(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_normal.html")
+	require.Len(t, res.Record.Categories, 1)
+	assert.Equal(t, "hospitality", res.Record.Categories[0].SectorSlug)
+	assert.Equal(t, "hotels", res.Record.Categories[0].CategorySlug)
+}
+
+func TestDetailFlagsIncompleteCategory(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_malformed.html")
+	assert.Contains(t, res.Record.Flags, "category_incomplete")
+}

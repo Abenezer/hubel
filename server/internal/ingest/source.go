@@ -83,9 +83,47 @@ type Record struct {
 	Category     string
 	SectorSlug   string // path slug, e.g. "hospitality"
 	CategorySlug string // path slug, e.g. "hotels"
+	Categories   []Category
+	Attributes   []Attribute
+	Descriptions Descriptions
 	Extras       map[string]any
 	Flags        []string
 	Raw          map[string]any
+}
+
+// Category is one sector -> subcategory pair as the source publishes it. A
+// business may have many. Path preserves every link in the published trail.
+type Category struct {
+	SectorLabel   string
+	CategoryLabel string
+	SectorSlug    string
+	CategorySlug  string
+	Path          []CategoryLink
+}
+
+// CategoryLink is one link in a published category path.
+type CategoryLink struct {
+	Label string
+	Slug  string
+	URL   string
+}
+
+// Attribute is one captured company field the source publishes. Key is stable,
+// Label is the raw source label, and Raw keeps hrefs, HTML, and similar values.
+type Attribute struct {
+	Key   string
+	Label string
+	Value string
+	Raw   map[string]any
+}
+
+// Descriptions holds the published summaries. The HTML variants are kept for
+// provenance; Value copies are plain text.
+type Descriptions struct {
+	Short     string
+	Long      string
+	ShortHTML string
+	LongHTML  string
 }
 
 // Phone is one phone number with its role.

@@ -84,7 +84,11 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 	rec.Phones = normalizePhones(phones)
 
 	crumbs := readBreadcrumbs(doc, base, detailPath(base), rec.Name)
-	applyBreadcrumbs(rec, crumbs)
+	cats := readCategories(doc, base)
+	if len(cats) == 0 {
+		cats = categoriesFromBreadcrumbs(crumbs)
+	}
+	incompleteCategory := applyCategories(rec, cats)
 
 	rec.Website = extractWebsite(doc)
 	rec.Raw = map[string]any{
@@ -97,7 +101,7 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 	if rec.Website != "" {
 		rec.Raw["website"] = rec.Website
 	}
-	rec.Flags = recordFlags(rec, jsonld != nil)
+	rec.Flags = recordFlags(rec, jsonld != nil, incompleteCategory)
 
 	return ingest.Result{Record: rec}, nil
 }
@@ -406,38 +410,111 @@ func detailPath(base *url.URL) string {
 	return canonicalPath(base.EscapedPath())
 }
 
-func applyBreadcrumbs(rec *ingest.Record, crumbs []breadcrumbItem) {
-	switch len(crumbs) {
-	case 0:
-		return
-	case 1:
-		rec.Sector = crumbs[0].label
-		rec.SectorSlug = sectorSlug(crumbs[0])
-	default:
-		sector := crumbs[len(crumbs)-2]
-		category := crumbs[len(crumbs)-1]
-		rec.Sector = sector.label
-		rec.Category = category.label
-		rec.SectorSlug = sectorSlug(sector)
-		rec.CategorySlug = categorySlug(category)
-	}
+// readCategories reads every published sector -> subcategory pair from the
+// "listed in the following categories" blocks. Duplicate pairs collapse and
+// document order is preserved.
+func readCategories(doc *goquery.Document, base *url.URL) []ingest.Category {
+	var out []ingest.Category
+	seen := make(map[string]struct{})
+
+	doc.Find("[class*='listedin']").Each(func(_ int, block *goquery.Selection) {
+		block.Find("ol > li").Each(func(_ int, li *goquery.Selection) {
+			links := categoryLinks(li, base)
+			if len(links) == 0 {
+				return
+			}
+			category := categoryFromLinks(links)
+			if category.SectorSlug == "" {
+				return
+			}
+			key := category.SectorSlug + "\x00" + category.CategorySlug
+			if _, ok := seen[key]; ok {
+				return
+			}
+			seen[key] = struct{}{}
+			out = append(out, category)
+		})
+	})
+	return out
 }
 
-func sectorSlug(item breadcrumbItem) string {
-	if len(item.segments) > 0 {
-		return item.segments[0]
-	}
-	return slugifyLabel(item.label)
+// categoryLinks resolves the anchors inside one published category entry.
+func categoryLinks(li *goquery.Selection, base *url.URL) []ingest.CategoryLink {
+	links := make([]ingest.CategoryLink, 0, 3)
+	li.Find("a[href]").Each(func(_ int, anchor *goquery.Selection) {
+		href, _ := anchor.Attr("href")
+		resolved, ok := resolveBreadcrumbHref(base, href)
+		if !ok {
+			return
+		}
+		if resolved.Host != "" && !isSameHost(resolved.Hostname()) {
+			return
+		}
+		segments, ok := directorySegments(resolved.EscapedPath())
+		if !ok || len(segments) == 0 {
+			return
+		}
+		label := publishedText(anchor.Text())
+		if label == "" {
+			return
+		}
+		links = append(links, ingest.CategoryLink{
+			Label: label,
+			Slug:  segments[len(segments)-1],
+			URL:   resolved.String(),
+		})
+	})
+	return links
 }
 
-func categorySlug(item breadcrumbItem) string {
-	if len(item.segments) >= 2 {
-		return item.segments[1]
+// categoryFromLinks turns one published path into a pair. A single-link path is
+// sector-only; the first link is always the sector and the last is the deepest
+// label the source published.
+func categoryFromLinks(links []ingest.CategoryLink) ingest.Category {
+	first := links[0]
+	last := links[len(links)-1]
+	category := ingest.Category{
+		SectorLabel:   first.Label,
+		SectorSlug:    first.Slug,
+		CategoryLabel: last.Label,
+		CategorySlug:  last.Slug,
+		Path:          links,
 	}
-	if len(item.segments) == 1 {
-		return item.segments[0]
+	return category
+}
+
+// categoriesFromBreadcrumbs is the fallback for pages without a published
+// category block. The first crumb is the sector and the last is the category.
+func categoriesFromBreadcrumbs(crumbs []breadcrumbItem) []ingest.Category {
+	if len(crumbs) == 0 {
+		return nil
 	}
-	return slugifyLabel(item.label)
+	path := make([]ingest.CategoryLink, 0, len(crumbs))
+	for _, item := range crumbs {
+		slug := ""
+		if len(item.segments) > 0 {
+			slug = item.segments[len(item.segments)-1]
+		} else {
+			slug = slugifyLabel(item.label)
+		}
+		path = append(path, ingest.CategoryLink{Label: item.label, Slug: slug, URL: item.href})
+	}
+	return []ingest.Category{categoryFromLinks(path)}
+}
+
+// applyCategories records every pair and keeps the first as the legacy single
+// category. It reports an incomplete trail when only a sector was published.
+func applyCategories(rec *ingest.Record, cats []ingest.Category) (incomplete bool) {
+	if len(cats) == 0 {
+		return true
+	}
+	rec.Categories = cats
+	first := cats[0]
+	rec.Sector = first.SectorLabel
+	rec.Category = first.CategoryLabel
+	rec.SectorSlug = first.SectorSlug
+	rec.CategorySlug = first.CategorySlug
+	return len(first.Path) < 2 || first.CategorySlug == ""
 }
 
 func slugifyLabel(s string) string {
@@ -519,10 +596,13 @@ func isSocialHost(host string) bool {
 	return false
 }
 
-func recordFlags(rec *ingest.Record, hasJSONLD bool) []string {
+func recordFlags(rec *ingest.Record, hasJSONLD, categoryIncomplete bool) []string {
 	flags := []string{"unverified_directory", "missing_tin"}
 	if !hasJSONLD {
 		flags = append(flags, "jsonld_missing")
+	}
+	if categoryIncomplete {
+		flags = append(flags, "category_incomplete")
 	}
 	if len(rec.Phones) == 0 {
 		flags = append(flags, "missing_phone")
