@@ -548,6 +548,22 @@ func (r *serveRunner) executeCommands(ctx context.Context) {
 				r.log.Warn().Err(err).Msg("serve: finish service command")
 			}
 		}
+
+		// Surveys need the etrade advisory lock, so they only run while no
+		// crawl is active. A running crawler leaves the command queued.
+		if r.rt != nil && r.rt.Survey != nil && !r.hasActiveRun() {
+			cmds, err := r.control.PendingCommands(ctx, r.source,
+				[]string{control.CommandSurvey}, 1)
+			if err == nil && len(cmds) > 0 {
+				claimed, ok, cerr := r.control.ClaimCommand(ctx, cmds[0].ID, r.workerID)
+				if cerr == nil && ok {
+					result, errText := r.runServiceCommand(ctx, *claimed)
+					if ferr := r.control.FinishCommand(ctx, claimed.ID, result, errText); ferr != nil {
+						r.log.Warn().Err(ferr).Msg("serve: finish survey command")
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -593,6 +609,15 @@ func (r *serveRunner) runServiceCommand(ctx context.Context, cmd control.Command
 			return "error", err.Error()
 		}
 		return "ok", ""
+	case control.CommandSurvey:
+		if r.rt == nil || r.rt.Survey == nil {
+			return "unsupported", "survey is not configured for this source"
+		}
+		out, err := r.rt.Survey(ctx, cmd.Args)
+		if err != nil {
+			return "error", err.Error()
+		}
+		return out, ""
 	default:
 		return "error", "unexpected command " + cmd.Command
 	}

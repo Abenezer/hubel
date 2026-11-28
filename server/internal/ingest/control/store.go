@@ -31,6 +31,7 @@ const (
 	CommandStop    = "stop"
 	CommandRetry   = "retry"
 	CommandReindex = "reindex"
+	CommandSurvey  = "survey"
 )
 
 // ErrNoControlRow is returned by Get when the source has no control row. The

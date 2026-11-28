@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"hubel/server/internal/config"
 	"hubel/server/internal/ingest"
 	"hubel/server/internal/ingest/control"
 	ingeststore "hubel/server/internal/ingest/store"
@@ -620,4 +621,81 @@ func TestServeEnvDisabledSkipsServiceCommands(t *testing.T) {
 
 	assert.Zero(t, reindexed, "CRAWLER_ENABLED=false must not execute reindex")
 	assert.Empty(t, ctl.commandResult(cmdID), "the command stays pending while disabled")
+}
+
+func TestServeRunsSurveyCommandWhenIdle(t *testing.T) {
+	ctl := newFakeControl(control.DesiredStopped)
+	ctl.commands = []control.Command{{ID: 1, Source: "etrade", Command: "survey", Args: json.RawMessage(`{"anchors":[67000000]}`)}}
+	src := &fakePageSource{}
+	runs := &fakeRuns{}
+	runner := newTestRunner(src, ctl, runs)
+	runner.source = "etrade"
+	called := make(chan string, 1)
+	runner.rt.Survey = func(_ context.Context, args json.RawMessage) (string, error) {
+		called <- string(args)
+		return `{"requests":100}`, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = runner.serve(ctx) }()
+
+	select {
+	case got := <-called:
+		assert.JSONEq(t, `{"anchors":[67000000]}`, got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("survey command was not executed")
+	}
+	waitFor(t, "survey result recorded", func() bool {
+		ctl.mu.Lock()
+		defer ctl.mu.Unlock()
+		return ctl.commands[0].Result != nil && *ctl.commands[0].Result == `{"requests":100}`
+	})
+}
+
+func TestServeSurveyCommandErrorIsRecorded(t *testing.T) {
+	ctl := newFakeControl(control.DesiredStopped)
+	ctl.commands = []control.Command{{ID: 1, Source: "etrade", Command: "survey", Args: json.RawMessage(`{}`)}}
+	runner := newTestRunner(&fakePageSource{}, ctl, &fakeRuns{})
+	runner.source = "etrade"
+	runner.rt.Survey = func(context.Context, json.RawMessage) (string, error) {
+		return "", errors.New("another etrade process holds the lock")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = runner.serve(ctx) }()
+
+	waitFor(t, "survey error recorded", func() bool {
+		ctl.mu.Lock()
+		defer ctl.mu.Unlock()
+		return ctl.commands[0].Error != nil && *ctl.commands[0].Error != ""
+	})
+	ctl.mu.Lock()
+	defer ctl.mu.Unlock()
+	assert.Contains(t, *ctl.commands[0].Error, "holds the lock")
+}
+
+func TestSurveyArgsDefaults(t *testing.T) {
+	cfg := &config.Config{SurveySamplesPerAnchor: 100, SurveyMinHitRate: 0.2, EtradeMaxRangeWidth: 1_000_000}
+
+	got, err := parseSurveyArgs(json.RawMessage(`{}`), cfg)
+	require.NoError(t, err)
+	assert.Equal(t, 100, got.Samples)
+	assert.InDelta(t, 0.2, got.MinHitRate, 1e-9)
+	assert.True(t, got.Refine && got.Seed)
+	assert.Empty(t, got.Anchors)
+
+	explicit, err := parseSurveyArgs(json.RawMessage(`{"anchors":[67000000],"samples":50,"min_hit_rate":0.05,"refine":false,"seed":true}`), cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{67_000_000}, explicit.Anchors)
+	assert.Equal(t, 50, explicit.Samples)
+	assert.InDelta(t, 0.05, explicit.MinHitRate, 1e-9)
+	assert.False(t, explicit.Refine)
+	assert.True(t, explicit.Seed)
+
+	_, err = parseSurveyArgs(json.RawMessage(`{"samples":-1}`), cfg)
+	assert.Error(t, err)
+	_, err = parseSurveyArgs(json.RawMessage(`{"anchors":[-1]}`), cfg)
+	assert.Error(t, err)
 }

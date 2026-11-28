@@ -108,6 +108,8 @@ type cliRuntime struct {
 	MarkRun       func(ctx context.Context, runID uuid.UUID, status string) error
 	CancelRun     func(ctx context.Context, runID uuid.UUID) error
 	Usage         func(ctx context.Context, source string, day time.Time) (int64, error)
+	// Survey runs an etrade survey command. Nil for sources without one.
+	Survey func(ctx context.Context, args json.RawMessage) (string, error)
 }
 
 func main() {
@@ -453,6 +455,12 @@ func newRuntime(
 				Log:       logger,
 			})
 		}
+
+		if etradePortal != nil {
+			rt.Survey = func(ctx context.Context, args json.RawMessage) (string, error) {
+				return runSurveyCommand(ctx, cfg, etradePortal, etradeStore, args)
+			}
+		}
 	}
 	return rt, nil
 }
@@ -553,6 +561,139 @@ func cmdSurvey(ctx context.Context, args []string, deps cliDeps) error {
 	encoder := json.NewEncoder(deps.Out)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(report)
+}
+
+// surveyArgs is a survey command after config defaults are applied.
+type surveyArgs struct {
+	Anchors    []int64
+	Samples    int
+	MinHitRate float64
+	Refine     bool
+	Seed       bool
+}
+
+type surveyArgsPayload struct {
+	Anchors    []int64 `json:"anchors"`
+	Samples    int     `json:"samples"`
+	MinHitRate float64 `json:"min_hit_rate"`
+	Refine     *bool   `json:"refine"`
+	Seed       *bool   `json:"seed"`
+}
+
+const (
+	maxSurveyAnchors   = 50
+	maxSurveyAnchorTIN = int64(9_999_999_999)
+	maxSurveySamples   = 500
+)
+
+// parseSurveyArgs resolves a command payload against the survey defaults.
+func parseSurveyArgs(raw json.RawMessage, cfg *config.Config) (surveyArgs, error) {
+	var payload surveyArgsPayload
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return surveyArgs{}, fmt.Errorf("survey: invalid args: %w", err)
+		}
+	}
+	if len(payload.Anchors) > maxSurveyAnchors {
+		return surveyArgs{}, fmt.Errorf("survey: at most %d anchors", maxSurveyAnchors)
+	}
+	for _, anchor := range payload.Anchors {
+		if anchor < 0 || anchor > maxSurveyAnchorTIN {
+			return surveyArgs{}, fmt.Errorf("survey: anchor %d is outside the TIN space", anchor)
+		}
+	}
+
+	samples := payload.Samples
+	if samples == 0 {
+		samples = cfg.SurveySamplesPerAnchor
+	}
+	if samples <= 0 || samples > maxSurveySamples {
+		return surveyArgs{}, fmt.Errorf("survey: samples must be between 1 and %d", maxSurveySamples)
+	}
+
+	rate := payload.MinHitRate
+	if rate == 0 {
+		rate = cfg.SurveyMinHitRate
+	}
+	if rate <= 0 || rate > 1 {
+		return surveyArgs{}, fmt.Errorf("survey: min_hit_rate must be between 0 and 1")
+	}
+
+	args := surveyArgs{
+		Anchors:    payload.Anchors,
+		Samples:    samples,
+		MinHitRate: rate,
+		Refine:     true,
+		Seed:       true,
+	}
+	if payload.Refine != nil {
+		args.Refine = *payload.Refine
+	}
+	if payload.Seed != nil {
+		args.Seed = *payload.Seed
+	}
+	return args, nil
+}
+
+type surveyReportSummary struct {
+	Requests int                   `json:"requests"`
+	Anchors  []surveyAnchorSummary `json:"anchors"`
+	Ranges   []surveyRangeSummary  `json:"ranges"`
+}
+
+type surveyAnchorSummary struct {
+	Anchor  int64   `json:"anchor"`
+	HitRate float64 `json:"hit_rate"`
+}
+
+type surveyRangeSummary struct {
+	Name     string `json:"name"`
+	StartTIN int64  `json:"start_tin"`
+	EndTIN   int64  `json:"end_tin"`
+}
+
+// runSurveyCommand executes one queued survey and returns a compact report for
+// the command journal.
+func runSurveyCommand(ctx context.Context, cfg *config.Config, portal etrade.Portal, store *etrade.PostgresStore, raw json.RawMessage) (string, error) {
+	args, err := parseSurveyArgs(raw, cfg)
+	if err != nil {
+		return "", err
+	}
+
+	report, err := etrade.RunSurvey(ctx, portal, store, etrade.SurveyConfig{
+		Anchors:            args.Anchors,
+		SamplesPerAnchor:   args.Samples,
+		MinHitRate:         args.MinHitRate,
+		MaxRangeWidth:      cfg.EtradeMaxRangeWidth,
+		DailyRequestBudget: int(cfg.EtradeDailyRequestBudget),
+		RefineBoundary:     args.Refine,
+		Seed:               args.Seed,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	summary := surveyReportSummary{
+		Requests: report.Requests,
+		Anchors:  make([]surveyAnchorSummary, 0, len(report.Anchors)),
+		Ranges:   make([]surveyRangeSummary, 0, len(report.Ranges)),
+	}
+	for _, anchor := range report.Anchors {
+		summary.Anchors = append(summary.Anchors, surveyAnchorSummary{
+			Anchor: anchor.Anchor, HitRate: anchor.HitRate,
+		})
+	}
+	for _, rng := range report.Ranges {
+		summary.Ranges = append(summary.Ranges, surveyRangeSummary{
+			Name: rng.Name, StartTIN: rng.StartTIN, EndTIN: rng.EndTIN,
+		})
+	}
+
+	payload, err := json.Marshal(summary)
+	if err != nil {
+		return "", fmt.Errorf("survey: encode report: %w", err)
+	}
+	return string(payload), nil
 }
 
 // etradePortalConfig maps the shared config into the etrade source overrides.
