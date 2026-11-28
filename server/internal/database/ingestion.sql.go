@@ -210,6 +210,21 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (CreateRun
 	return i, err
 }
 
+const deleteBusinessAttributesBySource = `-- name: DeleteBusinessAttributesBySource :exec
+DELETE FROM business_attributes
+WHERE business_id = $1 AND source = $2
+`
+
+type DeleteBusinessAttributesBySourceParams struct {
+	BusinessID pgtype.UUID `json:"business_id"`
+	Source     string      `json:"source"`
+}
+
+func (q *Queries) DeleteBusinessAttributesBySource(ctx context.Context, arg DeleteBusinessAttributesBySourceParams) error {
+	_, err := q.db.Exec(ctx, deleteBusinessAttributesBySource, arg.BusinessID, arg.Source)
+	return err
+}
+
 const deleteBusinessCategoriesBySource = `-- name: DeleteBusinessCategoriesBySource :exec
 DELETE FROM business_categories
 WHERE business_id = $1 AND source = $2
@@ -928,15 +943,49 @@ func (q *Queries) IncompleteRun(ctx context.Context, source string) (IncompleteR
 	return i, err
 }
 
+const insertBusinessAttribute = `-- name: InsertBusinessAttribute :exec
+INSERT INTO business_attributes (
+    business_id, source, key, label, value, raw, source_record_id
+) VALUES (
+    $1, $2, $3, $4, $5, $6::jsonb, $7
+)
+`
+
+type InsertBusinessAttributeParams struct {
+	BusinessID     pgtype.UUID `json:"business_id"`
+	Source         string      `json:"source"`
+	Key            string      `json:"key"`
+	Label          string      `json:"label"`
+	Value          string      `json:"value"`
+	Raw            []byte      `json:"raw"`
+	SourceRecordID pgtype.Int8 `json:"source_record_id"`
+}
+
+func (q *Queries) InsertBusinessAttribute(ctx context.Context, arg InsertBusinessAttributeParams) error {
+	_, err := q.db.Exec(ctx, insertBusinessAttribute,
+		arg.BusinessID,
+		arg.Source,
+		arg.Key,
+		arg.Label,
+		arg.Value,
+		arg.Raw,
+		arg.SourceRecordID,
+	)
+	return err
+}
+
 const insertBusinessCategory = `-- name: InsertBusinessCategory :exec
 INSERT INTO business_categories (
-    business_id, source, sector_slug, category_slug, sector_label, category_label
-) VALUES ($1, $2, $3, $4, $5, $6)
+    business_id, source, sector_id, sector_slug, category_slug, sector_label, category_label
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7
+)
 `
 
 type InsertBusinessCategoryParams struct {
 	BusinessID    pgtype.UUID `json:"business_id"`
 	Source        string      `json:"source"`
+	SectorID      pgtype.UUID `json:"sector_id"`
 	SectorSlug    string      `json:"sector_slug"`
 	CategorySlug  string      `json:"category_slug"`
 	SectorLabel   string      `json:"sector_label"`
@@ -947,6 +996,7 @@ func (q *Queries) InsertBusinessCategory(ctx context.Context, arg InsertBusiness
 	_, err := q.db.Exec(ctx, insertBusinessCategory,
 		arg.BusinessID,
 		arg.Source,
+		arg.SectorID,
 		arg.SectorSlug,
 		arg.CategorySlug,
 		arg.SectorLabel,
@@ -1200,6 +1250,30 @@ func (q *Queries) ListBusinessSources(ctx context.Context, dollar_1 []pgtype.UUI
 	for rows.Next() {
 		var i ListBusinessSourcesRow
 		if err := rows.Scan(&i.BusinessID, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSectorAliases = `-- name: ListSectorAliases :many
+SELECT source, alias_slug, sector_id FROM sector_aliases
+`
+
+func (q *Queries) ListSectorAliases(ctx context.Context) ([]SectorAlias, error) {
+	rows, err := q.db.Query(ctx, listSectorAliases)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SectorAlias{}
+	for rows.Next() {
+		var i SectorAlias
+		if err := rows.Scan(&i.Source, &i.AliasSlug, &i.SectorID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

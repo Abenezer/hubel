@@ -44,11 +44,12 @@ type Config struct {
 // Publisher writes one source object and its canonical business changes inside
 // the caller's transaction.
 type Publisher struct {
-	pool    *pgxpool.Pool
-	queries *database.Queries
-	cfg     Config
-	ranks   map[string]int
-	store   store
+	pool      *pgxpool.Pool
+	queries   *database.Queries
+	cfg       Config
+	ranks     map[string]int
+	sectorIDs map[string]uuid.UUID
+	store     store
 }
 
 // New loads the source registry and snapshots every source's trust rank. A
@@ -91,13 +92,33 @@ func New(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*Publisher, error
 		return nil, fmt.Errorf("publish: source %q is disabled", cfg.Source)
 	}
 
+	aliasRows, err := queries.ListSectorAliases(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("publish: load sector aliases: %w", err)
+	}
+	sectorIDs := make(map[string]uuid.UUID, len(aliasRows))
+	for _, row := range aliasRows {
+		sectorIDs[row.Source+"\x00"+row.AliasSlug] = fromPgUUID(row.SectorID)
+	}
+
 	return &Publisher{
-		pool:    pool,
-		queries: queries,
-		cfg:     cfg,
-		ranks:   ranks,
-		store:   store{source: cfg.Source},
+		pool:      pool,
+		queries:   queries,
+		cfg:       cfg,
+		ranks:     ranks,
+		sectorIDs: sectorIDs,
+		store:     store{source: cfg.Source},
 	}, nil
+}
+
+// sectorID resolves a source sector slug to the canonical dimension. A miss is
+// not an error: the raw labels are still stored and the link stays null.
+func (p *Publisher) sectorID(source, slug string) pgtype.UUID {
+	id, ok := p.sectorIDs[source+"\x00"+slug]
+	if !ok {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: id, Valid: true}
 }
 
 // Publish processes one source record. Everything it writes happens in tx; it
@@ -279,7 +300,10 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx 
 	if err := p.store.upsertBusinessSource(ctx, q, businessID, p.ranks[p.cfg.Source], "manual", 1); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
+	if err := p.store.replaceCategories(ctx, q, businessID, rec, p.sectorIDs); err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.store.replaceAttributes(ctx, q, businessID, recordID, rec.Attributes); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.replacePhones(ctx, q, tx, businessID, recordID, rec.Phones); err != nil {
@@ -338,7 +362,10 @@ func (p *Publisher) linkBusiness(ctx context.Context, q *database.Queries, tx pg
 	if err := p.store.upsertBusinessSource(ctx, q, businessID, p.ranks[p.cfg.Source], method, confidence); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
+	if err := p.store.replaceCategories(ctx, q, businessID, rec, p.sectorIDs); err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.store.replaceAttributes(ctx, q, businessID, recordID, rec.Attributes); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.replacePhones(ctx, q, tx, businessID, recordID, rec.Phones); err != nil {
@@ -372,7 +399,10 @@ func (p *Publisher) republish(ctx context.Context, q *database.Queries, tx pgx.T
 	if err := p.store.upsertBusinessSource(ctx, q, businessID, p.ranks[p.cfg.Source], "manual", 1); err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.replaceCategories(ctx, q, businessID, rec); err != nil {
+	if err := p.store.replaceCategories(ctx, q, businessID, rec, p.sectorIDs); err != nil {
+		return ingest.PublishResult{}, err
+	}
+	if err := p.store.replaceAttributes(ctx, q, businessID, recordID, rec.Attributes); err != nil {
 		return ingest.PublishResult{}, err
 	}
 	if err := p.store.replacePhones(ctx, q, tx, businessID, recordID, rec.Phones); err != nil {

@@ -80,6 +80,10 @@ func TestConfirmedMergeMovesRowsAndLeavesRedirect(t *testing.T) {
 	insertCategoryRaw(t, loser, "addisbiz", "hospitality", "hotels")
 	insertCategoryRaw(t, loser, "addisbiz", "food", "restaurants")
 
+	insertAttributeRaw(t, survivor, "addisbiz", "employee_range", "survivor")
+	insertAttributeRaw(t, loser, "addisbiz", "employee_range", "loser")
+	insertAttributeRaw(t, loser, "addisbiz", "loser_only", "kept")
+
 	insertProvenanceRaw(t, loser, "registered_name", "addisbiz", nil, "AARAN HOTEL DUPLICATE")
 
 	candidateID := insertCandidateRaw(t, "addisbiz", "merge-loser", "addisbiz", "merge-survivor", survivor, "pending")
@@ -133,6 +137,15 @@ func TestConfirmedMergeMovesRowsAndLeavesRedirect(t *testing.T) {
 		SELECT count(*) FROM business_categories WHERE business_id = $1`, survivor))
 	assert.Equal(t, 0, scalarInt(t, `
 		SELECT count(*) FROM business_categories WHERE business_id = $1`, loser))
+
+	assert.Equal(t, 1, scalarInt(t, `
+		SELECT count(*) FROM business_attributes WHERE business_id = $1 AND key = 'employee_range'`, survivor))
+	assert.Equal(t, "survivor", scalarString(t, `
+		SELECT value FROM business_attributes WHERE business_id = $1 AND key = 'employee_range'`, survivor))
+	assert.Equal(t, 1, scalarInt(t, `
+		SELECT count(*) FROM business_attributes WHERE business_id = $1 AND key = 'loser_only'`, survivor))
+	assert.Equal(t, 0, scalarInt(t, `
+		SELECT count(*) FROM business_attributes WHERE business_id = $1`, loser))
 
 	assert.Equal(t, "addisbiz", scalarString(t, `
 		SELECT source FROM business_field_provenance
@@ -273,4 +286,12 @@ func TestRejectedCandidateIsNotReproposed(t *testing.T) {
 		assert.NotEqual(t, first.BusinessID, fromPgUUID(candidate.row.ID),
 			"a rejected pair is not re-proposed inside the 90-day memory window")
 	}
+}
+
+func insertAttributeRaw(t *testing.T, businessID uuid.UUID, source, key, value string) {
+	t.Helper()
+	_, err := testPool.Exec(context.Background(), `
+		INSERT INTO business_attributes (business_id, source, key, label, value, raw)
+		VALUES ($1, $2, $3, $3, $4, '{}')`, businessID, source, key, value)
+	require.NoError(t, err)
 }

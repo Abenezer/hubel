@@ -602,8 +602,24 @@ WHERE business_id = @business_id AND source = @source;
 
 -- name: InsertBusinessCategory :exec
 INSERT INTO business_categories (
-    business_id, source, sector_slug, category_slug, sector_label, category_label
-) VALUES (@business_id, @source, @sector_slug, @category_slug, @sector_label, @category_label);
+    business_id, source, sector_id, sector_slug, category_slug, sector_label, category_label
+) VALUES (
+    @business_id, @source, @sector_id, @sector_slug, @category_slug, @sector_label, @category_label
+);
+
+-- name: ListSectorAliases :many
+SELECT source, alias_slug, sector_id FROM sector_aliases;
+
+-- name: DeleteBusinessAttributesBySource :exec
+DELETE FROM business_attributes
+WHERE business_id = @business_id AND source = @source;
+
+-- name: InsertBusinessAttribute :exec
+INSERT INTO business_attributes (
+    business_id, source, key, label, value, raw, source_record_id
+) VALUES (
+    @business_id, @source, @key, @label, @value, @raw::jsonb, @source_record_id
+);
 
 -- name: UpsertBusinessSource :exec
 INSERT INTO business_sources (

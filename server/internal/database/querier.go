@@ -30,6 +30,7 @@ type Querier interface {
 	CreateMembershipClaim(ctx context.Context, arg CreateMembershipClaimParams) (MembershipClaim, error)
 	CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error)
 	CreateRun(ctx context.Context, arg CreateRunParams) (CreateRunRow, error)
+	DeleteBusinessAttributesBySource(ctx context.Context, arg DeleteBusinessAttributesBySourceParams) error
 	DeleteBusinessCategoriesBySource(ctx context.Context, arg DeleteBusinessCategoriesBySourceParams) error
 	DeleteBusinessPhonesBySource(ctx context.Context, arg DeleteBusinessPhonesBySourceParams) error
 	DeleteFieldProvenance(ctx context.Context, arg DeleteFieldProvenanceParams) error
@@ -81,6 +82,7 @@ type Querier interface {
 	HasRunning(ctx context.Context, runID pgtype.UUID) (bool, error)
 	Heartbeat(ctx context.Context, id pgtype.UUID) error
 	IncompleteRun(ctx context.Context, source string) (IncompleteRunRow, error)
+	InsertBusinessAttribute(ctx context.Context, arg InsertBusinessAttributeParams) error
 	InsertBusinessCategory(ctx context.Context, arg InsertBusinessCategoryParams) error
 	InsertBusinessPhone(ctx context.Context, arg InsertBusinessPhoneParams) error
 	InsertIngestedBusiness(ctx context.Context, arg InsertIngestedBusinessParams) (pgtype.UUID, error)
@@ -95,6 +97,7 @@ type Querier interface {
 	ListEtradeBusinesses(ctx context.Context, arg ListEtradeBusinessesParams) ([]pgtype.UUID, error)
 	ListRanges(ctx context.Context) ([]ListRangesRow, error)
 	ListRecentProbeErrors(ctx context.Context, limitCount int32) ([]ListRecentProbeErrorsRow, error)
+	ListSectorAliases(ctx context.Context) ([]SectorAlias, error)
 	ListSourceRecordsByTIN(ctx context.Context, tin pgtype.Text) ([]BusinessSourceRecord, error)
 	ListSourceRegistry(ctx context.Context) ([]ListSourceRegistryRow, error)
 	LockBusiness(ctx context.Context, id pgtype.UUID) (LockBusinessRow, error)

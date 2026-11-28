@@ -793,3 +793,52 @@ func TestPublishExactBlockingCandidatesSurviveLimit(t *testing.T) {
 		domainID).Scan(&status))
 	assert.Equal(t, "pending", status, "exact domain candidate must survive the 50-row cap")
 }
+
+func TestPublishStoresEveryCategoryPair(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+	rec := directoryRecord("2002", "REVAXADDIS TRADING PLC")
+	rec.Categories = []ingest.Category{
+		{SectorLabel: "Business & Professional Services", SectorSlug: "business-professional-services",
+			CategoryLabel: "Electro-Mechanical Works", CategorySlug: "electro-mechanical-works"},
+		{SectorLabel: "Construction, Engineering & Real Estate", SectorSlug: "construction",
+			CategoryLabel: "Electro-Mechanical Works", CategorySlug: "electro-mechanical-works"},
+	}
+	res := publishRecord(t, p, rec)
+
+	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_categories WHERE business_id = $1`, res.BusinessID))
+	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_categories WHERE business_id = $1 AND sector_id IS NOT NULL`, res.BusinessID))
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_categories bc JOIN sectors s ON s.id = bc.sector_id
+		WHERE bc.business_id = $1 AND s.slug = 'construction'`, res.BusinessID))
+}
+
+func TestPublishLeavesUnmappedSectorNull(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+	rec := directoryRecord("2003", "NEW SECTOR CO")
+	rec.Categories = []ingest.Category{{SectorLabel: "Space Mining", SectorSlug: "space-mining",
+		CategoryLabel: "Asteroids", CategorySlug: "asteroids"}}
+	res := publishRecord(t, p, rec)
+
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_categories
+		WHERE business_id = $1 AND sector_slug = 'space-mining' AND sector_id IS NULL`, res.BusinessID))
+}
+
+func TestPublishReplacesCapturedAttributes(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+	rec := directoryRecord("2004", "ATTRIBUTE CO")
+	rec.Attributes = []ingest.Attribute{
+		{Key: "employee_range", Label: "Number of Employees", Value: "10-25"},
+		{Key: "addisbiz.service-area", Label: "Service Area", Value: "Nationwide"},
+	}
+	res := publishRecord(t, p, rec)
+	assert.Equal(t, 2, scalarInt(t, `SELECT count(*) FROM business_attributes WHERE business_id = $1`, res.BusinessID))
+
+	rec.Attributes = []ingest.Attribute{{Key: "employee_range", Label: "Number of Employees", Value: "25-50"}}
+	publishRecord(t, p, rec)
+
+	assert.Equal(t, 1, scalarInt(t, `SELECT count(*) FROM business_attributes WHERE business_id = $1`, res.BusinessID))
+	var value string
+	require.NoError(t, testPool.QueryRow(context.Background(),
+		`SELECT value FROM business_attributes WHERE business_id = $1 AND key = 'employee_range'`,
+		res.BusinessID).Scan(&value))
+	assert.Equal(t, "25-50", value)
+}

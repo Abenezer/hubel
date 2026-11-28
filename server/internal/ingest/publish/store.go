@@ -373,8 +373,9 @@ func digitsOnly(value string) string {
 	}, value)
 }
 
-// replaceCategories swaps only this source's category rows.
-func (s store) replaceCategories(ctx context.Context, q *database.Queries, businessID uuid.UUID, rec *ingest.Record) error {
+// replaceCategories swaps only this source's category rows. New sources supply
+// every pair; older callers fall back to the single legacy pair.
+func (s store) replaceCategories(ctx context.Context, q *database.Queries, businessID uuid.UUID, rec *ingest.Record, sectorIDs map[string]uuid.UUID) error {
 	if err := q.DeleteBusinessCategoriesBySource(ctx, database.DeleteBusinessCategoriesBySourceParams{
 		BusinessID: toPgUUID(businessID),
 		Source:     s.source,
@@ -382,39 +383,109 @@ func (s store) replaceCategories(ctx context.Context, q *database.Queries, busin
 		return fmt.Errorf("publish: delete categories for %s: %w", businessID, err)
 	}
 
-	categorySlug := strings.TrimSpace(rec.CategorySlug)
-	categoryLabel := strings.TrimSpace(rec.Category)
-	if categorySlug == "" {
-		categorySlug = slugify(categoryLabel)
-	}
-	if categorySlug == "" && categoryLabel == "" {
-		return nil
-	}
-	if categoryLabel == "" {
-		categoryLabel = categorySlug
-	}
-
-	sectorSlug := strings.TrimSpace(rec.SectorSlug)
-	sectorLabel := strings.TrimSpace(rec.Sector)
-	if sectorSlug == "" {
-		sectorSlug = slugify(sectorLabel)
-	}
-	if sectorSlug == "" {
-		sectorSlug = "other"
-	}
-	if sectorLabel == "" {
-		sectorLabel = sectorSlug
+	categories := rec.Categories
+	if len(categories) == 0 && (strings.TrimSpace(rec.SectorSlug) != "" || strings.TrimSpace(rec.Sector) != "" ||
+		strings.TrimSpace(rec.CategorySlug) != "" || strings.TrimSpace(rec.Category) != "") {
+		categories = []ingest.Category{{
+			SectorLabel:   rec.Sector,
+			SectorSlug:    rec.SectorSlug,
+			CategoryLabel: rec.Category,
+			CategorySlug:  rec.CategorySlug,
+		}}
 	}
 
-	if err := q.InsertBusinessCategory(ctx, database.InsertBusinessCategoryParams{
-		BusinessID:    toPgUUID(businessID),
-		Source:        s.source,
-		SectorSlug:    sectorSlug,
-		CategorySlug:  categorySlug,
-		SectorLabel:   sectorLabel,
-		CategoryLabel: categoryLabel,
+	seen := make(map[string]struct{}, len(categories))
+	for _, category := range categories {
+		categorySlug := strings.TrimSpace(category.CategorySlug)
+		categoryLabel := strings.TrimSpace(category.CategoryLabel)
+		if categorySlug == "" {
+			categorySlug = slugify(categoryLabel)
+		}
+		if categorySlug == "" && categoryLabel == "" {
+			continue
+		}
+		if categoryLabel == "" {
+			categoryLabel = categorySlug
+		}
+
+		sectorSlug := strings.TrimSpace(category.SectorSlug)
+		sectorLabel := strings.TrimSpace(category.SectorLabel)
+		if sectorSlug == "" {
+			sectorSlug = slugify(sectorLabel)
+		}
+		if sectorSlug == "" {
+			sectorSlug = "other"
+		}
+		if sectorLabel == "" {
+			sectorLabel = sectorSlug
+		}
+
+		key := sectorSlug + "\x00" + categorySlug
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		sectorID := pgtype.UUID{}
+		if id, ok := sectorIDs[s.source+"\x00"+sectorSlug]; ok {
+			sectorID = pgtype.UUID{Bytes: id, Valid: true}
+		}
+
+		if err := q.InsertBusinessCategory(ctx, database.InsertBusinessCategoryParams{
+			BusinessID:    toPgUUID(businessID),
+			Source:        s.source,
+			SectorID:      sectorID,
+			SectorSlug:    sectorSlug,
+			CategorySlug:  categorySlug,
+			SectorLabel:   sectorLabel,
+			CategoryLabel: categoryLabel,
+		}); err != nil {
+			return fmt.Errorf("publish: insert category for %s: %w", businessID, err)
+		}
+	}
+	return nil
+}
+
+// replaceAttributes swaps this source's captured company fields. The payload
+// remains the complete record; these rows are the queryable projection.
+func (s store) replaceAttributes(ctx context.Context, q *database.Queries, businessID uuid.UUID, recordID int64, attributes []ingest.Attribute) error {
+	if err := q.DeleteBusinessAttributesBySource(ctx, database.DeleteBusinessAttributesBySourceParams{
+		BusinessID: toPgUUID(businessID),
+		Source:     s.source,
 	}); err != nil {
-		return fmt.Errorf("publish: insert category for %s: %w", businessID, err)
+		return fmt.Errorf("publish: delete attributes for %s: %w", businessID, err)
+	}
+
+	seen := make(map[string]struct{}, len(attributes))
+	for _, attribute := range attributes {
+		key := strings.TrimSpace(attribute.Key)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		raw := attribute.Raw
+		if raw == nil {
+			raw = map[string]any{}
+		}
+		payload, err := json.Marshal(raw)
+		if err != nil {
+			return fmt.Errorf("publish: encode attribute %q for %s: %w", key, businessID, err)
+		}
+		if err := q.InsertBusinessAttribute(ctx, database.InsertBusinessAttributeParams{
+			BusinessID:     toPgUUID(businessID),
+			Source:         s.source,
+			Key:            key,
+			Label:          strings.TrimSpace(attribute.Label),
+			Value:          strings.TrimSpace(attribute.Value),
+			Raw:            payload,
+			SourceRecordID: pgtype.Int8{Int64: recordID, Valid: recordID != 0},
+		}); err != nil {
+			return fmt.Errorf("publish: insert attribute %q for %s: %w", key, businessID, err)
+		}
 	}
 	return nil
 }

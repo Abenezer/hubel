@@ -77,6 +77,9 @@ func (p *Publisher) Merge(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UU
 	if err := mergeCategories(ctx, tx, fromID, intoID); err != nil {
 		return err
 	}
+	if err := mergeAttributes(ctx, tx, fromID, intoID); err != nil {
+		return err
+	}
 	if err := mergeProvenance(ctx, tx, fromID, intoID); err != nil {
 		return err
 	}
@@ -340,18 +343,39 @@ func (p *Publisher) mergePhones(ctx context.Context, tx pgx.Tx, fromID, intoID u
 func mergeCategories(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO business_categories (
-			business_id, source, sector_slug, category_slug, sector_label, category_label, created_at
+			business_id, source, sector_id, sector_slug, category_slug, sector_label, category_label, created_at
 		)
-		SELECT $2, source, sector_slug, category_slug, sector_label, category_label, created_at
+		SELECT $2, source, sector_id, sector_slug, category_slug, sector_label, category_label, created_at
 		FROM business_categories
 		WHERE business_id = $1
-		ON CONFLICT (business_id, source, category_slug) DO UPDATE SET
+		ON CONFLICT (business_id, source, sector_slug, category_slug) DO UPDATE SET
 			created_at = LEAST(business_categories.created_at, EXCLUDED.created_at)`,
 		toPgUUID(fromID), toPgUUID(intoID)); err != nil {
 		return fmt.Errorf("publish: merge categories %s -> %s: %w", fromID, intoID, err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM business_categories WHERE business_id = $1`, toPgUUID(fromID)); err != nil {
 		return fmt.Errorf("publish: delete merged categories for %s: %w", fromID, err)
+	}
+	return nil
+}
+
+// mergeAttributes moves the loser's captured fields to the survivor. The
+// survivor's value wins for a key both rows carry.
+func mergeAttributes(ctx context.Context, tx pgx.Tx, fromID, intoID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO business_attributes (
+			business_id, source, key, label, value, raw, source_record_id, created_at, updated_at
+		)
+		SELECT $2, source, key, label, value, raw, source_record_id, created_at, updated_at
+		FROM business_attributes
+		WHERE business_id = $1
+		ON CONFLICT (business_id, source, key) DO UPDATE SET
+			updated_at = GREATEST(business_attributes.updated_at, EXCLUDED.updated_at)`,
+		toPgUUID(fromID), toPgUUID(intoID)); err != nil {
+		return fmt.Errorf("publish: merge attributes %s -> %s: %w", fromID, intoID, err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM business_attributes WHERE business_id = $1`, toPgUUID(fromID)); err != nil {
+		return fmt.Errorf("publish: delete merged attributes for %s: %w", fromID, err)
 	}
 	return nil
 }

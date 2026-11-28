@@ -33,6 +33,19 @@ type Business struct {
 	PaidUpCapital     pgtype.Numeric     `json:"paid_up_capital"`
 }
 
+type BusinessAttribute struct {
+	ID             pgtype.UUID        `json:"id"`
+	BusinessID     pgtype.UUID        `json:"business_id"`
+	Source         string             `json:"source"`
+	Key            string             `json:"key"`
+	Label          string             `json:"label"`
+	Value          string             `json:"value"`
+	Raw            []byte             `json:"raw"`
+	SourceRecordID pgtype.Int8        `json:"source_record_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
 type BusinessCategory struct {
 	ID            pgtype.UUID        `json:"id"`
 	BusinessID    pgtype.UUID        `json:"business_id"`
@@ -42,6 +55,7 @@ type BusinessCategory struct {
 	SectorLabel   string             `json:"sector_label"`
 	CategoryLabel string             `json:"category_label"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	SectorID      pgtype.UUID        `json:"sector_id"`
 }
 
 type BusinessConflict struct {
@@ -350,6 +364,19 @@ type Profile struct {
 	CompletionUpdatedAt         pgtype.Timestamptz `json:"completion_updated_at"`
 	CreatedAt                   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt                   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Sector struct {
+	ID        pgtype.UUID        `json:"id"`
+	Slug      string             `json:"slug"`
+	Label     string             `json:"label"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type SectorAlias struct {
+	Source    string      `json:"source"`
+	AliasSlug string      `json:"alias_slug"`
+	SectorID  pgtype.UUID `json:"sector_id"`
 }
 
 type SourceRegistry struct {
