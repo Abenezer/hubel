@@ -413,9 +413,9 @@ SELECT b.id,
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = $2::text
        )::boolean AS same_source,
-       ($3::text <> '' AND EXISTS (
+       (cardinality($3::text[]) > 0 AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = $3::text
+           WHERE bc.business_id = b.id AND bc.category_slug = ANY($3::text[])
        ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
@@ -432,11 +432,11 @@ ORDER BY matched.name_similarity DESC, b.id
 `
 
 type FindDomainCandidatesParams struct {
-	Phones       []string `json:"phones"`
-	Source       string   `json:"source"`
-	CategorySlug string   `json:"category_slug"`
-	Name         string   `json:"name"`
-	Domain       string   `json:"domain"`
+	Phones        []string `json:"phones"`
+	Source        string   `json:"source"`
+	CategorySlugs []string `json:"category_slugs"`
+	Name          string   `json:"name"`
+	Domain        string   `json:"domain"`
 }
 
 type FindDomainCandidatesRow struct {
@@ -457,7 +457,7 @@ func (q *Queries) FindDomainCandidates(ctx context.Context, arg FindDomainCandid
 	rows, err := q.db.Query(ctx, findDomainCandidates,
 		arg.Phones,
 		arg.Source,
-		arg.CategorySlug,
+		arg.CategorySlugs,
 		arg.Name,
 		arg.Domain,
 	)
@@ -530,9 +530,9 @@ SELECT b.id,
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = $3::text
        )::boolean AS same_source,
-       ($4::text <> '' AND EXISTS (
+       (cardinality($4::text[]) > 0 AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = $4::text
+           WHERE bc.business_id = b.id AND bc.category_slug = ANY($4::text[])
        ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
@@ -549,12 +549,12 @@ ORDER BY matched.name_similarity DESC, b.id
 `
 
 type FindNameCandidatesParams struct {
-	Phones       []string `json:"phones"`
-	Domain       string   `json:"domain"`
-	Source       string   `json:"source"`
-	CategorySlug string   `json:"category_slug"`
-	Name         string   `json:"name"`
-	City         string   `json:"city"`
+	Phones        []string `json:"phones"`
+	Domain        string   `json:"domain"`
+	Source        string   `json:"source"`
+	CategorySlugs []string `json:"category_slugs"`
+	Name          string   `json:"name"`
+	City          string   `json:"city"`
 }
 
 type FindNameCandidatesRow struct {
@@ -576,7 +576,7 @@ func (q *Queries) FindNameCandidates(ctx context.Context, arg FindNameCandidates
 		arg.Phones,
 		arg.Domain,
 		arg.Source,
-		arg.CategorySlug,
+		arg.CategorySlugs,
 		arg.Name,
 		arg.City,
 	)
@@ -646,9 +646,9 @@ SELECT b.id,
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = $2::text
        )::boolean AS same_source,
-       ($3::text <> '' AND EXISTS (
+       (cardinality($3::text[]) > 0 AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = $3::text
+           WHERE bc.business_id = b.id AND bc.category_slug = ANY($3::text[])
        ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
@@ -665,11 +665,11 @@ ORDER BY matched.name_similarity DESC, b.id
 `
 
 type FindPhoneCandidatesParams struct {
-	Domain       string   `json:"domain"`
-	Source       string   `json:"source"`
-	CategorySlug string   `json:"category_slug"`
-	Name         string   `json:"name"`
-	Phones       []string `json:"phones"`
+	Domain        string   `json:"domain"`
+	Source        string   `json:"source"`
+	CategorySlugs []string `json:"category_slugs"`
+	Name          string   `json:"name"`
+	Phones        []string `json:"phones"`
 }
 
 type FindPhoneCandidatesRow struct {
@@ -690,7 +690,7 @@ func (q *Queries) FindPhoneCandidates(ctx context.Context, arg FindPhoneCandidat
 	rows, err := q.db.Query(ctx, findPhoneCandidates,
 		arg.Domain,
 		arg.Source,
-		arg.CategorySlug,
+		arg.CategorySlugs,
 		arg.Name,
 		arg.Phones,
 	)

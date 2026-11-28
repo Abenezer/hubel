@@ -288,9 +288,9 @@ SELECT b.id,
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = @source::text
        )::boolean AS same_source,
-       (@category_slug::text <> '' AND EXISTS (
+       (cardinality(@category_slugs::text[]) > 0 AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = @category_slug::text
+           WHERE bc.business_id = b.id AND bc.category_slug = ANY(@category_slugs::text[])
        ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
@@ -340,9 +340,9 @@ SELECT b.id,
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = @source::text
        )::boolean AS same_source,
-       (@category_slug::text <> '' AND EXISTS (
+       (cardinality(@category_slugs::text[]) > 0 AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = @category_slug::text
+           WHERE bc.business_id = b.id AND bc.category_slug = ANY(@category_slugs::text[])
        ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key
@@ -396,9 +396,9 @@ SELECT b.id,
            SELECT 1 FROM business_sources bs
            WHERE bs.business_id = b.id AND bs.source = @source::text
        )::boolean AS same_source,
-       (@category_slug::text <> '' AND EXISTS (
+       (cardinality(@category_slugs::text[]) > 0 AND EXISTS (
            SELECT 1 FROM business_categories bc
-           WHERE bc.business_id = b.id AND bc.category_slug = @category_slug::text
+           WHERE bc.business_id = b.id AND bc.category_slug = ANY(@category_slugs::text[])
        ))::boolean AS same_category,
        COALESCE(anchor.source, b.data_source) AS anchor_source,
        COALESCE(anchor.external_key, b.id::text) AS anchor_key

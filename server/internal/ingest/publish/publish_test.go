@@ -842,3 +842,22 @@ func TestPublishReplacesCapturedAttributes(t *testing.T) {
 		res.BusinessID).Scan(&value))
 	assert.Equal(t, "25-50", value)
 }
+
+func TestFindNameCandidatesMatchesAnyCategorySlug(t *testing.T) {
+	p := setupPublisher(t, "addisbiz")
+	first := directoryRecord("3001", "SHARED CATEGORY CO")
+	first.Categories = []ingest.Category{
+		{SectorLabel: "Hospitality", SectorSlug: "hospitality", CategoryLabel: "Hotels", CategorySlug: "hotels"},
+		{SectorLabel: "Food & Beverages", SectorSlug: "food-beverages", CategoryLabel: "Restaurants", CategorySlug: "restaurants"},
+	}
+	res := publishRecord(t, p, first)
+
+	rows, err := testQueries.FindNameCandidates(context.Background(), database.FindNameCandidatesParams{
+		Name: "shared category co", Source: "addisbiz",
+		CategorySlugs: []string{"restaurants"},
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.True(t, rows[0].SameCategory, "a secondary category must count")
+	assert.Equal(t, res.BusinessID, fromPgUUID(rows[0].ID))
+}

@@ -463,19 +463,16 @@ func (p *Publisher) findCandidates(ctx context.Context, q *database.Queries, rec
 	domain := identity.NormalizeDomain(rec.Website)
 	city := strings.TrimSpace(rec.Address.City)
 
-	categorySlug := strings.TrimSpace(rec.CategorySlug)
-	if categorySlug == "" {
-		categorySlug = slugify(rec.Category)
-	}
+	categorySlugs := categorySlugs(rec)
 
 	exact := make([]candidateRow, 0, 2)
 	if len(phones) > 0 {
 		rows, err := q.FindPhoneCandidates(ctx, database.FindPhoneCandidatesParams{
-			Name:         name,
-			Phones:       phones,
-			Domain:       domain,
-			Source:       p.cfg.Source,
-			CategorySlug: categorySlug,
+			Name:          name,
+			Phones:        phones,
+			Domain:        domain,
+			Source:        p.cfg.Source,
+			CategorySlugs: categorySlugs,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("publish: find phone candidates: %w", err)
@@ -486,11 +483,11 @@ func (p *Publisher) findCandidates(ctx context.Context, q *database.Queries, rec
 	}
 	if domain != "" {
 		rows, err := q.FindDomainCandidates(ctx, database.FindDomainCandidatesParams{
-			Name:         name,
-			Phones:       phones,
-			Domain:       domain,
-			Source:       p.cfg.Source,
-			CategorySlug: categorySlug,
+			Name:          name,
+			Phones:        phones,
+			Domain:        domain,
+			Source:        p.cfg.Source,
+			CategorySlugs: categorySlugs,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("publish: find domain candidates: %w", err)
@@ -510,12 +507,12 @@ func (p *Publisher) findCandidates(ctx context.Context, q *database.Queries, rec
 	}
 
 	rows, err := q.FindNameCandidates(ctx, database.FindNameCandidatesParams{
-		Name:         name,
-		Phones:       phones,
-		Domain:       domain,
-		Source:       p.cfg.Source,
-		CategorySlug: categorySlug,
-		City:         city,
+		Name:          name,
+		Phones:        phones,
+		Domain:        domain,
+		Source:        p.cfg.Source,
+		CategorySlugs: categorySlugs,
+		City:          city,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish: find name candidates: %w", err)
@@ -799,6 +796,23 @@ func isAppliedStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+// categorySlugs collects every category the record claims. The legacy single
+// field participates so older sources keep their matching signal.
+func categorySlugs(rec *ingest.Record) []string {
+	seen := make(map[string]bool)
+	out := make([]string, 0, len(rec.Categories)+1)
+	for _, category := range rec.Categories {
+		if category.CategorySlug != "" && !seen[category.CategorySlug] {
+			seen[category.CategorySlug] = true
+			out = append(out, category.CategorySlug)
+		}
+	}
+	if rec.CategorySlug != "" && !seen[rec.CategorySlug] {
+		out = append(out, rec.CategorySlug)
+	}
+	return out
 }
 
 func last9Phones(phones []ingest.Phone) []string {
