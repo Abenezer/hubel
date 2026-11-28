@@ -427,3 +427,32 @@ func TestCaptureCompleteSchema(t *testing.T) {
 	`).Scan(&attrs))
 	assert.Equal(t, 7, attrs)
 }
+
+func TestCaptureCompleteDownDedupesOldKey(t *testing.T) {
+	pool := newSharedTestPool(t)
+	sqlDB := gooseDB(t, pool)
+	ctx := context.Background()
+
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "initial Up should succeed")
+
+	var businessID string
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO businesses
+		(registered_name, business_type, operational_status, address, data_source)
+		VALUES ('DUAL SECTOR CO', 'other', 'unknown', 'Addis Ababa', 'addisbiz')
+		RETURNING id::text`).Scan(&businessID))
+
+	_, err := pool.Exec(ctx, `INSERT INTO business_categories
+		(business_id, source, sector_slug, category_slug, sector_label, category_label)
+		VALUES ($1, 'addisbiz', 'hospitality', 'hotels', 'Hospitality', 'Hotels')`, businessID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO business_categories
+		(business_id, source, sector_slug, category_slug, sector_label, category_label)
+		VALUES ($1, 'addisbiz', 'shopping', 'hotels', 'Shopping', 'Hotels')`, businessID)
+	require.NoError(t, err)
+
+	require.NoError(t, goose.DownTo(sqlDB, "migrations", 9), "Down must collapse the old key")
+
+	var remaining int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM business_categories WHERE business_id = $1`, businessID).Scan(&remaining))
+	assert.Equal(t, 1, remaining, "the old unique key allows one row per category slug")
+}

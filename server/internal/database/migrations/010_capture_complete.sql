@@ -78,11 +78,13 @@ CREATE INDEX idx_business_attributes_source_key
 -- +goose Down
 DROP TABLE IF EXISTS business_attributes;
 
+-- The old key cannot hold the same subcategory under two sectors. Keep one row
+-- per (business, source, category_slug); the extra sector rows are lost.
 DELETE FROM business_categories
 WHERE id IN (
     SELECT id FROM (
         SELECT id, row_number() OVER (
-            PARTITION BY business_id, source, sector_slug, category_slug
+            PARTITION BY business_id, source, category_slug
             ORDER BY created_at, id
         ) AS rn
         FROM business_categories

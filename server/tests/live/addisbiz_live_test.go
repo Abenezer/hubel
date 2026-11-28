@@ -20,13 +20,13 @@ import (
 
 const (
 	liveUserAgent  = "HubelBot/1.0 (+https://hubel.example/bot)"
-	liveMaxRequest = 3
+	liveMaxRequest = 4
 	liveMaxBody    = 8 << 20
 )
 
 // TestAddisBizLivePages is a manual, opt-in smoke test against the public
 // AddisBiz directory. It is build-tagged so it never runs in CI, and it makes
-// at most three requests with honest identification and at least one second
+// at most four requests with honest identification and at least one second
 // between request starts. It reads pages only: no database, no writes.
 func TestAddisBizLivePages(t *testing.T) {
 	if os.Getenv("ADDISBIZ_LIVE") != "1" {
@@ -141,6 +141,18 @@ func TestAddisBizLivePages(t *testing.T) {
 		assert.NotEmpty(t, category.SectorSlug, "category pair keeps its sector slug")
 		assert.NotEmpty(t, category.CategorySlug, "category pair keeps its category slug")
 	}
+
+	// The paid listing must exercise the details table, logo, and description
+	// capture against the real DOM, not just the fixture.
+	captured := make(map[string]string, len(multiResult.Record.Attributes))
+	for _, attribute := range multiResult.Record.Attributes {
+		captured[attribute.Key] = attribute.Value
+	}
+	assert.NotEmpty(t, captured["employee_range"], "details table is captured")
+	assert.NotEmpty(t, captured["establishment_year"], "establishment year is captured")
+	assert.NotEmpty(t, multiResult.Record.Address.Street, "street address is captured")
+	assert.NotEmpty(t, captured["logo_url"], "logo is captured")
+	assert.NotEmpty(t, captured["description_long"], "long description is captured")
 }
 
 func itemsOfKind(result ingest.Result, kind string) []ingest.WorkItem {
