@@ -70,8 +70,8 @@ func ManualRangeName(start, end int64) string {
 }
 
 func parseTINPrefix(prefix string, maxWidth int64) (RangeSpec, error) {
-	if len(prefix) < 4 || len(prefix) > 9 {
-		return RangeSpec{}, fmt.Errorf("%w: prefix must be 4-9 digits", ErrInvalidRange)
+	if len(prefix) < 1 || len(prefix) > 9 {
+		return RangeSpec{}, fmt.Errorf("%w: prefix must be 1-9 digits", ErrInvalidRange)
 	}
 	for _, ch := range prefix {
 		if ch < '0' || ch > '9' {

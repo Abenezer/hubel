@@ -38,10 +38,6 @@ export function RangesPanel({
 
   const base = `/api/admin/sources/${encodeURIComponent(source)}`;
 
-  async function refresh() {
-    await onChanged();
-  }
-
   function open(next: Dialog) {
     setError(null);
     setMenuOpen(false);
@@ -165,7 +161,7 @@ export function RangesPanel({
                           setError(result.detail ?? "Delete failed");
                           return;
                         }
-                        await refresh();
+                        await onChanged();
                       }}
                       disabled={busy}
                       className="rounded border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-50"
@@ -194,7 +190,7 @@ export function RangesPanel({
           onClose={() => setDialog(null)}
           onDone={async () => {
             setDialog(null);
-            await refresh();
+            await onChanged();
           }}
         />
       ) : null}
@@ -206,7 +202,7 @@ export function RangesPanel({
           onClose={() => setDialog(null)}
           onDone={async () => {
             setDialog(null);
-            await refresh();
+            await onChanged();
           }}
         />
       ) : null}
@@ -214,10 +210,12 @@ export function RangesPanel({
       {dialog?.kind === "bulk" ? (
         <BulkRangeDialog
           base={base}
+          ranges={ranges}
           onClose={() => setDialog(null)}
+          onRefresh={onChanged}
           onDone={async () => {
             setDialog(null);
-            await refresh();
+            await onChanged();
           }}
         />
       ) : null}
@@ -228,7 +226,7 @@ export function RangesPanel({
           onClose={() => setDialog(null)}
           onDone={async () => {
             setDialog(null);
-            await refresh();
+            await onChanged();
           }}
         />
       ) : null}
@@ -502,12 +500,16 @@ function EditRangeDialog({
 
 function BulkRangeDialog({
   base,
+  ranges,
   onClose,
   onDone,
+  onRefresh,
 }: {
   base: string;
+  ranges: RangeRow[];
   onClose: () => void;
   onDone: () => void | Promise<void>;
+  onRefresh: () => void | Promise<void>;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -524,27 +526,42 @@ function BulkRangeDialog({
       return;
     }
 
+    const parsed = lines.map(parseBulkLine);
+    const overlaps: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === "string") continue;
+      const match = ranges.find(
+        (range) => range.start_tin <= entry.end_tin! && entry.start_tin! <= range.end_tin,
+      );
+      if (match) {
+        overlaps.push(`${entry.prefix ?? `${entry.start_tin}-${entry.end_tin}`} overlaps ${match.name}`);
+      }
+    }
+    if (overlaps.length > 0 && !window.confirm(`${overlaps.length} range(s) overlap existing ranges. Add anyway?`)) {
+      return;
+    }
+
     setBusy(true);
     const failures: string[] = [];
-    for (const line of lines) {
-      const payload = parseBulkLine(line);
+    for (let i = 0; i < lines.length; i++) {
+      const payload = parsed[i];
       if (typeof payload === "string") {
         failures.push(payload);
         continue;
       }
       if (payload.start_tin! > payload.end_tin!) {
-        failures.push(`${line}: start exceeds end`);
+        failures.push(`${lines[i]}: start exceeds end`);
         continue;
       }
       const result = await request(`${base}/ranges`, "POST", payload);
       if (!result.ok) {
-        failures.push(`${line}: ${result.detail ?? "failed"}`);
+        failures.push(`${lines[i]}: ${result.detail ?? "failed"}`);
       }
     }
     setBusy(false);
     if (failures.length > 0) {
       setError(failures.join("\n"));
-      await onDone();
+      await onRefresh();
       return;
     }
     await onDone();

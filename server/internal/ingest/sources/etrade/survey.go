@@ -7,7 +7,14 @@ import (
 	"time"
 )
 
-const maxTINValue int64 = 9_999_999_999
+// MaxTINValue is the inclusive upper bound of the ten-digit TIN space.
+const MaxTINValue int64 = 9_999_999_999
+
+// Limits shared by the CLI, the admin API, and the serve command.
+const (
+	MaxSurveyAnchors = 50
+	MaxSurveySamples = 500
+)
 
 // DefaultSurveyAnchors are the empirically chosen probes from design §11.
 var DefaultSurveyAnchors = []int64{
@@ -213,8 +220,8 @@ func RunSurvey(ctx context.Context, portal Portal, store SurveyStore, cfg Survey
 		if cap, ok := caps[i]; ok && cap < end {
 			end = cap
 		}
-		if end > maxTINValue {
-			end = maxTINValue
+		if end > MaxTINValue {
+			end = MaxTINValue
 		}
 		if end < result.Anchor {
 			continue
@@ -310,7 +317,7 @@ func probeRegistration(ctx context.Context, portal Portal, tin string) (status i
 }
 
 func formatTIN(value int64) string {
-	if value < 0 || value > maxTINValue {
+	if value < 0 || value > MaxTINValue {
 		return ""
 	}
 	return fmt.Sprintf("%010d", value)

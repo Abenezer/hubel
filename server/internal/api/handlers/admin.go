@@ -531,16 +531,10 @@ type surveyRequest struct {
 	Seed       *bool   `json:"seed"`
 }
 
-const (
-	maxSurveyAnchors   = 50
-	maxSurveyAnchorTIN = int64(9_999_999_999)
-	maxSurveySamples   = 500
-)
-
-// requireEtradeRangeSource keeps range endpoints scoped to the one source with
+// requireEtradeSource keeps range endpoints scoped to the one source with
 // a crawl-range concept. It writes the error response itself, so callers return
 // immediately when it reports false.
-func (h *AdminHandler) requireEtradeRangeSource(c *fiber.Ctx) bool {
+func (h *AdminHandler) requireEtradeSource(c *fiber.Ctx) bool {
 	if c.Params("source") != "etrade" {
 		_ = h.fail(c, http.StatusBadRequest, "Unsupported source", "Ranges are only supported for etrade.")
 		return false
@@ -550,7 +544,7 @@ func (h *AdminHandler) requireEtradeRangeSource(c *fiber.Ctx) bool {
 
 // CreateRange inserts a manual etrade range.
 func (h *AdminHandler) CreateRange(c *fiber.Ctx) error {
-	if !h.requireEtradeRangeSource(c) {
+	if !h.requireEtradeSource(c) {
 		return nil
 	}
 	identity := middleware.GetUserIdentity(c)
@@ -584,7 +578,7 @@ func (h *AdminHandler) CreateRange(c *fiber.Ctx) error {
 
 // UpdateRange edits name, bounds, priority, or status of a range.
 func (h *AdminHandler) UpdateRange(c *fiber.Ctx) error {
-	if !h.requireEtradeRangeSource(c) {
+	if !h.requireEtradeSource(c) {
 		return nil
 	}
 	identity := middleware.GetUserIdentity(c)
@@ -622,7 +616,7 @@ func (h *AdminHandler) UpdateRange(c *fiber.Ctx) error {
 
 // DeleteRange removes one range row. Probe history is kept.
 func (h *AdminHandler) DeleteRange(c *fiber.Ctx) error {
-	if !h.requireEtradeRangeSource(c) {
+	if !h.requireEtradeSource(c) {
 		return nil
 	}
 	identity := middleware.GetUserIdentity(c)
@@ -645,7 +639,7 @@ func (h *AdminHandler) DeleteRange(c *fiber.Ctx) error {
 
 // CreateSurvey queues a survey command for the etrade worker.
 func (h *AdminHandler) CreateSurvey(c *fiber.Ctx) error {
-	if !h.requireEtradeRangeSource(c) {
+	if !h.requireEtradeSource(c) {
 		return nil
 	}
 	identity := middleware.GetUserIdentity(c)
@@ -659,18 +653,18 @@ func (h *AdminHandler) CreateSurvey(c *fiber.Ctx) error {
 	if err := decoder.Decode(&req); err != nil {
 		return h.fail(c, http.StatusBadRequest, "Invalid Request Body", "Expected JSON with anchors and optional survey settings.")
 	}
-	if len(req.Anchors) > maxSurveyAnchors {
+	if len(req.Anchors) > etrade.MaxSurveyAnchors {
 		return h.fail(c, http.StatusBadRequest, "Too many anchors",
-			fmt.Sprintf("At most %d anchors per survey.", maxSurveyAnchors))
+			fmt.Sprintf("At most %d anchors per survey.", etrade.MaxSurveyAnchors))
 	}
 	for _, anchor := range req.Anchors {
-		if anchor < 0 || anchor > maxSurveyAnchorTIN {
+		if anchor < 0 || anchor > etrade.MaxTINValue {
 			return h.fail(c, http.StatusBadRequest, "Invalid anchor", "Anchors must be ten-digit TIN values.")
 		}
 	}
-	if req.Samples < 0 || req.Samples > maxSurveySamples {
+	if req.Samples < 0 || req.Samples > etrade.MaxSurveySamples {
 		return h.fail(c, http.StatusBadRequest, "Invalid samples",
-			fmt.Sprintf("samples must be between 0 and %d.", maxSurveySamples))
+			fmt.Sprintf("samples must be between 0 and %d.", etrade.MaxSurveySamples))
 	}
 	if req.MinHitRate < 0 || req.MinHitRate > 1 {
 		return h.fail(c, http.StatusBadRequest, "Invalid hit rate", "min_hit_rate must be between 0 and 1.")

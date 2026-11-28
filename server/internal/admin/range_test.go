@@ -56,6 +56,12 @@ func TestClampCursor(t *testing.T) {
 	assert.Equal(t, int64(67_500_000), ClampCursor(67_500_000, 67_000_000, 67_999_999))
 }
 
+func TestShortPrefixExplainsWidthLimit(t *testing.T) {
+	_, err := ParseRangeSpec("067", nil, nil, 1_000_000)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "at least four digits")
+}
+
 func TestManualRangeName(t *testing.T) {
 	assert.Equal(t, "manual-0067000000-0067999999", ManualRangeName(67_000_000, 67_999_999))
 }

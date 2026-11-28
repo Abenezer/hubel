@@ -607,3 +607,20 @@ func TestUpdateRangePausesAndDeleteRemoves(t *testing.T) {
 		`SELECT command FROM crawl_commands WHERE source='etrade' ORDER BY id DESC LIMIT 1`).Scan(&command))
 	assert.Equal(t, "range_delete", command)
 }
+
+func TestUpdateRangeAllowsActiveBounds(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+	created, err := store.CreateRange(ctx, RangeInput{Prefix: "0067", MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx,
+		`UPDATE etrade_crawl_ranges SET status='active', last_tin=67500000 WHERE id = $1`, created.ID)
+	require.NoError(t, err)
+
+	start, end := int64(67_600_000), int64(67_800_000)
+	got, err := store.UpdateRange(ctx, created.ID,
+		RangePatch{StartTIN: &start, EndTIN: &end, MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+	assert.Equal(t, "active", got.Status)
+	assert.Equal(t, int64(67_600_000), got.LastTIN)
+}

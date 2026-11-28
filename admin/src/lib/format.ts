@@ -38,3 +38,17 @@ export function fmtValue(value: unknown): string {
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/** Range audit results are JSON; show the action and name instead of raw JSON. */
+export function fmtCommandResult(value?: string | null): string {
+  if (!value) return "—";
+  try {
+    const parsed = JSON.parse(value) as { action?: unknown; name?: unknown };
+    if (parsed && typeof parsed === "object" && typeof parsed.action === "string") {
+      return typeof parsed.name === "string" ? `${parsed.action} ${parsed.name}` : parsed.action;
+    }
+  } catch {
+    // Plain-text results predate the JSON form.
+  }
+  return value;
+}

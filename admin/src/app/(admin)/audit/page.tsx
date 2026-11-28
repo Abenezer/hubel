@@ -1,6 +1,6 @@
 import { Pagination } from "@/components/pagination";
 import { adminApiJson } from "@/lib/api";
-import { fmtDateTime } from "@/lib/format";
+import { fmtCommandResult, fmtDateTime } from "@/lib/format";
 import type { APIList, CommandRow } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -74,7 +74,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Search
                     {command.consumed_at ? fmtDateTime(command.consumed_at) : "pending"}
                   </td>
                   <td className="px-4 py-2">
-                    <span className="text-xs">{command.result ?? "—"}</span>
+                    <span className="text-xs">{fmtCommandResult(command.result)}</span>
                     {command.error ? (
                       <div className="text-xs text-red-700">{command.error}</div>
                     ) : null}

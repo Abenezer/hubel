@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { RangesPanel } from "@/components/ranges-panel";
 import { StatusPill } from "@/components/status-pill";
-import { fmtDateTime, fmtNumber } from "@/lib/format";
+import { fmtCommandResult, fmtDateTime, fmtNumber } from "@/lib/format";
 import type { SourceStatus } from "@/lib/types";
 
 type Action = { command: string; at: number; expired: boolean };
@@ -346,7 +346,7 @@ export function SourceStatusPanel({
                     {command.consumed_at ? fmtDateTime(command.consumed_at) : "pending"}
                   </td>
                   <td className="px-4 py-2">
-                    <span className="text-xs">{command.result ?? "—"}</span>
+                    <span className="text-xs">{fmtCommandResult(command.result)}</span>
                     {command.error ? (
                       <div className="text-xs text-red-700">{command.error}</div>
                     ) : null}

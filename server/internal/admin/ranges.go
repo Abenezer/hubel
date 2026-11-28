@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // CrawlerRange is one etrade_crawl_ranges row as the admin UI sees it.
@@ -44,6 +45,18 @@ type RangePatch struct {
 	Priority *int
 	Status   *string
 	MaxWidth int64
+}
+
+func scanRange(row pgx.Row) (CrawlerRange, error) {
+	var item CrawlerRange
+	err := row.Scan(&item.ID, &item.Name, &item.Status, &item.StartTIN, &item.EndTIN,
+		&item.LastTIN, &item.Priority, &item.ProbeCount, &item.HitCount)
+	return item, err
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 const (
@@ -85,16 +98,14 @@ func (s *Store) CreateRange(ctx context.Context, in RangeInput, actor string) (C
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var item CrawlerRange
-	err = tx.QueryRow(ctx, `
+	item, err := scanRange(tx.QueryRow(ctx, `
 		INSERT INTO etrade_crawl_ranges (name, start_tin, end_tin, last_tin, priority, status)
 		SELECT $1, $2, $3, $2, $4, 'queued'
 		WHERE NOT EXISTS (SELECT 1 FROM etrade_crawl_ranges WHERE name = $1)
 		RETURNING `+rangeColumns,
 		name, spec.StartTIN, spec.EndTIN, priority,
-	).Scan(&item.ID, &item.Name, &item.Status, &item.StartTIN, &item.EndTIN,
-		&item.LastTIN, &item.Priority, &item.ProbeCount, &item.HitCount)
-	if errors.Is(err, pgx.ErrNoRows) {
+	))
+	if errors.Is(err, pgx.ErrNoRows) || isUniqueViolation(err) {
 		return CrawlerRange{}, ErrRangeExists
 	}
 	if err != nil {
@@ -104,7 +115,7 @@ func (s *Store) CreateRange(ctx context.Context, in RangeInput, actor string) (C
 	if err := s.auditRange(ctx, tx, "range_add", actor, map[string]any{
 		"name": item.Name, "start_tin": item.StartTIN, "end_tin": item.EndTIN,
 		"priority": item.Priority,
-	}, fmt.Sprintf("created %s", item.Name)); err != nil {
+	}); err != nil {
 		return CrawlerRange{}, err
 	}
 
@@ -123,11 +134,8 @@ func (s *Store) UpdateRange(ctx context.Context, id uuid.UUID, patch RangePatch,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var item CrawlerRange
-	err = tx.QueryRow(ctx, `SELECT `+rangeColumns+`
-		FROM etrade_crawl_ranges WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&item.ID, &item.Name, &item.Status, &item.StartTIN, &item.EndTIN,
-		&item.LastTIN, &item.Priority, &item.ProbeCount, &item.HitCount)
+	item, err := scanRange(tx.QueryRow(ctx, `SELECT `+rangeColumns+`
+		FROM etrade_crawl_ranges WHERE id = $1 FOR UPDATE`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CrawlerRange{}, ErrNotFound
 	}
@@ -157,9 +165,9 @@ func (s *Store) UpdateRange(ctx context.Context, id uuid.UUID, patch RangePatch,
 	status := item.Status
 	if patch.Status != nil {
 		status = strings.TrimSpace(*patch.Status)
-	}
-	if status != "queued" && status != "paused" {
-		return CrawlerRange{}, fmt.Errorf("%w: status must be queued or paused", ErrInvalidRange)
+		if status != "queued" && status != "paused" {
+			return CrawlerRange{}, fmt.Errorf("%w: status must be queued or paused", ErrInvalidRange)
+		}
 	}
 
 	priority := item.Priority
@@ -183,15 +191,17 @@ func (s *Store) UpdateRange(ctx context.Context, id uuid.UUID, patch RangePatch,
 	}
 	last := ClampCursor(item.LastTIN, spec.StartTIN, spec.EndTIN)
 
-	err = tx.QueryRow(ctx, `
+	item, err = scanRange(tx.QueryRow(ctx, `
 		UPDATE etrade_crawl_ranges
 		SET name = $2, start_tin = $3, end_tin = $4, last_tin = $5,
 		    priority = $6, status = $7, updated_at = NOW()
 		WHERE id = $1
 		RETURNING `+rangeColumns,
 		id, name, spec.StartTIN, spec.EndTIN, last, priority, status,
-	).Scan(&item.ID, &item.Name, &item.Status, &item.StartTIN, &item.EndTIN,
-		&item.LastTIN, &item.Priority, &item.ProbeCount, &item.HitCount)
+	))
+	if isUniqueViolation(err) {
+		return CrawlerRange{}, ErrRangeExists
+	}
 	if err != nil {
 		return CrawlerRange{}, fmt.Errorf("admin: update range %s: %w", id, err)
 	}
@@ -199,7 +209,7 @@ func (s *Store) UpdateRange(ctx context.Context, id uuid.UUID, patch RangePatch,
 	if err := s.auditRange(ctx, tx, "range_update", actor, map[string]any{
 		"name": item.Name, "start_tin": item.StartTIN, "end_tin": item.EndTIN,
 		"priority": item.Priority, "status": item.Status,
-	}, fmt.Sprintf("updated %s status=%s", item.Name, item.Status)); err != nil {
+	}); err != nil {
 		return CrawlerRange{}, err
 	}
 
@@ -234,7 +244,7 @@ func (s *Store) DeleteRange(ctx context.Context, id uuid.UUID, actor string) err
 
 	if err := s.auditRange(ctx, tx, "range_delete", actor, map[string]any{
 		"name": name, "start_tin": startTIN, "end_tin": endTIN,
-	}, fmt.Sprintf("deleted %s", name)); err != nil {
+	}); err != nil {
 		return err
 	}
 
@@ -246,8 +256,12 @@ func (s *Store) DeleteRange(ctx context.Context, id uuid.UUID, actor string) err
 
 // auditRange writes an already-consumed command row so the Audit page shows
 // who changed which range. Range rows are not worker work.
-func (s *Store) auditRange(ctx context.Context, tx pgx.Tx, command, actor string, args map[string]any, result string) error {
-	payload, err := json.Marshal(args)
+func (s *Store) auditRange(ctx context.Context, tx pgx.Tx, command, actor string, args map[string]any) error {
+	summary := map[string]any{"action": strings.TrimPrefix(command, "range_")}
+	for key, value := range args {
+		summary[key] = value
+	}
+	payload, err := json.Marshal(summary)
 	if err != nil {
 		return fmt.Errorf("admin: encode range audit: %w", err)
 	}
@@ -255,7 +269,7 @@ func (s *Store) auditRange(ctx context.Context, tx pgx.Tx, command, actor string
 		INSERT INTO crawl_commands
 			(source, command, args, requested_by, consumed_at, consumed_by, result)
 		VALUES ('etrade', $1, $2::jsonb, $3, NOW(), 'admin-api', $4)
-	`, command, string(payload), actor, result); err != nil {
+	`, command, string(payload), actor, string(payload)); err != nil {
 		return fmt.Errorf("admin: record range audit: %w", err)
 	}
 	return nil

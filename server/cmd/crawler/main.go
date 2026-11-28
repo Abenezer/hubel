@@ -582,12 +582,6 @@ type surveyArgsPayload struct {
 	Seed       *bool   `json:"seed"`
 }
 
-const (
-	maxSurveyAnchors   = 50
-	maxSurveyAnchorTIN = int64(9_999_999_999)
-	maxSurveySamples   = 500
-)
-
 // parseSurveyArgs resolves a command payload against the survey defaults.
 func parseSurveyArgs(raw json.RawMessage, cfg *config.Config) (surveyArgs, error) {
 	var payload surveyArgsPayload
@@ -596,11 +590,11 @@ func parseSurveyArgs(raw json.RawMessage, cfg *config.Config) (surveyArgs, error
 			return surveyArgs{}, fmt.Errorf("survey: invalid args: %w", err)
 		}
 	}
-	if len(payload.Anchors) > maxSurveyAnchors {
-		return surveyArgs{}, fmt.Errorf("survey: at most %d anchors", maxSurveyAnchors)
+	if len(payload.Anchors) > etrade.MaxSurveyAnchors {
+		return surveyArgs{}, fmt.Errorf("survey: at most %d anchors", etrade.MaxSurveyAnchors)
 	}
 	for _, anchor := range payload.Anchors {
-		if anchor < 0 || anchor > maxSurveyAnchorTIN {
+		if anchor < 0 || anchor > etrade.MaxTINValue {
 			return surveyArgs{}, fmt.Errorf("survey: anchor %d is outside the TIN space", anchor)
 		}
 	}
@@ -609,8 +603,8 @@ func parseSurveyArgs(raw json.RawMessage, cfg *config.Config) (surveyArgs, error
 	if samples == 0 {
 		samples = cfg.SurveySamplesPerAnchor
 	}
-	if samples <= 0 || samples > maxSurveySamples {
-		return surveyArgs{}, fmt.Errorf("survey: samples must be between 1 and %d", maxSurveySamples)
+	if samples <= 0 || samples > etrade.MaxSurveySamples {
+		return surveyArgs{}, fmt.Errorf("survey: samples must be between 1 and %d", etrade.MaxSurveySamples)
 	}
 
 	rate := payload.MinHitRate
