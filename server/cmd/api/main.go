@@ -121,7 +121,7 @@ func main() {
 	etradeReader.SetBaseURL(cfg.EtradeBaseURL)
 	etradeReader.SetDailyBudget(cfg.EtradeDailyRequestBudget)
 	adminStore := admin.NewStore(dbPool)
-	adminHandler := handlers.NewAdminHandler(adminStore, sharedStore, etradeReader, cfg.AdminQueryTimeout)
+	adminHandler := handlers.NewAdminHandler(adminStore, sharedStore, etradeReader, cfg.AdminQueryTimeout, cfg.EtradeMaxRangeWidth)
 	api.SetupRoutes(app, businessRepo, businessSearcher, truAuthClient, healthHandler, dbPool, etradeReader, cfg.LookupWait, cfg.EtradeHeartbeatTTL, etradeReader, adminHandler)
 
 	// Start server

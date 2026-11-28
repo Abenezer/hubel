@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,10 +30,11 @@ const (
 // AdminHandler serves the internal admin API. It reads through admin.Store and
 // never constructs an ingest.Source.
 type AdminHandler struct {
-	store        *admin.Store
-	runStore     *ingeststore.Postgres
-	etradeReader etrade.Reader
-	timeout      time.Duration
+	store         *admin.Store
+	runStore      *ingeststore.Postgres
+	etradeReader  etrade.Reader
+	timeout       time.Duration
+	maxRangeWidth int64
 }
 
 // NewAdminHandler creates the admin HTTP handler.
@@ -41,15 +43,20 @@ func NewAdminHandler(
 	runStore *ingeststore.Postgres,
 	etradeReader etrade.Reader,
 	queryTimeout time.Duration,
+	maxRangeWidth int64,
 ) *AdminHandler {
 	if queryTimeout <= 0 {
 		queryTimeout = defaultAdminTimeout
 	}
+	if maxRangeWidth <= 0 {
+		maxRangeWidth = admin.MaxManualRangeWidth
+	}
 	return &AdminHandler{
-		store:        store,
-		runStore:     runStore,
-		etradeReader: etradeReader,
-		timeout:      queryTimeout,
+		store:         store,
+		runStore:      runStore,
+		etradeReader:  etradeReader,
+		timeout:       queryTimeout,
+		maxRangeWidth: maxRangeWidth,
 	}
 }
 
@@ -66,6 +73,10 @@ func (h *AdminHandler) Register(g fiber.Router) {
 	g.Get("/sources/:source/status", h.SourceStatus)
 	g.Get("/sources/:source/runs", h.SourceRuns)
 	g.Post("/sources/:source/commands", h.CreateCommand)
+	g.Post("/sources/:source/ranges", h.CreateRange)
+	g.Patch("/sources/:source/ranges/:id", h.UpdateRange)
+	g.Delete("/sources/:source/ranges/:id", h.DeleteRange)
+	g.Post("/sources/:source/survey", h.CreateSurvey)
 	g.Get("/commands", h.ListCommands)
 }
 
@@ -91,6 +102,10 @@ func (h *AdminHandler) failErr(c *fiber.Ctx, err error) error {
 		return h.fail(c, http.StatusNotFound, "Not Found", "The requested resource does not exist.")
 	case errors.Is(err, admin.ErrNotCrawler):
 		return h.fail(c, http.StatusBadRequest, "Not a crawler", "Only page and api sources with a control row can be controlled.")
+	case errors.Is(err, admin.ErrInvalidRange):
+		return h.fail(c, http.StatusBadRequest, "Invalid range", err.Error())
+	case errors.Is(err, admin.ErrRangeExists):
+		return h.fail(c, http.StatusConflict, "Range already exists", "A range with that name already exists.")
 	case errors.Is(err, admin.ErrUnsupportedCommand):
 		return h.fail(c, http.StatusBadRequest, "Unsupported command", err.Error())
 	default:
@@ -481,6 +496,223 @@ func (h *AdminHandler) CreateCommand(c *fiber.Ctx) error {
 		Args:        req.Args,
 		RequestedBy: identity.UserID,
 		Note:        req.Reason,
+	})
+	if err != nil {
+		return h.failErr(c, err)
+	}
+	return c.Status(http.StatusAccepted).JSON(fiber.Map{
+		"data": fiber.Map{"command": command, "control": control},
+	})
+}
+
+// --- etrade ranges and survey -------------------------------------------------
+
+type rangeCreateRequest struct {
+	Prefix   string `json:"prefix"`
+	StartTIN *int64 `json:"start_tin"`
+	EndTIN   *int64 `json:"end_tin"`
+	Name     string `json:"name"`
+	Priority *int   `json:"priority"`
+}
+
+type rangePatchRequest struct {
+	Name     *string `json:"name"`
+	StartTIN *int64  `json:"start_tin"`
+	EndTIN   *int64  `json:"end_tin"`
+	Priority *int    `json:"priority"`
+	Status   *string `json:"status"`
+}
+
+type surveyRequest struct {
+	Anchors    []int64 `json:"anchors"`
+	Samples    int     `json:"samples"`
+	MinHitRate float64 `json:"min_hit_rate"`
+	Refine     *bool   `json:"refine"`
+	Seed       *bool   `json:"seed"`
+}
+
+const (
+	maxSurveyAnchors   = 50
+	maxSurveyAnchorTIN = int64(9_999_999_999)
+	maxSurveySamples   = 500
+)
+
+// requireEtradeRangeSource keeps range endpoints scoped to the one source with
+// a crawl-range concept. It writes the error response itself, so callers return
+// immediately when it reports false.
+func (h *AdminHandler) requireEtradeRangeSource(c *fiber.Ctx) bool {
+	if c.Params("source") != "etrade" {
+		_ = h.fail(c, http.StatusBadRequest, "Unsupported source", "Ranges are only supported for etrade.")
+		return false
+	}
+	return true
+}
+
+// CreateRange inserts a manual etrade range.
+func (h *AdminHandler) CreateRange(c *fiber.Ctx) error {
+	if !h.requireEtradeRangeSource(c) {
+		return nil
+	}
+	identity := middleware.GetUserIdentity(c)
+	if identity == nil {
+		return h.fail(c, http.StatusUnauthorized, "Unauthorized", "Authentication required")
+	}
+
+	var req rangeCreateRequest
+	decoder := json.NewDecoder(bytes.NewReader(c.Body()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return h.fail(c, http.StatusBadRequest, "Invalid Request Body", "Expected JSON with prefix or start_tin/end_tin.")
+	}
+
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+
+	item, err := h.store.CreateRange(ctx, admin.RangeInput{
+		Prefix:   req.Prefix,
+		StartTIN: req.StartTIN,
+		EndTIN:   req.EndTIN,
+		Name:     req.Name,
+		Priority: req.Priority,
+		MaxWidth: h.maxRangeWidth,
+	}, identity.UserID)
+	if err != nil {
+		return h.failErr(c, err)
+	}
+	return c.Status(http.StatusCreated).JSON(fiber.Map{"data": item})
+}
+
+// UpdateRange edits name, bounds, priority, or status of a range.
+func (h *AdminHandler) UpdateRange(c *fiber.Ctx) error {
+	if !h.requireEtradeRangeSource(c) {
+		return nil
+	}
+	identity := middleware.GetUserIdentity(c)
+	if identity == nil {
+		return h.fail(c, http.StatusUnauthorized, "Unauthorized", "Authentication required")
+	}
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return h.fail(c, http.StatusBadRequest, "Invalid Range ID", "Range ID must be a valid UUID")
+	}
+
+	var req rangePatchRequest
+	decoder := json.NewDecoder(bytes.NewReader(c.Body()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return h.fail(c, http.StatusBadRequest, "Invalid Request Body", "Expected JSON with the fields to change.")
+	}
+
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+
+	item, err := h.store.UpdateRange(ctx, id, admin.RangePatch{
+		Name:     req.Name,
+		StartTIN: req.StartTIN,
+		EndTIN:   req.EndTIN,
+		Priority: req.Priority,
+		Status:   req.Status,
+		MaxWidth: h.maxRangeWidth,
+	}, identity.UserID)
+	if err != nil {
+		return h.failErr(c, err)
+	}
+	return c.JSON(fiber.Map{"data": item})
+}
+
+// DeleteRange removes one range row. Probe history is kept.
+func (h *AdminHandler) DeleteRange(c *fiber.Ctx) error {
+	if !h.requireEtradeRangeSource(c) {
+		return nil
+	}
+	identity := middleware.GetUserIdentity(c)
+	if identity == nil {
+		return h.fail(c, http.StatusUnauthorized, "Unauthorized", "Authentication required")
+	}
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return h.fail(c, http.StatusBadRequest, "Invalid Range ID", "Range ID must be a valid UUID")
+	}
+
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+
+	if err := h.store.DeleteRange(ctx, id, identity.UserID); err != nil {
+		return h.failErr(c, err)
+	}
+	return c.SendStatus(http.StatusNoContent)
+}
+
+// CreateSurvey queues a survey command for the etrade worker.
+func (h *AdminHandler) CreateSurvey(c *fiber.Ctx) error {
+	if !h.requireEtradeRangeSource(c) {
+		return nil
+	}
+	identity := middleware.GetUserIdentity(c)
+	if identity == nil {
+		return h.fail(c, http.StatusUnauthorized, "Unauthorized", "Authentication required")
+	}
+
+	var req surveyRequest
+	decoder := json.NewDecoder(bytes.NewReader(c.Body()))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return h.fail(c, http.StatusBadRequest, "Invalid Request Body", "Expected JSON with anchors and optional survey settings.")
+	}
+	if len(req.Anchors) > maxSurveyAnchors {
+		return h.fail(c, http.StatusBadRequest, "Too many anchors",
+			fmt.Sprintf("At most %d anchors per survey.", maxSurveyAnchors))
+	}
+	for _, anchor := range req.Anchors {
+		if anchor < 0 || anchor > maxSurveyAnchorTIN {
+			return h.fail(c, http.StatusBadRequest, "Invalid anchor", "Anchors must be ten-digit TIN values.")
+		}
+	}
+	if req.Samples < 0 || req.Samples > maxSurveySamples {
+		return h.fail(c, http.StatusBadRequest, "Invalid samples",
+			fmt.Sprintf("samples must be between 0 and %d.", maxSurveySamples))
+	}
+	if req.MinHitRate < 0 || req.MinHitRate > 1 {
+		return h.fail(c, http.StatusBadRequest, "Invalid hit rate", "min_hit_rate must be between 0 and 1.")
+	}
+
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+
+	item, err := h.store.GetCrawlerSource(ctx, "etrade")
+	if err != nil {
+		return h.failErr(c, err)
+	}
+	if item.DesiredState == "running" {
+		return h.fail(c, http.StatusConflict, "Crawler is running",
+			"Stop the crawler before reseeding; the survey needs the etrade lock.")
+	}
+
+	args := map[string]any{}
+	if len(req.Anchors) > 0 {
+		args["anchors"] = req.Anchors
+	}
+	if req.Samples > 0 {
+		args["samples"] = req.Samples
+	}
+	if req.MinHitRate > 0 {
+		args["min_hit_rate"] = req.MinHitRate
+	}
+	if req.Refine != nil {
+		args["refine"] = *req.Refine
+	}
+	if req.Seed != nil {
+		args["seed"] = *req.Seed
+	}
+	payload, err := json.Marshal(args)
+	if err != nil {
+		return h.fail(c, http.StatusInternalServerError, "Internal Server Error", "Could not encode survey arguments.")
+	}
+
+	command, control, err := h.store.CreateCommand(ctx, "etrade", admin.CommandInput{
+		Command:     "survey",
+		Args:        payload,
+		RequestedBy: identity.UserID,
 	})
 	if err != nil {
 		return h.failErr(c, err)

@@ -94,7 +94,8 @@ func adminHandlerApp(t *testing.T) *fiber.App {
 	}
 	ctx := context.Background()
 	_, err := adminTestPool.Exec(ctx, `
-		TRUNCATE businesses, crawl_commands, crawl_worker_state RESTART IDENTITY CASCADE`)
+		TRUNCATE businesses, crawl_commands, crawl_worker_state, etrade_crawl_ranges
+		RESTART IDENTITY CASCADE`)
 	require.NoError(t, err)
 	_, err = adminTestPool.Exec(ctx, `
 		UPDATE crawl_control SET desired_state='stopped', version=1, note='', updated_by='system'`)
@@ -104,7 +105,7 @@ func adminHandlerApp(t *testing.T) *fiber.App {
 	require.NoError(t, err)
 
 	store := admin.NewStore(adminTestPool)
-	handler := NewAdminHandler(store, ingeststore.New(adminTestPool), nil, time.Second)
+	handler := NewAdminHandler(store, ingeststore.New(adminTestPool), nil, time.Second, 1_000_000)
 
 	app := fiber.New()
 	group := app.Group("/api/v1/admin")
@@ -253,4 +254,95 @@ func TestAdminCreateCommandAccepted(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal(t, "start", body.Data.Command.Command)
 	assert.Equal(t, "running", body.Data.Control.DesiredState)
+}
+
+func TestAdminCreateRange(t *testing.T) {
+	app := adminHandlerApp(t)
+	resp := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/ranges", "admin-key",
+		map[string]any{"prefix": "0067"})
+	require.Equal(t, 201, resp.StatusCode)
+
+	var body struct {
+		Data admin.CrawlerRange `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "manual-0067000000-0067999999", body.Data.Name)
+	assert.Equal(t, int64(67_000_000), body.Data.StartTIN)
+	assert.Equal(t, "queued", body.Data.Status)
+}
+
+func TestAdminCreateRangeRejectsDuplicateAndBadPrefix(t *testing.T) {
+	app := adminHandlerApp(t)
+	first := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/ranges", "admin-key",
+		map[string]any{"prefix": "0067"})
+	require.Equal(t, 201, first.StatusCode)
+
+	duplicate := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/ranges", "admin-key",
+		map[string]any{"prefix": "0067"})
+	assert.Equal(t, 409, duplicate.StatusCode)
+
+	bad := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/ranges", "admin-key",
+		map[string]any{"prefix": "067"})
+	assert.Equal(t, 400, bad.StatusCode)
+}
+
+func TestAdminUpdateAndDeleteRange(t *testing.T) {
+	app := adminHandlerApp(t)
+	created := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/ranges", "admin-key",
+		map[string]any{"prefix": "0068"})
+	require.Equal(t, 201, created.StatusCode)
+
+	var body struct {
+		Data admin.CrawlerRange `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(created.Body).Decode(&body))
+
+	patched := adminRequest(t, app, "PATCH",
+		"/api/v1/admin/sources/etrade/ranges/"+body.Data.ID.String(), "admin-key",
+		map[string]any{"status": "paused"})
+	require.Equal(t, 200, patched.StatusCode)
+	var updated struct {
+		Data admin.CrawlerRange `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(patched.Body).Decode(&updated))
+	assert.Equal(t, "paused", updated.Data.Status)
+
+	deleted := adminRequest(t, app, "DELETE",
+		"/api/v1/admin/sources/etrade/ranges/"+body.Data.ID.String(), "admin-key", nil)
+	assert.Equal(t, 204, deleted.StatusCode)
+
+	missing := adminRequest(t, app, "PATCH",
+		"/api/v1/admin/sources/etrade/ranges/"+body.Data.ID.String(), "admin-key",
+		map[string]any{"status": "paused"})
+	assert.Equal(t, 404, missing.StatusCode)
+}
+
+func TestAdminRangeRoutesAreEtradeOnly(t *testing.T) {
+	app := adminHandlerApp(t)
+	resp := adminRequest(t, app, "POST", "/api/v1/admin/sources/addisbiz/ranges", "admin-key",
+		map[string]any{"prefix": "0067"})
+	assert.Equal(t, 400, resp.StatusCode)
+}
+
+func TestAdminSurveyRejectsWhileRunning(t *testing.T) {
+	app := adminHandlerApp(t)
+	_, err := adminTestPool.Exec(context.Background(),
+		`UPDATE crawl_control SET desired_state='running' WHERE source='etrade'`)
+	require.NoError(t, err)
+
+	resp := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/survey", "admin-key",
+		map[string]any{"anchors": []int64{67_000_000}})
+	assert.Equal(t, 409, resp.StatusCode)
+}
+
+func TestAdminSurveyRecordsCommand(t *testing.T) {
+	app := adminHandlerApp(t)
+	resp := adminRequest(t, app, "POST", "/api/v1/admin/sources/etrade/survey", "admin-key",
+		map[string]any{"anchors": []int64{67_000_000}, "samples": 50, "seed": true})
+	require.Equal(t, 202, resp.StatusCode)
+
+	var command string
+	require.NoError(t, adminTestPool.QueryRow(context.Background(),
+		`SELECT command FROM crawl_commands WHERE source='etrade' ORDER BY id DESC LIMIT 1`).Scan(&command))
+	assert.Equal(t, "survey", command)
 }
