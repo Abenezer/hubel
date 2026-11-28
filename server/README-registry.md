@@ -89,6 +89,46 @@ returns `meta.cache="miss"` with `meta.fetch_queued`.
 | probe `failed`/`skipped` and not yet due | `422` + `meta.next_attempt_at` |
 | worker unhealthy | `503` + `Retry-After` |
 
+## Range management
+
+Operators manage `etrade_crawl_ranges` from the admin console at
+`/crawlers/etrade`, or through the admin API:
+
+| Method | Path |
+|---|---|
+| `POST` | `/api/v1/admin/sources/etrade/ranges` |
+| `PATCH` | `/api/v1/admin/sources/etrade/ranges/{id}` |
+| `DELETE` | `/api/v1/admin/sources/etrade/ranges/{id}` |
+| `POST` | `/api/v1/admin/sources/etrade/survey` |
+
+**Creating.** A prefix of 4–9 digits expands to its whole block:
+`0067` means `0067000000–0067999999` (1,000,000 TINs), not `0006700000`.
+A range may not be wider than `ETRADE_MAX_RANGE_WIDTH` (default 1,000,000),
+so prefixes shorter than four digits are rejected. Explicit ten-digit
+start/end bounds are also accepted. Names default to
+`manual-<start>-<end>`; duplicates are rejected. The *Add multiple* action
+accepts one prefix or `start-end` pair per line.
+
+**Editing.** Name, bounds, priority, and status (`queued`/`paused`) are
+editable. The worker re-reads the row on every TIN, so changes apply within
+about a second. The cursor is clamped into the new bounds; shrinking the end
+below the cursor completes the range. Deleting a range keeps its probe
+history and companies and removes only its counters.
+
+**Reseeding.** Reseed runs the survey as a `survey` command through the
+worker, so the crawler must be stopped: the survey needs the etrade advisory
+lock. Prefixes in the form become the block starts that get probed. The
+report (requests, per-anchor hit rates, seeded ranges) is written to the
+command journal and appears on the Audit page.
+
+Every range mutation is journaled as `range_add`, `range_update`, or
+`range_delete`, already consumed, with the acting user.
+
+**Outage guard.** After `ETRADE_MAX_CONSECUTIVE_FAILURES` (default `10`)
+transient portal errors in a row the worker writes a `portal errors; backing
+off` heartbeat and sleeps `ETRADE_FAILURE_BACKOFF` (default `15m`) instead of
+walking the rest of the range.
+
 ## Admin
 
 Both routes require the TruAuth admin role:
