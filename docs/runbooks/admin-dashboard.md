@@ -75,3 +75,41 @@ loop, and a budget pause is never treated as run completion.
 - Put the admin host behind TLS and, recommended, an IP allowlist or VPN.
 - `X-Robots-Tag`, `robots.txt`, and page metadata all disable indexing. These
   are defense in depth, not access control.
+
+## Capture-complete AddisBiz enrichment
+
+AddisBiz records keep every field the listing published, including all sector →
+category pairs, descriptions, and the company-details table. The normalized
+record is stored in `business_source_records.payload`; `business_attributes`
+is the queryable projection; categories carry a canonical `sectors.id` when the
+source slug is mapped.
+
+- **Existing records are not backfilled.** A record only gains the new fields
+  when its detail page is fetched again. Enrichment therefore requires an
+  explicit full re-crawl: open `/crawlers/addisbiz`, press **Start new run**, and
+  let it complete. Until then, old records show only the fields captured before
+  the migration.
+- **Unmapped sectors are safe.** If AddisBiz publishes a sector slug that is not
+  in `sector_aliases`, the category row is still written with its raw labels and
+  `sector_id = NULL`. The company detail page marks it `unmapped`. Nothing fails.
+- **Mapping a new sector later.** Add the sector and alias, then re-resolve the
+  null rows without re-crawling:
+
+```sql
+INSERT INTO sectors (slug, label) VALUES ('new-sector', 'New Sector')
+ON CONFLICT (slug) DO NOTHING;
+
+INSERT INTO sector_aliases (source, alias_slug, sector_id)
+SELECT 'addisbiz', slug, id FROM sectors WHERE slug = 'new-sector'
+ON CONFLICT (source, alias_slug) DO NOTHING;
+
+UPDATE business_categories bc
+SET sector_id = sa.sector_id
+FROM sector_aliases sa
+WHERE bc.sector_id IS NULL
+  AND sa.source = bc.source
+  AND sa.alias_slug = bc.sector_slug;
+```
+
+The publisher reads the alias map at process start, so restart the crawler/API
+after a mapping change for newly crawled rows to pick it up.

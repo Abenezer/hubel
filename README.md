@@ -334,6 +334,17 @@ the crawler identifies as `HubelBot/1.0` and never impersonates a browser.
 Coverage is roughly 50k–80k listings; a full pass takes 14–24 hours at the
 default polite rate.
 
+Detail ingestion is **capture-complete**: every published sector → subcategory
+pair, the short and long descriptions, the logo, and every row of the company
+details table (trade name, business name, business type, contact rows, address,
+employees, establishment year, manager, verified date, and unknown custom
+labels) are stored. The normalized record in `business_source_records.payload`
+is the source of truth; `business_attributes` is the queryable projection, and
+unrecognized labels survive under an `addisbiz.*` key. Categories also carry a
+canonical `sector_id` from the seeded `sectors` dimension; a sector the source
+has not been mapped to stays `NULL` and never blocks the publish. Cleaning,
+taxonomy mapping, and public exposure are deliberately deferred.
+
 **Typesense is never authoritative.** The `businesses` collection can be deleted
 and rebuilt from PostgreSQL with the `init-typesense` tool. The API does not create
 the collection automatically.

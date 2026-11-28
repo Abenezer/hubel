@@ -123,6 +123,24 @@ func TestAddisBizLivePages(t *testing.T) {
 		assert.NotContains(t, phone.Number, "…", "truncated phone must never be recorded")
 		assert.NotEmpty(t, strings.TrimSpace(phone.Number), "phone number must not be empty")
 	}
+	require.NotEmpty(t, rec.Categories, "a detail page must yield at least one category pair")
+	require.NotEmpty(t, rec.Attributes, "a detail page must yield captured attributes")
+
+	// 4. A paid multi-category listing must keep every published pair.
+	multi := ingest.WorkItem{
+		Kind:  addisbiz.KindDetail,
+		URL:   addisbiz.BaseURL + "/business-directory/42239-revaxaddis-trading-plc",
+		Key:   "42239",
+		Depth: 3,
+	}
+	multiResult, err := a.Parse(multi, fetch(multi.URL))
+	require.NoError(t, err, "parse multi-category detail page")
+	require.NotNil(t, multiResult.Record)
+	assert.Greater(t, len(multiResult.Record.Categories), 1, "the listing publishes several categories")
+	for _, category := range multiResult.Record.Categories {
+		assert.NotEmpty(t, category.SectorSlug, "category pair keeps its sector slug")
+		assert.NotEmpty(t, category.CategorySlug, "category pair keeps its category slug")
+	}
 }
 
 func itemsOfKind(result ingest.Result, kind string) []ingest.WorkItem {
