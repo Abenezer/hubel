@@ -91,6 +91,9 @@ func TestSharedIngestionSchema(t *testing.T) {
 		"business_sources",
 		"business_phones",
 		"business_categories",
+		"business_attributes",
+		"sectors",
+		"sector_aliases",
 		"business_source_records",
 		"business_match_candidates",
 		"business_field_provenance",
@@ -396,4 +399,31 @@ func TestSharedIngestionBlockingIndexes(t *testing.T) {
 	).Scan(&definition))
 	assert.Contains(t, definition, "split_part(")
 	assert.Contains(t, definition, "regexp_replace(")
+}
+
+func TestCaptureCompleteSchema(t *testing.T) {
+	pool := newMigratedSharedPool(t)
+	ctx := context.Background()
+
+	var sectors, aliases int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM sectors`).Scan(&sectors))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM sector_aliases WHERE source = 'addisbiz'`).Scan(&aliases))
+	assert.Equal(t, 20, sectors)
+	assert.Equal(t, 20, aliases)
+
+	var hasSectorID bool
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_name = 'business_categories' AND column_name = 'sector_id'
+		)`).Scan(&hasSectorID))
+	assert.True(t, hasSectorID)
+
+	var attrs int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_name = 'business_attributes'
+		  AND column_name IN ('business_id','source','key','label','value','raw','source_record_id')
+	`).Scan(&attrs))
+	assert.Equal(t, 7, attrs)
 }
