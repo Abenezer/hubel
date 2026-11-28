@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { RangesPanel } from "@/components/ranges-panel";
 import { StatusPill } from "@/components/status-pill";
 import { fmtDateTime, fmtNumber } from "@/lib/format";
 import type { SourceStatus } from "@/lib/types";
@@ -283,34 +284,13 @@ export function SourceStatusPanel({
         </section>
       ) : null}
 
-      {status.ranges && status.ranges.length > 0 ? (
-        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold">Ranges</div>
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="px-4 py-2">Name</th>
-                <th className="px-4 py-2">Status</th>
-                <th className="px-4 py-2">Cursor</th>
-                <th className="px-4 py-2">Probes</th>
-                <th className="px-4 py-2">Hits</th>
-              </tr>
-            </thead>
-            <tbody>
-              {status.ranges.map((range) => (
-                <tr key={range.id} className="border-t border-slate-100">
-                  <td className="px-4 py-2">{range.name}</td>
-                  <td className="px-4 py-2">{range.status}</td>
-                  <td className="px-4 py-2 font-mono text-xs">
-                    {range.last_tin} / {range.end_tin}
-                  </td>
-                  <td className="px-4 py-2 tabular-nums">{fmtNumber(range.probe_count)}</td>
-                  <td className="px-4 py-2 tabular-nums">{fmtNumber(range.hit_count)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+      {status.kind === "api" ? (
+        <RangesPanel
+          source={source}
+          ranges={status.ranges ?? []}
+          desiredState={status.control.desired_state}
+          onChanged={refresh}
+        />
       ) : null}
 
       {status.recent_errors && status.recent_errors.length > 0 ? (
