@@ -35,7 +35,7 @@ services:
 
   hubel-api:
     image: *server-image
-    platform: linux/arm64
+    platform: linux/amd64
     build:
       context: ./server
       dockerfile: Dockerfile
@@ -94,7 +94,7 @@ services:
 
   hubel-admin:
     image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/admin:${IMAGE_TAG:-latest}
-    platform: linux/arm64
+    platform: linux/amd64
     build:
       context: ./admin
       dockerfile: Dockerfile
@@ -113,7 +113,7 @@ services:
 
   hubel-web:
     image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/web:${IMAGE_TAG:-latest}
-    platform: linux/arm64
+    platform: linux/amd64
     build:
       context: ./web
       dockerfile: Dockerfile

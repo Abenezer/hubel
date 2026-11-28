@@ -5,9 +5,9 @@ rollback, and the failures seen most often.
 
 ## 1. Overview
 
-Hubel runs on one arm64 Ubuntu VPS. The host runs Docker Engine with Compose v2
-and Caddy for TLS. Images are built for `linux/arm64` by GitHub Actions, pushed to
-GHCR as immutable commit-SHA tags, and deployed by SSH.
+Hubel runs on one amd64 (x86_64) Ubuntu VPS. The host runs Docker Engine with
+Compose v2 and Caddy for TLS. Images are built natively for `linux/amd64` by
+GitHub Actions, pushed to GHCR as immutable commit-SHA tags, and deployed by SSH.
 
 - Runtime contract: `/opt/hubel/docker-compose.prod.yml`.
 - Compose project name: `hubel`.
@@ -518,17 +518,17 @@ is making progress. Check the admin console or the logs.
 
 ### 11.2 `exec format error`
 
-This means an amd64 image is running on the arm64 host.
+This means an image built for a different CPU architecture is running on the host.
 
 ```bash
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=50 hubel-api
 docker image inspect ghcr.io/abenezer/hubel/server:... --format '{{.Architecture}}'
 ```
 
-The architecture must be `arm64`. Redeploy through the pipeline, which builds
-`linux/arm64` with QEMU and Buildx. A manual `docker build` must pass
-`--platform linux/arm64`; the Compose build services already declare
-`platform: linux/arm64`.
+The architecture must be `amd64`. Redeploy through the pipeline, which builds
+`linux/amd64` natively on the amd64 GitHub runner with no emulation. A manual
+`docker build` on an amd64 host needs no `--platform` flag; the Compose build
+services declare `platform: linux/amd64`.
 
 ### 11.3 Missing Typesense collection
 
