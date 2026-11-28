@@ -48,6 +48,7 @@ type Range struct {
 	StartTIN          int64     `json:"start_tin"`
 	EndTIN            int64     `json:"end_tin"`
 	LastTIN           int64     `json:"last_tin"`
+	Priority          int       `json:"priority"`
 	ConsecutiveAbsent int       `json:"consecutive_absent"`
 	ProbeCount        int64     `json:"probe_count"`
 	HitCount          int64     `json:"hit_count"`
@@ -663,6 +664,7 @@ func (s *PostgresStore) ranges(ctx context.Context) ([]Range, error) {
 			StartTIN:          row.StartTin,
 			EndTIN:            row.EndTin,
 			LastTIN:           row.LastTin,
+			Priority:          int(row.Priority),
 			ConsecutiveAbsent: int(row.ConsecutiveAbsent),
 			ProbeCount:        row.ProbeCount,
 			HitCount:          row.HitCount,

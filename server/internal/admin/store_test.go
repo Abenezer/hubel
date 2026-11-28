@@ -68,7 +68,8 @@ func setupAdmin(t *testing.T) *Store {
 	}
 	ctx := context.Background()
 	_, err := testPool.Exec(ctx, `
-		TRUNCATE businesses, crawl_commands, crawl_worker_state RESTART IDENTITY CASCADE
+		TRUNCATE businesses, crawl_commands, crawl_worker_state, etrade_crawl_ranges
+		RESTART IDENTITY CASCADE
 	`)
 	require.NoError(t, err)
 	_, err = testPool.Exec(ctx, `
@@ -542,4 +543,67 @@ func TestStoreCompanyCapturedAttributes(t *testing.T) {
 
 	require.Len(t, detail.Categories, 1)
 	assert.Nil(t, detail.Categories[0].SectorID, "unmapped categories expose a null sector")
+}
+
+func TestCreateRange(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	got, err := store.CreateRange(ctx, RangeInput{Prefix: "0067", MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+	assert.Equal(t, "manual-0067000000-0067999999", got.Name)
+	assert.Equal(t, "queued", got.Status)
+	assert.Equal(t, int64(67_000_000), got.StartTIN)
+	assert.Equal(t, int64(67_999_999), got.EndTIN)
+	assert.Equal(t, int64(67_000_000), got.LastTIN)
+	assert.Equal(t, 10, got.Priority)
+
+	_, err = store.CreateRange(ctx, RangeInput{Prefix: "0067", MaxWidth: 1_000_000}, "u-admin")
+	assert.ErrorIs(t, err, ErrRangeExists)
+
+	var command string
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT command FROM crawl_commands WHERE source='etrade' ORDER BY id DESC LIMIT 1`).Scan(&command))
+	assert.Equal(t, "range_add", command)
+}
+
+func TestUpdateRangeClampsCursor(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+	created, err := store.CreateRange(ctx, RangeInput{Prefix: "0067", MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `UPDATE etrade_crawl_ranges SET last_tin = 67500000 WHERE id = $1`, created.ID)
+	require.NoError(t, err)
+
+	start, end := int64(67_600_000), int64(67_700_000)
+	got, err := store.UpdateRange(ctx, created.ID, RangePatch{StartTIN: &start, EndTIN: &end, MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+	assert.Equal(t, int64(67_600_000), got.StartTIN)
+	assert.Equal(t, int64(67_600_000), got.LastTIN)
+
+	var command string
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT command FROM crawl_commands WHERE source='etrade' ORDER BY id DESC LIMIT 1`).Scan(&command))
+	assert.Equal(t, "range_update", command)
+}
+
+func TestUpdateRangePausesAndDeleteRemoves(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+	created, err := store.CreateRange(ctx, RangeInput{Prefix: "0068", MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+
+	paused := "paused"
+	got, err := store.UpdateRange(ctx, created.ID, RangePatch{Status: &paused, MaxWidth: 1_000_000}, "u-admin")
+	require.NoError(t, err)
+	assert.Equal(t, "paused", got.Status)
+
+	require.NoError(t, store.DeleteRange(ctx, created.ID, "u-admin"))
+	_, err = store.UpdateRange(ctx, created.ID, RangePatch{Status: &paused, MaxWidth: 1_000_000}, "u-admin")
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	var command string
+	require.NoError(t, testPool.QueryRow(ctx,
+		`SELECT command FROM crawl_commands WHERE source='etrade' ORDER BY id DESC LIMIT 1`).Scan(&command))
+	assert.Equal(t, "range_delete", command)
 }

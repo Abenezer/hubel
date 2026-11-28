@@ -1079,6 +1079,7 @@ type CommandInput struct {
 
 var validCommands = map[string]bool{
 	"start": true, "pause": true, "stop": true, "retry": true, "reindex": true,
+	"range_add": true, "range_update": true, "range_delete": true, "survey": true,
 }
 
 // CreateCommand applies operator intent and records the audit row in one
@@ -1130,6 +1131,13 @@ func (s *Store) CreateCommand(ctx context.Context, source string, in CommandInpu
 	}
 	if in.Command == "reindex" && !supportsReindex {
 		return Command{}, CrawlerSource{}, fmt.Errorf("%w: reindex", ErrUnsupportedCommand)
+	}
+	if in.Command == "survey" && kind != "api" {
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: survey", ErrUnsupportedCommand)
+	}
+	if strings.HasPrefix(in.Command, "range_") {
+		// Range mutations are audited by the range endpoints, never queued.
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: %s", ErrUnsupportedCommand, in.Command)
 	}
 	if !enabled {
 		return Command{}, CrawlerSource{}, fmt.Errorf("%w: source %q is disabled", ErrUnsupportedCommand, source)

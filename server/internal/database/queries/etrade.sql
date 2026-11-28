@@ -109,7 +109,7 @@ SET last_tin = @last_tin,
 WHERE id = @id;
 
 -- name: ListRanges :many
-SELECT id, name, status, start_tin, end_tin, last_tin, consecutive_absent, probe_count, hit_count
+SELECT id, name, status, start_tin, end_tin, last_tin, priority, consecutive_absent, probe_count, hit_count
 FROM etrade_crawl_ranges
 ORDER BY priority, start_tin;
 

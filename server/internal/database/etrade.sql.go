@@ -476,7 +476,7 @@ func (q *Queries) ListEtradeBusinesses(ctx context.Context, arg ListEtradeBusine
 }
 
 const listRanges = `-- name: ListRanges :many
-SELECT id, name, status, start_tin, end_tin, last_tin, consecutive_absent, probe_count, hit_count
+SELECT id, name, status, start_tin, end_tin, last_tin, priority, consecutive_absent, probe_count, hit_count
 FROM etrade_crawl_ranges
 ORDER BY priority, start_tin
 `
@@ -488,6 +488,7 @@ type ListRangesRow struct {
 	StartTin          int64       `json:"start_tin"`
 	EndTin            int64       `json:"end_tin"`
 	LastTin           int64       `json:"last_tin"`
+	Priority          int32       `json:"priority"`
 	ConsecutiveAbsent int32       `json:"consecutive_absent"`
 	ProbeCount        int64       `json:"probe_count"`
 	HitCount          int64       `json:"hit_count"`
@@ -509,6 +510,7 @@ func (q *Queries) ListRanges(ctx context.Context) ([]ListRangesRow, error) {
 			&i.StartTin,
 			&i.EndTin,
 			&i.LastTin,
+			&i.Priority,
 			&i.ConsecutiveAbsent,
 			&i.ProbeCount,
 			&i.HitCount,
