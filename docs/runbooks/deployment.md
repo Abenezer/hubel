@@ -111,7 +111,7 @@ Add these under **Settings → Secrets and variables → Actions** in the reposi
 | `SSH_HOST` | Server address. |
 | `SSH_USERNAME` | Deploy user that owns `/opt/hubel`. |
 | `SSH_KEY` | Private key for that user. |
-| `SSH_FINGERPRINT` | SHA256 host-key fingerprint, e.g. `SHA256:...`. Obtain it with `ssh-keyscan -t ed25519 <host> \| ssh-keygen -lf -`. |
+| `SSH_FINGERPRINT` | SHA256 host-key fingerprint, e.g. `SHA256:...`. Obtain it with `ssh-keyscan <host> 2>/dev/null \| ssh-keygen -lf -` and copy the `SHA256:...` token from the **ECDSA** line (see note below). |
 | `POSTGRES_PASSWORD` | Hex string: `openssl rand -hex 24`. |
 | `TYPESENSE_API_KEY` | Hex string: `openssl rand -hex 24`. |
 | `HUBEL_API_KEY` | Optional. Only used when the web BFF runs in `api-key` mode; the default is `session`. |
@@ -119,6 +119,13 @@ Add these under **Settings → Secrets and variables → Actions** in the reposi
 The deploy verifies the server's host key against `SSH_FINGERPRINT` before
 authenticating, so the first deploy **fails if this secret is missing or does not
 match the host**. Re-run `ssh-keyscan` after any host-key rotation.
+
+The fingerprint must belong to the host-key algorithm the action actually
+negotiates. appleboy actions use Go's `crypto/ssh`, whose preference order tries
+ECDSA before RSA and ED25519. On a host that offers all three, the runner
+negotiates `ecdsa-sha2-nistp256`, so pin the **ECDSA** fingerprint. Pinning the
+ED25519 value fails with `ssh: host key fingerprint mismatch` even though the
+host's keys are correct.
 
 Generate each secret separately:
 
