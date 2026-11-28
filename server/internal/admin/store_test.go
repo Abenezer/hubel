@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"os"
 	"testing"
@@ -494,4 +495,20 @@ func TestStoreRedundantStateCommandDoesNotBumpVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "running", control.DesiredState)
 	assert.Equal(t, int64(2), control.ControlVersion)
+}
+
+// A nil slice marshals as JSON null, which breaks clients that call .map on
+// every collection. The detail response must always carry arrays.
+func TestNewCompanyDetailMarshalsEmptyCollectionsAsArrays(t *testing.T) {
+	raw, err := json.Marshal(newCompanyDetail(Company{}))
+	require.NoError(t, err)
+
+	var payload map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &payload))
+
+	for _, key := range []string{
+		"sources", "claims", "conflicts", "phones", "categories", "licenses", "managers",
+	} {
+		assert.JSONEq(t, "[]", string(payload[key]), key)
+	}
 }

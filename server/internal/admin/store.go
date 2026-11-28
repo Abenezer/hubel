@@ -456,11 +456,27 @@ func (s *Store) Company(ctx context.Context, id uuid.UUID) (*CompanyDetail, erro
 		b.MergedInto = &m
 	}
 
-	d := &CompanyDetail{Business: b}
+	d := newCompanyDetail(b)
 	if err := s.loadCompanyNested(ctx, d); err != nil {
 		return nil, err
 	}
 	return d, nil
+}
+
+// newCompanyDetail returns a detail row whose collections are empty arrays
+// rather than nil slices. A nil slice marshals as JSON null, which breaks
+// clients that iterate every collection.
+func newCompanyDetail(b Company) *CompanyDetail {
+	return &CompanyDetail{
+		Business:   b,
+		Sources:    []CompanySource{},
+		Claims:     []CompanyClaim{},
+		Conflicts:  []CompanyConflict{},
+		Phones:     []CompanyPhone{},
+		Categories: []CompanyCategory{},
+		Licenses:   []CompanyLicense{},
+		Managers:   []CompanyManager{},
+	}
 }
 
 func (s *Store) loadCompanyNested(ctx context.Context, d *CompanyDetail) error {
