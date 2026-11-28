@@ -275,8 +275,33 @@ export type RangeRow = {
   start_tin: number;
   end_tin: number;
   last_tin: number;
+  priority: number;
   probe_count: number;
   hit_count: number;
+};
+
+export type RangeCreateInput = {
+  prefix?: string;
+  start_tin?: number;
+  end_tin?: number;
+  name?: string;
+  priority?: number;
+};
+
+export type RangePatchInput = {
+  name?: string;
+  start_tin?: number;
+  end_tin?: number;
+  priority?: number;
+  status?: "queued" | "paused";
+};
+
+export type SurveyInput = {
+  anchors?: number[];
+  samples?: number;
+  min_hit_rate?: number;
+  refine?: boolean;
+  seed?: boolean;
 };
 
 export type ProbeRow = {
