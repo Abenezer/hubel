@@ -141,19 +141,32 @@ export type CompanySource = {
   last_synced_at?: string | null;
 };
 
+export type CompanyCategory = {
+  source: string;
+  sector_slug: string;
+  sector_id?: string;
+  sector_label: string;
+  category_slug: string;
+  category_label: string;
+};
+
+export type CompanyAttribute = {
+  source: string;
+  key: string;
+  label: string;
+  value: string;
+  raw: Record<string, unknown>;
+  source_record_id?: number;
+};
+
 export type CompanyDetail = {
   business: Company;
   sources: CompanySource[];
   claims: CompanyClaim[];
   conflicts: CompanyConflict[];
   phones: { number: string; kind?: string | null; source: string; is_primary: boolean }[];
-  categories: {
-    source: string;
-    sector_slug: string;
-    sector_label: string;
-    category_slug: string;
-    category_label: string;
-  }[];
+  categories: CompanyCategory[];
+  attributes: CompanyAttribute[];
   licenses: {
     id: string;
     license_number?: string | null;

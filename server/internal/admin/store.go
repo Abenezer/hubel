@@ -373,11 +373,21 @@ type CompanyPhone struct {
 }
 
 type CompanyCategory struct {
-	Source        string `json:"source"`
-	SectorSlug    string `json:"sector_slug"`
-	SectorLabel   string `json:"sector_label"`
-	CategorySlug  string `json:"category_slug"`
-	CategoryLabel string `json:"category_label"`
+	Source        string     `json:"source"`
+	SectorID      *uuid.UUID `json:"sector_id,omitempty"`
+	SectorSlug    string     `json:"sector_slug"`
+	SectorLabel   string     `json:"sector_label"`
+	CategorySlug  string     `json:"category_slug"`
+	CategoryLabel string     `json:"category_label"`
+}
+
+type CompanyAttribute struct {
+	Source         string          `json:"source"`
+	Key            string          `json:"key"`
+	Label          string          `json:"label"`
+	Value          string          `json:"value"`
+	Raw            json.RawMessage `json:"raw"`
+	SourceRecordID *int64          `json:"source_record_id,omitempty"`
 }
 
 type CompanyLicense struct {
@@ -397,14 +407,15 @@ type CompanyManager struct {
 }
 
 type CompanyDetail struct {
-	Business   Company           `json:"business"`
-	Sources    []CompanySource   `json:"sources"`
-	Claims     []CompanyClaim    `json:"claims"`
-	Conflicts  []CompanyConflict `json:"conflicts"`
-	Phones     []CompanyPhone    `json:"phones"`
-	Categories []CompanyCategory `json:"categories"`
-	Licenses   []CompanyLicense  `json:"licenses"`
-	Managers   []CompanyManager  `json:"managers"`
+	Business   Company            `json:"business"`
+	Sources    []CompanySource    `json:"sources"`
+	Claims     []CompanyClaim     `json:"claims"`
+	Conflicts  []CompanyConflict  `json:"conflicts"`
+	Phones     []CompanyPhone     `json:"phones"`
+	Categories []CompanyCategory  `json:"categories"`
+	Attributes []CompanyAttribute `json:"attributes"`
+	Licenses   []CompanyLicense   `json:"licenses"`
+	Managers   []CompanyManager   `json:"managers"`
 }
 
 // Company loads the canonical row and its bounded nested collections.
@@ -474,6 +485,7 @@ func newCompanyDetail(b Company) *CompanyDetail {
 		Conflicts:  []CompanyConflict{},
 		Phones:     []CompanyPhone{},
 		Categories: []CompanyCategory{},
+		Attributes: []CompanyAttribute{},
 		Licenses:   []CompanyLicense{},
 		Managers:   []CompanyManager{},
 	}
@@ -560,7 +572,7 @@ func (s *Store) loadCompanyNested(ctx context.Context, d *CompanyDetail) error {
 	}
 
 	catRows, err := s.pool.Query(ctx, `
-		SELECT source, sector_slug, sector_label, category_slug, category_label
+		SELECT source, sector_id, sector_slug, sector_label, category_slug, category_label
 		FROM business_categories
 		WHERE business_id = $1
 		ORDER BY sector_label, category_label
@@ -569,16 +581,53 @@ func (s *Store) loadCompanyNested(ctx context.Context, d *CompanyDetail) error {
 		return fmt.Errorf("admin: company categories: %w", err)
 	}
 	for catRows.Next() {
-		var item CompanyCategory
-		if err := catRows.Scan(&item.Source, &item.SectorSlug, &item.SectorLabel,
+		var (
+			item     CompanyCategory
+			sectorID pgtype.UUID
+		)
+		if err := catRows.Scan(&item.Source, &sectorID, &item.SectorSlug, &item.SectorLabel,
 			&item.CategorySlug, &item.CategoryLabel); err != nil {
 			catRows.Close()
 			return err
+		}
+		if sectorID.Valid {
+			value := uuid.UUID(sectorID.Bytes)
+			item.SectorID = &value
 		}
 		d.Categories = append(d.Categories, item)
 	}
 	catRows.Close()
 	if err := catRows.Err(); err != nil {
+		return err
+	}
+
+	attrRows, err := s.pool.Query(ctx, `
+		SELECT source, key, label, value, raw, source_record_id
+		FROM business_attributes
+		WHERE business_id = $1
+		ORDER BY key
+	`, id)
+	if err != nil {
+		return fmt.Errorf("admin: company attributes: %w", err)
+	}
+	for attrRows.Next() {
+		var (
+			item     CompanyAttribute
+			recordID pgtype.Int8
+		)
+		if err := attrRows.Scan(&item.Source, &item.Key, &item.Label, &item.Value,
+			&item.Raw, &recordID); err != nil {
+			attrRows.Close()
+			return err
+		}
+		if recordID.Valid {
+			value := recordID.Int64
+			item.SourceRecordID = &value
+		}
+		d.Attributes = append(d.Attributes, item)
+	}
+	attrRows.Close()
+	if err := attrRows.Err(); err != nil {
 		return err
 	}
 

@@ -507,8 +507,39 @@ func TestNewCompanyDetailMarshalsEmptyCollectionsAsArrays(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &payload))
 
 	for _, key := range []string{
-		"sources", "claims", "conflicts", "phones", "categories", "licenses", "managers",
+		"sources", "claims", "conflicts", "phones", "categories", "attributes", "licenses", "managers",
 	} {
 		assert.JSONEq(t, "[]", string(payload[key]), key)
 	}
+}
+
+func TestStoreCompanyCapturedAttributes(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+	businessID := seedBusiness(t, "CAPTURE CO", "1000000099", "addisbiz")
+
+	_, err := testPool.Exec(ctx, `
+		INSERT INTO business_attributes (business_id, source, key, label, value, raw)
+		VALUES ($1, 'addisbiz', 'employee_range', 'Number of Employees', '10-25', '{"href":""}')`,
+		businessID)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_attributes (business_id, source, key, label, value, raw)
+		VALUES ($1, 'addisbiz', 'addisbiz.service-area', 'Service Area', 'Nationwide', '{}')`,
+		businessID)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `
+		INSERT INTO business_categories (business_id, source, sector_slug, category_slug, sector_label, category_label)
+		VALUES ($1, 'addisbiz', 'space-mining', 'asteroids', 'Space Mining', 'Asteroids')`,
+		businessID)
+	require.NoError(t, err)
+
+	detail, err := store.Company(ctx, businessID)
+	require.NoError(t, err)
+	require.Len(t, detail.Attributes, 2)
+	assert.Equal(t, "addisbiz.service-area", detail.Attributes[0].Key)
+	assert.Equal(t, "Nationwide", detail.Attributes[0].Value)
+
+	require.Len(t, detail.Categories, 1)
+	assert.Nil(t, detail.Categories[0].SectorID, "unmapped categories expose a null sector")
 }

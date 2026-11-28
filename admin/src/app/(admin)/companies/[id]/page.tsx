@@ -166,15 +166,46 @@ export default async function CompanyDetailPage({
         <Section title="Categories">
           <ul className="divide-y divide-slate-100 text-sm">
             {data.categories.map((category) => (
-              <li key={`${category.source}-${category.category_slug}`} className="px-4 py-2">
+              <li
+                key={`${category.source}-${category.sector_slug}-${category.category_slug}`}
+                className="px-4 py-2"
+              >
                 <div>{category.category_label}</div>
                 <div className="text-xs text-slate-500">
                   {category.sector_label} · {category.source}
+                  {category.sector_id ? "" : " · unmapped"}
                 </div>
               </li>
             ))}
             {data.categories.length === 0 ? (
               <li className="px-4 py-3 text-slate-500">No categories.</li>
+            ) : null}
+          </ul>
+        </Section>
+
+        <Section title="Captured attributes">
+          <ul className="divide-y divide-slate-100 text-sm">
+            {data.attributes.map((attribute) => (
+              <li key={`${attribute.source}-${attribute.key}`} className="px-4 py-2">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className="font-medium">{attribute.label || attribute.key}</span>
+                  <span className="text-xs text-slate-500">{attribute.source}</span>
+                </div>
+                {attribute.value ? (
+                  <div className="whitespace-pre-wrap text-slate-700">{attribute.value}</div>
+                ) : null}
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-xs text-slate-500">
+                    {attribute.key}
+                  </summary>
+                  <pre className="mt-1 overflow-auto rounded bg-slate-50 p-2 text-xs text-slate-600">
+                    {JSON.stringify(attribute.raw, null, 2)}
+                  </pre>
+                </details>
+              </li>
+            ))}
+            {data.attributes.length === 0 ? (
+              <li className="px-4 py-3 text-slate-500">No captured attributes.</li>
             ) : null}
           </ul>
         </Section>
