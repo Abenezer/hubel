@@ -1,0 +1,28 @@
+# Top-level Docker ignore for all images built from this repo
+
+# Git
+.git
+.gitignore
+
+# Node / frontend
+node_modules
+web/node_modules
+server/node_modules
+
+# Logs
+*.log*
+
+# Environment files
+.env
+.env.*
+
+# Build artifacts
+dist
+build
+.next
+coverage
+
+# Docker files themselves
+Dockerfile*
+.dockerignore
+
