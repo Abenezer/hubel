@@ -38,9 +38,14 @@ type WorkerConfig struct {
 	Budget          int64
 	PriorityReserve int64
 	StopAfterAbsent int
-	RecheckFetched  time.Duration
-	RecheckAbsent   time.Duration
-	ClaimedRecheck  time.Duration
+	// MaxConsecutiveFailures pauses the run after this many transient portal
+	// errors in a row. Zero disables the guard.
+	MaxConsecutiveFailures int
+	// FailureBackoff is how long the run sleeps when the guard trips.
+	FailureBackoff time.Duration
+	RecheckFetched time.Duration
+	RecheckAbsent  time.Duration
+	ClaimedRecheck time.Duration
 	// EnqueueEvery controls how often the run loop turns due probes and stale
 	// running jobs back into work. Zero means five minutes.
 	EnqueueEvery time.Duration
@@ -92,6 +97,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 
 	rateLimits := 0
+	consecutiveFailures := 0
 	lastMaintenance := time.Time{}
 	lastHeartbeat := time.Time{}
 	for {
@@ -149,7 +155,7 @@ func (w *Worker) Run(ctx context.Context) error {
 				}
 				continue
 			}
-			limited, err := w.process(ctx, job.TIN, nil, job, legal)
+			limited, failed, err := w.process(ctx, job.TIN, nil, job, legal)
 			if err != nil {
 				if ctx.Err() != nil {
 					releaseWithBackgroundContext(w.store, job.TIN)
@@ -164,6 +170,9 @@ func (w *Worker) Run(ctx context.Context) error {
 					return cleanContext(ctx, err)
 				}
 				rateLimits = 0
+			}
+			if err := w.trackProbeFailure(ctx, job.TIN, failed, &consecutiveFailures); err != nil {
+				return err
 			}
 			continue
 		}
@@ -220,7 +229,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			continue
 		}
 
-		limited, err := w.process(ctx, tin, rng, nil, legal)
+		limited, failed, err := w.process(ctx, tin, rng, nil, legal)
 		if err != nil {
 			return err
 		}
@@ -232,12 +241,39 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 			rateLimits = 0
 		}
+		if err := w.trackProbeFailure(ctx, tin, failed, &consecutiveFailures); err != nil {
+			return err
+		}
 	}
 }
 
+// trackProbeFailure pauses the run when transient portal errors pile up. A
+// portal outage then costs a few requests instead of a whole range.
+func (w *Worker) trackProbeFailure(ctx context.Context, tin string, failed bool, streak *int) error {
+	if !failed {
+		*streak = 0
+		return nil
+	}
+	*streak++
+	if w.cfg.MaxConsecutiveFailures <= 0 || *streak < w.cfg.MaxConsecutiveFailures {
+		return nil
+	}
+	_ = w.store.Heartbeat(ctx, "run", tin, "portal errors; backing off")
+	delay := w.cfg.FailureBackoff
+	if delay <= 0 {
+		delay = 15 * time.Minute
+	}
+	*streak = 0
+	if err := w.sleep(ctx, delay); err != nil {
+		return cleanContext(ctx, err)
+	}
+	return nil
+}
+
 // process fetches one TIN, builds its record, commits the outcome, and indexes
-// after commit. It reports whether the attempt hit a rate limit.
-func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, legal map[string]business.BusinessType) (bool, error) {
+// after commit. It reports whether the attempt hit a rate limit and whether it
+// was a transient failure (the outage-guard signal).
+func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, legal map[string]business.BusinessType) (bool, bool, error) {
 	now := w.now()
 	out := Outcome{TIN: tin, TinLookups: 1}
 	if job != nil {
@@ -320,7 +356,7 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 				out.Status = ProbeFetched
 				claimed, cerr := w.store.IsClaimed(ctx, tin)
 				if cerr != nil {
-					return limited, fmt.Errorf("etrade worker: claimed state %s: %w", tin, cerr)
+					return limited, false, fmt.Errorf("etrade worker: claimed state %s: %w", tin, cerr)
 				}
 				if claimed {
 					out.NextAttemptAt = now.Add(w.cfg.ClaimedRecheck)
@@ -333,7 +369,7 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 
 	businessID, err := w.store.CommitOutcome(ctx, out, w.publisher)
 	if err != nil {
-		return limited, fmt.Errorf("etrade worker: commit %s: %w", tin, err)
+		return limited, false, fmt.Errorf("etrade worker: commit %s: %w", tin, err)
 	}
 	if businessID != uuid.Nil && w.indexer != nil {
 		// Indexing is derived; the shared reindex command repairs a failure, but
@@ -343,7 +379,7 @@ func (w *Worker) process(ctx context.Context, tin string, rng *Range, job *Job, 
 				Msg("etrade: index business failed; run crawler reindex")
 		}
 	}
-	return limited, nil
+	return limited, out.Status == ProbeFailed && !limited, nil
 }
 
 func nextRateLimitStreak(current int, limited bool) int {

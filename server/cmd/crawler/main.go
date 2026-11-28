@@ -468,14 +468,16 @@ func newRuntime(
 // etradeWorkerConfig maps the etrade source overrides into the worker policy.
 func etradeWorkerConfig(cfg *config.Config) etrade.WorkerConfig {
 	return etrade.WorkerConfig{
-		Enabled:         cfg.CrawlerEnabled,
-		Budget:          cfg.EtradeDailyRequestBudget,
-		PriorityReserve: int64(cfg.EtradePriorityReserve),
-		StopAfterAbsent: cfg.EtradeStopAfterAbsent,
-		RecheckFetched:  time.Duration(cfg.RecheckFetchedDays) * 24 * time.Hour,
-		RecheckAbsent:   time.Duration(cfg.RecheckAbsentDays) * 24 * time.Hour,
-		ClaimedRecheck:  time.Duration(cfg.ClaimedRecheckDays) * 24 * time.Hour,
-		BaseURL:         cfg.EtradeBaseURL,
+		Enabled:                cfg.CrawlerEnabled,
+		Budget:                 cfg.EtradeDailyRequestBudget,
+		PriorityReserve:        int64(cfg.EtradePriorityReserve),
+		StopAfterAbsent:        cfg.EtradeStopAfterAbsent,
+		MaxConsecutiveFailures: cfg.EtradeMaxConsecutiveFailures,
+		FailureBackoff:         cfg.EtradeFailureBackoff,
+		RecheckFetched:         time.Duration(cfg.RecheckFetchedDays) * 24 * time.Hour,
+		RecheckAbsent:          time.Duration(cfg.RecheckAbsentDays) * 24 * time.Hour,
+		ClaimedRecheck:         time.Duration(cfg.ClaimedRecheckDays) * 24 * time.Hour,
+		BaseURL:                cfg.EtradeBaseURL,
 	}
 }
 

@@ -555,3 +555,24 @@ func TestWorkerReleasesJobWhenShutdownInterrupts(t *testing.T) {
 	require.NoError(t, worker.Run(runCtx))
 	assert.Equal(t, []string{"0036747459"}, store.released, "an interrupted job returns to the queue")
 }
+
+func TestWorkerBacksOffAfterConsecutiveFailures(t *testing.T) {
+	portal := &fakeWorkerPortal{reg: func(string) (*Registration, error) {
+		return nil, ingest.ErrTransient
+	}}
+	store := &fakeWorkerStore{ranges: []*Range{testRange(0)}}
+	cfg := testWorkerConfig()
+	cfg.MaxConsecutiveFailures = 3
+	cfg.FailureBackoff = time.Minute
+	worker, runCtx, cancel := testWorker(portal, store, cfg)
+	store.onCommit = func(Outcome) {
+		if len(store.commits) == 3 {
+			cancel()
+		}
+	}
+
+	require.NoError(t, worker.Run(runCtx))
+
+	assert.Len(t, store.commits, 3)
+	assert.Contains(t, store.heartbeats, "portal errors; backing off")
+}
