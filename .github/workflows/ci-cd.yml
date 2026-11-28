@@ -212,13 +212,26 @@ jobs:
             docker compose -f docker-compose.prod.yml up -d --remove-orphans --no-build
             docker image prune -f
 
+            # Require two consecutive successes: one success immediately after a
+            # container recreate can still be followed by a startup blip.
+            health_ok=0
             for i in $(seq 1 30); do
               if curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:3202/api/v1/health >/dev/null; then
-                break
+                health_ok=$((health_ok + 1))
+                if [ "$health_ok" -ge 2 ]; then
+                  break
+                fi
+                sleep 1
+              else
+                health_ok=0
+                sleep 2
               fi
-              sleep 2
             done
-            curl -fsS --connect-timeout 2 --max-time 5 http://127.0.0.1:3202/api/v1/health >/dev/null
+            if [ "$health_ok" -lt 2 ]; then
+              echo "API did not stay healthy after 90s" >&2
+              docker compose -f docker-compose.prod.yml logs --tail=80 hubel-api >&2
+              exit 1
+            fi
 
             running="$(docker compose -f docker-compose.prod.yml ps --services --status running)"
             for service in hubel-postgres hubel-typesense hubel-api hubel-admin hubel-web \
