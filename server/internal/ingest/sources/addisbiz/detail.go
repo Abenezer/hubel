@@ -71,10 +71,13 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 		}
 		if address := postalAddress(jsonld["address"]); address != nil {
 			rec.Address = ingest.Address{
-				Street:  publishedText(firstText(address["streetAddress"])),
+				Street:  publishedText(firstText(address["description"])),
 				City:    publishedText(firstText(address["addressLocality"])),
 				Region:  publishedText(firstText(address["addressRegion"])),
 				Country: publishedText(firstText(address["addressCountry"])),
+			}
+			if rec.Address.Street == "" {
+				rec.Address.Street = publishedText(firstText(address["streetAddress"]))
 			}
 		}
 	}
@@ -91,9 +94,50 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 	incompleteCategory := applyCategories(rec, cats)
 
 	rec.Website = extractWebsite(doc)
+	rec.Descriptions = readDescriptions(doc)
+	rec.Attributes = append(rec.Attributes,
+		ingest.Attribute{
+			Key:   "description_short",
+			Label: "Short description",
+			Value: rec.Descriptions.Short,
+			Raw:   map[string]any{"html": rec.Descriptions.ShortHTML},
+		},
+		ingest.Attribute{
+			Key:   "description_long",
+			Label: "Long description",
+			Value: rec.Descriptions.Long,
+			Raw:   map[string]any{"html": rec.Descriptions.LongHTML},
+		},
+	)
+	if logo := readLogo(doc, base); logo != "" {
+		rec.Attributes = appendAttribute(rec.Attributes, ingest.Attribute{
+			Key: "logo_url", Label: "Logo", Value: logo,
+		})
+	}
+	for _, attribute := range readDetailsTable(doc) {
+		rec.Attributes = appendAttribute(rec.Attributes, attribute)
+	}
+	if rec.Address.Street == "" {
+		for _, attribute := range rec.Attributes {
+			if attribute.Key == "street_address" {
+				rec.Address.Street = attribute.Value
+				break
+			}
+		}
+	}
+	if links := readLinks(doc, base); len(links) > 0 {
+		rec.Attributes = appendAttribute(rec.Attributes, ingest.Attribute{
+			Key:   "links",
+			Label: "Links",
+			Raw:   map[string]any{"items": links},
+		})
+	}
+
 	rec.Raw = map[string]any{
-		"phones":      phoneLines,
-		"breadcrumbs": breadcrumbLabels(crumbs),
+		"phones":       phoneLines,
+		"breadcrumbs":  breadcrumbLabels(crumbs),
+		"details":      rec.Attributes,
+		"descriptions": rec.Descriptions,
 	}
 	if jsonld != nil {
 		rec.Raw["jsonld"] = jsonld
@@ -594,6 +638,166 @@ func isSocialHost(host string) bool {
 		}
 	}
 	return false
+}
+
+func readDescriptions(doc *goquery.Document) ingest.Descriptions {
+	descriptions := ingest.Descriptions{}
+	if short := doc.Find(".shortdescription").First(); short.Length() > 0 {
+		descriptions.ShortHTML, _ = short.Html()
+		descriptions.Short = collapseWhitespace(short.Text())
+	}
+	if long := doc.Find(".longdescription").First(); long.Length() > 0 {
+		descriptions.LongHTML, _ = long.Html()
+		descriptions.Long = collapseWhitespace(long.Text())
+	}
+	return descriptions
+}
+
+// readDetailsTable captures every row of the company-details table. Unknown
+// labels are kept under a namespaced key instead of being dropped.
+func readDetailsTable(doc *goquery.Document) []ingest.Attribute {
+	attributes := make([]ingest.Attribute, 0, 12)
+	doc.Find("table.businessdetails tr").Each(func(_ int, row *goquery.Selection) {
+		cells := row.Find("td")
+		if cells.Length() < 2 {
+			return
+		}
+		label := strings.TrimSpace(strings.TrimSuffix(collapseWhitespace(cells.Eq(0).Text()), ":"))
+		value := collapseWhitespace(cells.Eq(1).Text())
+		if label == "" || value == "" {
+			return
+		}
+		raw := map[string]any{"label": label}
+		if anchor := cells.Eq(1).Find("a[href]").First(); anchor.Length() > 0 {
+			if href, ok := anchor.Attr("href"); ok && strings.TrimSpace(href) != "" {
+				raw["href"] = strings.TrimSpace(href)
+			}
+		}
+		attributes = appendAttribute(attributes, ingest.Attribute{
+			Key:   attributeKey(label),
+			Label: label,
+			Value: value,
+			Raw:   raw,
+		})
+	})
+	return attributes
+}
+
+func attributeKey(label string) string {
+	lower := strings.ToLower(collapseWhitespace(label))
+	fields := strings.Fields(lower)
+	if len(fields) == 2 && fields[0] == "mobile" && digitCount(fields[1]) == len(fields[1]) {
+		return "mobile_" + fields[1]
+	}
+	switch lower {
+	case "trade name":
+		return "trade_name"
+	case "business name":
+		return "business_name"
+	case "business type":
+		return "business_type"
+	case "address":
+		return "street_address"
+	case "location":
+		return "location"
+	case "number of employees":
+		return "employee_range"
+	case "general manager":
+		return "general_manager"
+	case "establishment year":
+		return "establishment_year"
+	case "verified on":
+		return "verified_on"
+	case "website":
+		return "website"
+	case "telephone":
+		return "telephone"
+	case "fax":
+		return "fax"
+	default:
+		return "addisbiz." + slugifyLabel(label)
+	}
+}
+
+// appendAttribute keeps every captured row even when two labels normalize to
+// the same key.
+func appendAttribute(attributes []ingest.Attribute, attribute ingest.Attribute) []ingest.Attribute {
+	key := attribute.Key
+	for suffix := 2; ; suffix++ {
+		taken := false
+		for _, existing := range attributes {
+			if existing.Key == key {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			attribute.Key = key
+			return append(attributes, attribute)
+		}
+		key = attribute.Key + "_" + strconv.Itoa(suffix)
+	}
+}
+
+func readLogo(doc *goquery.Document, base *url.URL) string {
+	raw := ""
+	if logo := doc.Find(".businesslogo[src]").First(); logo.Length() > 0 {
+		raw, _ = logo.Attr("src")
+	}
+	if strings.TrimSpace(raw) == "" {
+		raw, _ = doc.Find("meta[property='og:image']").First().Attr("content")
+	}
+	resolved, ok := resolveBreadcrumbHref(base, raw)
+	if !ok || !isHTTP(resolved.Scheme) {
+		return ""
+	}
+	return resolved.String()
+}
+
+// readLinks captures every link on the listing, classified for later use. The
+// canonical website field remains extractWebsite's job.
+func readLinks(doc *goquery.Document, base *url.URL) []map[string]string {
+	links := make([]map[string]string, 0, 8)
+	seen := make(map[string]struct{})
+	doc.Find("article a[href]").Each(func(_ int, anchor *goquery.Selection) {
+		href, _ := anchor.Attr("href")
+		href = strings.TrimSpace(href)
+		if href == "" {
+			return
+		}
+		text := publishedText(anchor.Text())
+		lower := strings.ToLower(href)
+
+		kind := ""
+		switch {
+		case strings.HasPrefix(lower, "tel:"):
+			kind = "tel"
+		case strings.HasPrefix(lower, "mailto:"):
+			kind = "mailto"
+		default:
+			resolved, ok := resolveBreadcrumbHref(base, href)
+			if !ok || !isHTTP(resolved.Scheme) {
+				return
+			}
+			href = resolved.String()
+			switch {
+			case isSameHost(resolved.Hostname()):
+				kind = "internal"
+			case isSocialHost(resolved.Hostname()):
+				kind = "social"
+			default:
+				kind = "website"
+			}
+		}
+
+		key := kind + "\x00" + href
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		links = append(links, map[string]string{"kind": kind, "href": href, "text": text})
+	})
+	return links
 }
 
 func recordFlags(rec *ingest.Record, hasJSONLD, categoryIncomplete bool) []string {

@@ -327,3 +327,68 @@ func TestDetailFlagsIncompleteCategory(t *testing.T) {
 	res := parseFixture(t, New(), detailWork(), "detail_malformed.html")
 	assert.Contains(t, res.Record.Flags, "category_incomplete")
 }
+
+func attributesByKey(attrs []ingest.Attribute) map[string]ingest.Attribute {
+	out := make(map[string]ingest.Attribute, len(attrs))
+	for _, a := range attrs {
+		out[a.Key] = a
+	}
+	return out
+}
+
+func TestDetailCapturesDescriptions(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_rich.html")
+	rec := res.Record
+
+	assert.Equal(t, "Leading HVAC supplier in Ethiopia.", rec.Descriptions.Short)
+	assert.Contains(t, rec.Descriptions.Long, "We deliver cooling and air conditioning")
+	assert.Contains(t, rec.Descriptions.LongHTML, "<h3>")
+	assert.Contains(t, rec.Descriptions.ShortHTML, "Leading HVAC")
+
+	byKey := attributesByKey(rec.Attributes)
+	assert.Equal(t, "Leading HVAC supplier in Ethiopia.", byKey["description_short"].Value)
+	html, ok := byKey["description_short"].Raw["html"].(string)
+	require.True(t, ok)
+	assert.Contains(t, html, "Leading HVAC")
+	assert.Contains(t, byKey["description_long"].Value, "We deliver cooling")
+}
+
+func TestDetailCapturesDetailsTable(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_rich.html")
+	byKey := attributesByKey(res.Record.Attributes)
+
+	assert.Equal(t, "REVAXADDIS TRADING PLC", byKey["business_name"].Value)
+	assert.Equal(t, "Private Limited Company (PLC)", byKey["business_type"].Value)
+	assert.Equal(t, "10-25", byKey["employee_range"].Value)
+	assert.Equal(t, "2010", byKey["establishment_year"].Value)
+	assert.Equal(t, "Samson Mesfin", byKey["general_manager"].Value)
+	assert.Equal(t, "Jan 21, 2026", byKey["verified_on"].Value)
+	assert.Equal(t, "+251955111117", byKey["mobile_1"].Value)
+	assert.Equal(t, "Nationwide", byKey["addisbiz.service-area"].Value,
+		"unknown labels survive under a namespaced key")
+	assert.Equal(t, "Service Area", byKey["addisbiz.service-area"].Label)
+}
+
+func TestDetailCapturesLogoAndLinks(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_rich.html")
+	byKey := attributesByKey(res.Record.Attributes)
+
+	assert.Equal(t, "https://addisbiz.com/logo.png", byKey["logo_url"].Value)
+	items, ok := byKey["links"].Raw["items"].([]map[string]string)
+	require.True(t, ok)
+	assert.Contains(t, items, map[string]string{"kind": "website", "href": "https://revax.example", "text": "Website"})
+	assert.Contains(t, items, map[string]string{"kind": "social", "href": "https://facebook.com/revax", "text": "Facebook"})
+	assert.Contains(t, items, map[string]string{"kind": "mailto", "href": "mailto:sales@revax.example", "text": "Email"})
+}
+
+func TestDetailCapturesStreetAddress(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_rich.html")
+	assert.Equal(t, "Bole Road, Tower 5", res.Record.Address.Street)
+	assert.Equal(t, "Addis Ababa", res.Record.Address.City)
+}
+
+func TestDetailWithNoDetailsTableStillSucceeds(t *testing.T) {
+	res := parseFixture(t, New(), detailWork(), "detail_entities.html")
+	require.NotNil(t, res.Record)
+	assert.NotContains(t, res.Record.Flags, "invalid")
+}
