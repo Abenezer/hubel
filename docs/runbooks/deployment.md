@@ -26,6 +26,7 @@ GitHub Actions, pushed to GHCR as immutable commit-SHA tags, and deployed by SSH
 | `hubel-crawler-addisbiz` | same server image | none | AddisBiz worker |
 | `hubel-crawler-etrade` | same server image | none | eTrade worker |
 | `hubel-crawler-reporterjobs` | same server image | none | Ethiopian Reporter Jobs worker |
+| `hubel-crawler-ethiojobs` | same server image | none | Ethiojobs worker |
 | `hubel-admin` | `ghcr.io/abenezer/hubel/admin:<sha>` | `127.0.0.1:3201` → `3001` | Admin console |
 | `hubel-web` | `ghcr.io/abenezer/hubel/web:<sha>` | `127.0.0.1:3200` → `3000` | Consumer web + BFF |
 
@@ -38,6 +39,32 @@ expected to take about 4,858 requests (1 sitemap index + 25 employer sitemaps +
 pace. After it completes, verify 4,832 detail work items were attempted and that
 a sample company shows its phones, email, website, industry, logo, and full
 description.
+
+The Ethiojobs source also starts `stopped`; migration 013 seeds its control row.
+Start it from the admin console when ready. A full pass is expected to take about
+5,739 requests (1 company sitemap + 5,738 company profiles) and roughly 96
+minutes at the shared 1 request/second pace. After it completes, measure whether
+the source earned its place:
+
+```sql
+-- created vs linked
+SELECT count(*) FILTER (WHERE action = 'created') AS created,
+       count(*) FILTER (WHERE action = 'linked')  AS linked
+FROM business_source_records WHERE source = 'ethiojobs';
+
+-- canonical rows whose email only ethiojobs could supply
+SELECT count(*) FROM businesses b
+WHERE b.contact_email IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM business_source_records r
+                  WHERE r.business_id = b.id
+                    AND r.source IN ('owner','manual','reporterjobs'));
+
+-- industries with no canonical sector (expected zero after migration 013)
+SELECT DISTINCT category_slug
+FROM business_categories
+WHERE source = 'ethiojobs' AND sector_id IS NULL
+ORDER BY 1;
+```
 
 The Compose project is named `hubel` and the volume keys are `hubel-postgres-data`
 and `hubel-typesense-data`, so Docker creates:
@@ -273,7 +300,7 @@ A dispatch from any other branch does not deploy: the deploy job requires
    - logs in to GHCR with the run's ephemeral `GITHUB_TOKEN`;
    - pulls and runs `docker compose -f docker-compose.prod.yml up -d --remove-orphans --no-build`;
    - waits up to 60 seconds for `http://127.0.0.1:3202/api/v1/health`;
-   - asserts all eight `hubel-*` services are running;
+   - asserts all nine `hubel-*` services are running;
    - checks `http://127.0.0.1:3200/` and `http://127.0.0.1:3201/`;
    - runs `docker logout ghcr.io`.
 
@@ -356,7 +383,7 @@ Expect a `3xx` to the TruAuth sign-in URL, not a `200`. Then sign in with an
 account that has the `admin` role and confirm the console loads. Complete §9
 before trusting the subdomain.
 
-### All eight services
+### All nine services
 
 ```bash
 cd /opt/hubel
@@ -366,7 +393,7 @@ docker compose -f /opt/hubel/docker-compose.prod.yml ps
 docker compose -f /opt/hubel/docker-compose.prod.yml ps --services --status running
 ```
 
-The running list must contain all eight names:
+The running list must contain all nine names:
 
 ```
 hubel-postgres
@@ -375,6 +402,7 @@ hubel-api
 hubel-crawler-addisbiz
 hubel-crawler-etrade
 hubel-crawler-reporterjobs
+hubel-crawler-ethiojobs
 hubel-admin
 hubel-web
 ```
@@ -527,6 +555,7 @@ docker compose -f /opt/hubel/docker-compose.prod.yml ps
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-addisbiz
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-etrade
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-reporterjobs
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-ethiojobs
 ```
 
 Check, in order:
@@ -593,6 +622,7 @@ docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-api
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-addisbiz
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-etrade
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-reporterjobs
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-ethiojobs
 ```
 
 Inspect the applied migration versions:
@@ -679,7 +709,7 @@ Read the failed job before changing the server. Common causes:
 
 - `server`, `admin`, or `web` failed; the deploy never ran;
 - the deploy's API health loop expired;
-- one of the eight `hubel-*` services was not in `running` state;
+- one of the nine `hubel-*` services was not in `running` state;
 - `http://127.0.0.1:3200/` or `http://127.0.0.1:3201/` did not respond.
 
 The failed deploy leaves the new containers in place for inspection. Redeploy the
@@ -719,11 +749,11 @@ Restoring overwrites data. Stop writers first, restore, then start them:
 export DUMP=...  # path from the backup step, e.g. /opt/hubel/backups/hubel-2026-11-26.dump
 
 docker compose -f /opt/hubel/docker-compose.prod.yml \
-  stop hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs
+  stop hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs hubel-crawler-ethiojobs
 cat "$DUMP" | docker compose -f /opt/hubel/docker-compose.prod.yml exec -T hubel-postgres \
   pg_restore -U hubel -d hubel --clean --if-exists
 docker compose -f /opt/hubel/docker-compose.prod.yml \
-  start hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs
+  start hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs hubel-crawler-ethiojobs
 ```
 
 ### Typesense rebuild

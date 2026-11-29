@@ -235,7 +235,8 @@ jobs:
 
             running="$(docker compose -f docker-compose.prod.yml ps --services --status running)"
             for service in hubel-postgres hubel-typesense hubel-api hubel-admin hubel-web \
-                           hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs; do
+                           hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs \
+                           hubel-crawler-ethiojobs; do
               echo "$running" | grep -qx "$service" || {
                 echo "service not running: $service" >&2
                 docker compose -f docker-compose.prod.yml ps >&2

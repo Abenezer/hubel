@@ -107,6 +107,21 @@ services:
     restart: unless-stopped
     networks: [truwrk]
 
+  hubel-crawler-ethiojobs:
+    image: *server-image
+    entrypoint: ["/crawler"]
+    command: ["serve", "--source", "ethiojobs"]
+    environment:
+      <<: *crawler-env
+      ETHIOJOBS_DAILY_REQUEST_BUDGET: ${ETHIOJOBS_DAILY_REQUEST_BUDGET:-10000}
+    depends_on:
+      hubel-postgres:
+        condition: service_healthy
+      hubel-typesense:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [truwrk]
+
   hubel-admin:
     image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/admin:${IMAGE_TAG:-latest}
     platform: linux/amd64
