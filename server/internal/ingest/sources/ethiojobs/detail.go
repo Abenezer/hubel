@@ -4,26 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 
 	"hubel/server/internal/ingest"
-	"hubel/server/internal/ingest/identity"
 )
 
 // logoBase is the CDN that serves bare logo paths published by the profile
 // payload.
 const logoBase = "https://pub-f30882b481294faa997a4d11ff77ce65.r2.dev/"
-
-// portalPhones are the job portal's own switchboard numbers. They appear in
-// page chrome and must never become a company's phone.
-var portalPhones = map[string]bool{
-	"0116198020":    true,
-	"251116198020":  true,
-	"+251116198020": true,
-}
 
 // nextDataScript is the id Next.js gives its hydration payload.
 const nextDataScript = "script#__NEXT_DATA__"
@@ -135,6 +125,13 @@ func fillFromPayload(rec *ingest.Record, company map[string]any) {
 	rec.Website = normalizeWebsite(stringField(company, "website"))
 
 	industry, parent := industryOf(company)
+	if category, ok := categoryFor(industry, parent); ok {
+		rec.Categories = []ingest.Category{category}
+		rec.Sector = category.SectorLabel
+		rec.SectorSlug = category.SectorSlug
+		rec.Category = category.CategoryLabel
+		rec.CategorySlug = category.CategorySlug
+	}
 	rec.Emails = collectEmails(company, stringField(company, "description"))
 	rec.Phones = normalizePhones(phoneFields(company))
 	rec.Descriptions.Long, rec.Descriptions.LongHTML = readDescription(stringField(company, "description"))
@@ -175,6 +172,14 @@ func fillFromHTML(rec *ingest.Record, doc *goquery.Document) {
 	rec.Descriptions.Long = collapseWhitespace(description.Text())
 	if html, err := description.Html(); err == nil {
 		rec.Descriptions.LongHTML = strings.TrimSpace(html)
+	}
+
+	if category, ok := categoryFor(industry, ""); ok {
+		rec.Categories = []ingest.Category{category}
+		rec.Sector = category.SectorLabel
+		rec.SectorSlug = category.SectorSlug
+		rec.Category = category.CategoryLabel
+		rec.CategorySlug = category.CategorySlug
 	}
 
 	rec.Attributes = []ingest.Attribute{
@@ -476,6 +481,8 @@ func captureFlags(rec *ingest.Record, industry, logo string) []string {
 	}
 	if strings.TrimSpace(industry) == "" {
 		flags = append(flags, "industry_missing")
+	} else if len(rec.Categories) == 0 {
+		flags = append(flags, "industry_unmapped")
 	}
 	if logo == "" || strings.Contains(strings.ToLower(logo), "company_detail") {
 		flags = append(flags, "placeholder_logo")
@@ -516,68 +523,4 @@ func phoneStrings(phones []ingest.Phone) []string {
 
 func collapseWhitespace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-// normalizeEmail returns a bare address and rejects display-name forms,
-// malformed values, placeholders, and the portal's own domain.
-func normalizeEmail(raw string) (string, bool) {
-	email, ok := ingest.NormalizeEmail(raw)
-	if !ok || ingest.IsPlaceholderEmail(email) {
-		return "", false
-	}
-	at := strings.LastIndex(email, "@")
-	domain := strings.ToLower(email[at+1:])
-	if domain == "ethiojobs.net" || strings.HasSuffix(domain, ".ethiojobs.net") {
-		return "", false
-	}
-	return email, true
-}
-
-// normalizePhones converts published numbers to display form, drops the
-// portal's own numbers, and removes duplicates by national number.
-func normalizePhones(values []string) []ingest.Phone {
-	out := make([]ingest.Phone, 0, len(values))
-	seen := make(map[string]bool, len(values))
-	for _, raw := range values {
-		raw = strings.TrimSpace(raw)
-		if raw == "" || portalPhones[raw] {
-			continue
-		}
-		e164, last9 := identity.NormalizePhone(raw)
-		if last9 == "" || seen[last9] {
-			continue
-		}
-		seen[last9] = true
-		number := raw
-		if e164 != "" && !strings.HasPrefix(raw, "+") {
-			number = e164
-		}
-		out = append(out, ingest.Phone{Kind: "office", Number: number})
-	}
-	return out
-}
-
-// normalizeWebsite accepts only absolute web addresses we can trust.
-func normalizeWebsite(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	lower := strings.ToLower(raw)
-	hasScheme := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
-	if !hasScheme {
-		if !strings.Contains(raw, ".") || strings.ContainsAny(raw, " \t") {
-			return ""
-		}
-		raw = "https://" + raw
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" {
-		return ""
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "ethiojobs.net" || strings.HasSuffix(host, ".ethiojobs.net") {
-		return ""
-	}
-	return raw
 }
