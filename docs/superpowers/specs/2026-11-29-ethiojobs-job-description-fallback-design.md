@@ -58,6 +58,17 @@ is real activity and should refresh the row. Job counters, `job_view_count`,
 `applications_count`, `active_jobs` arrays, and encrypted ids stay out, so a
 view-count change still produces no write.
 
+## Known limitation
+
+The payload only carries **active** jobs. When the newest ad expires, both the
+fallback description and `last_job_posted_at` regress to the next-oldest active
+ad — the description can change to an older ad, and the activity date can move
+backwards. A new posting restores both. Making the date monotonic needs
+publisher-side state (keep the greater attribute value) or expired-job data the
+payload does not publish; that is a separate change. Accepted here because the
+source's value is company coverage, and any record is better than an empty
+profile.
+
 ## What is left to the builder
 
 - Exact selection helper name and the date format used in the attribute.

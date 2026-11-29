@@ -290,7 +290,7 @@ func TestDescriptionFallsBackToLatestJob(t *testing.T) {
 	require.NoError(t, err)
 	rec := res.Record
 
-	assert.Contains(t, rec.Descriptions.Long, "pioneer in the Ethiopian energy sector")
+	assert.Contains(t, rec.Descriptions.Long, "Role: Gas filling operator")
 	assert.Contains(t, rec.Descriptions.LongHTML, "<p>")
 	assert.True(t, hasFlag(t, rec, "description_from_job"))
 	assert.False(t, hasFlag(t, rec, "missing_description"))
@@ -323,4 +323,23 @@ func TestJobSelectionToleratesBadDates(t *testing.T) {
 	assert.Equal(t, "job", attributeValue(t, res.Record, "description_source"))
 	assert.Equal(t, "Good date", attributeValue(t, res.Record, "job_title"))
 	assert.Equal(t, "2026-01-02T03:04:05Z", attributeValue(t, res.Record, "last_job_posted_at"))
+	assert.Contains(t, res.Record.Descriptions.Long, "good date text")
+}
+
+func TestFallbackPayloadIsStableAcrossCounters(t *testing.T) {
+	body, err := os.ReadFile("testdata/company_no_description.html")
+	require.NoError(t, err)
+	first, err := New().Parse(detailItem("ghion-gas-plc"), body)
+	require.NoError(t, err)
+	firstJSON, err := json.Marshal(first.Record)
+	require.NoError(t, err)
+
+	changed := replaceOnce(string(body), `"job_view_count":1504`, `"job_view_count":999999`)
+	changed = replaceOnce(changed, `"active_jobs_count":7`, `"active_jobs_count":70`)
+	second, err := New().Parse(detailItem("ghion-gas-plc"), []byte(changed))
+	require.NoError(t, err)
+	secondJSON, err := json.Marshal(second.Record)
+	require.NoError(t, err)
+
+	assert.Equal(t, string(firstJSON), string(secondJSON))
 }

@@ -217,9 +217,8 @@ func latestJob(jobs []map[string]any) (map[string]any, bool) {
 	var latest map[string]any
 	var latestAt time.Time
 	for _, job := range jobs {
-		at := jobDate(job)
-		if latest == nil || at.After(latestAt) {
-			latest, latestAt = job, at
+		if jobNewer(job, jobDate(job), latest, latestAt) {
+			latest, latestAt = job, jobDate(job)
 		}
 	}
 	return latest, latest != nil
@@ -233,12 +232,26 @@ func newestJobWithDescription(jobs []map[string]any) (map[string]any, bool) {
 		if strings.TrimSpace(stringField(job, "description")) == "" {
 			continue
 		}
-		at := jobDate(job)
-		if chosen == nil || at.After(chosenAt) {
-			chosen, chosenAt = job, at
+		if jobNewer(job, jobDate(job), chosen, chosenAt) {
+			chosen, chosenAt = job, jobDate(job)
 		}
 	}
 	return chosen, chosen != nil
+}
+
+// jobNewer reports whether candidate should replace current. Ties are broken by
+// slug so a payload whose order is not guaranteed still yields one record.
+func jobNewer(candidate map[string]any, candidateAt time.Time, current map[string]any, currentAt time.Time) bool {
+	if current == nil {
+		return true
+	}
+	if candidateAt.After(currentAt) {
+		return true
+	}
+	if candidateAt.Equal(currentAt) {
+		return stringField(candidate, "slug") < stringField(current, "slug")
+	}
+	return false
 }
 
 // jobDate parses a published timestamp. Missing or malformed values are zero.
