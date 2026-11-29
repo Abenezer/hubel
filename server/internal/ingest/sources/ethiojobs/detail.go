@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 
@@ -139,6 +140,17 @@ func fillFromPayload(rec *ingest.Record, company map[string]any) {
 	rec.Phones = normalizePhones(phoneFields(company))
 	rec.Descriptions.Long, rec.Descriptions.LongHTML = readDescription(stringField(company, "description"))
 
+	// A profile without a description often still publishes job ads in the same
+	// payload. Use the newest ad verbatim, tagged so consumers know its source.
+	jobs := activeJobs(company)
+	var chosenJob map[string]any
+	if strings.TrimSpace(rec.Descriptions.Long) == "" {
+		if job, ok := newestJobWithDescription(jobs); ok {
+			rec.Descriptions.Long, rec.Descriptions.LongHTML = readDescription(stringField(job, "description"))
+			chosenJob = job
+		}
+	}
+
 	rec.Attributes = []ingest.Attribute{
 		{Key: "business_name", Label: "Business name", Value: rec.Name},
 	}
@@ -162,6 +174,93 @@ func fillFromPayload(rec *ingest.Record, company map[string]any) {
 			Key: "tin", Label: "TIN", Value: tin,
 		})
 	}
+	rec.Attributes = append(rec.Attributes, jobAttributes(jobs, chosenJob)...)
+}
+
+// jobAttributes records where the description came from and the company's most
+// recent hiring activity. Empty values are skipped so the record stays stable.
+func jobAttributes(jobs []map[string]any, chosen map[string]any) []ingest.Attribute {
+	attributes := make([]ingest.Attribute, 0, 6)
+	add := func(key, label, value string) {
+		if value != "" {
+			attributes = append(attributes, ingest.Attribute{Key: key, Label: label, Value: value})
+		}
+	}
+	if chosen != nil {
+		add("description_source", "Description source", "job")
+		add("job_title", "Job title", stringField(chosen, "title"))
+		add("job_slug", "Job slug", stringField(chosen, "slug"))
+		add("job_published_at", "Job published at", jobTimestamp(chosen))
+	}
+	if latest, ok := latestJob(jobs); ok {
+		add("last_job_posted_at", "Last job posted at", jobTimestamp(latest))
+		add("latest_job_title", "Latest job title", stringField(latest, "title"))
+	}
+	return attributes
+}
+
+// activeJobs returns the payload's active job objects.
+func activeJobs(company map[string]any) []map[string]any {
+	list, _ := company["active_jobs"].([]any)
+	jobs := make([]map[string]any, 0, len(list))
+	for _, entry := range list {
+		if job, ok := entry.(map[string]any); ok {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
+}
+
+// latestJob returns the job with the newest publish date. Jobs without a
+// parseable date sort last; ties keep the first.
+func latestJob(jobs []map[string]any) (map[string]any, bool) {
+	var latest map[string]any
+	var latestAt time.Time
+	for _, job := range jobs {
+		at := jobDate(job)
+		if latest == nil || at.After(latestAt) {
+			latest, latestAt = job, at
+		}
+	}
+	return latest, latest != nil
+}
+
+// newestJobWithDescription returns the newest job that actually carries text.
+func newestJobWithDescription(jobs []map[string]any) (map[string]any, bool) {
+	var chosen map[string]any
+	var chosenAt time.Time
+	for _, job := range jobs {
+		if strings.TrimSpace(stringField(job, "description")) == "" {
+			continue
+		}
+		at := jobDate(job)
+		if chosen == nil || at.After(chosenAt) {
+			chosen, chosenAt = job, at
+		}
+	}
+	return chosen, chosen != nil
+}
+
+// jobDate parses a published timestamp. Missing or malformed values are zero.
+func jobDate(job map[string]any) time.Time {
+	raw := stringField(job, "date_published")
+	if raw == "" {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
+// jobTimestamp renders a job date as RFC 3339, or "" when unknown.
+func jobTimestamp(job map[string]any) string {
+	at := jobDate(job)
+	if at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 // fillFromHTML maps the rendered page when the payload is unavailable. It is
@@ -299,12 +398,18 @@ func buildRaw(rec *ingest.Record) map[string]any {
 	for _, phone := range rec.Phones {
 		numbers = append(numbers, phone.Number)
 	}
-	return map[string]any{
+	raw := map[string]any{
 		"business_name": rec.Name,
 		"website":       rec.Website,
 		"emails":        rec.Emails,
 		"phones":        numbers,
 	}
+	for _, key := range []string{"description_source", "last_job_posted_at"} {
+		if attr := attributeOf(rec, key); attr != nil && attr.Value != "" {
+			raw[key] = attr.Value
+		}
+	}
+	return raw
 }
 
 // industryLabel returns the published industry name, if any.
@@ -544,8 +649,14 @@ func profileID(rec *ingest.Record, company map[string]any) string {
 // flag, never an error.
 func captureFlags(rec *ingest.Record, industry, logo string) []string {
 	flags := make([]string, 0, 3)
+	descriptionSource := ""
+	if attr := attributeOf(rec, "description_source"); attr != nil {
+		descriptionSource = attr.Value
+	}
 	if strings.TrimSpace(rec.Descriptions.Long) == "" {
 		flags = append(flags, "missing_description")
+	} else if descriptionSource == "job" {
+		flags = append(flags, "description_from_job")
 	}
 	if strings.TrimSpace(industry) == "" {
 		flags = append(flags, "industry_missing")

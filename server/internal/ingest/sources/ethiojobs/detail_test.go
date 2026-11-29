@@ -240,6 +240,8 @@ func TestFlagsForEmptyProfile(t *testing.T) {
 	assert.True(t, hasFlag(t, rec, "missing_description"))
 	assert.True(t, hasFlag(t, rec, "industry_missing"))
 	assert.Empty(t, rec.Categories)
+	assert.Nil(t, attributeByKey(rec, "last_job_posted_at"))
+	assert.False(t, hasFlag(t, rec, "description_from_job"))
 }
 
 func TestWebsiteFallsBackToSocialCompanyURL(t *testing.T) {
@@ -279,4 +281,46 @@ func TestPayloadInsideArrayIsStillFound(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Array Co", res.Record.Name)
 	assert.Equal(t, []string{"jobs@array.example"}, res.Record.Emails)
+}
+
+func TestDescriptionFallsBackToLatestJob(t *testing.T) {
+	body, err := os.ReadFile("testdata/company_no_description.html")
+	require.NoError(t, err)
+	res, err := New().Parse(detailItem("ghion-gas-plc"), body)
+	require.NoError(t, err)
+	rec := res.Record
+
+	assert.Contains(t, rec.Descriptions.Long, "pioneer in the Ethiopian energy sector")
+	assert.Contains(t, rec.Descriptions.LongHTML, "<p>")
+	assert.True(t, hasFlag(t, rec, "description_from_job"))
+	assert.False(t, hasFlag(t, rec, "missing_description"))
+
+	assert.Equal(t, "job", attributeValue(t, rec, "description_source"))
+	assert.Equal(t, "Gas filling operator", attributeValue(t, rec, "job_title"))
+	assert.Equal(t, "aMjG7MSmkz-gas-filling-operator", attributeValue(t, rec, "job_slug"))
+	assert.Equal(t, "2026-11-08T01:31:18Z", attributeValue(t, rec, "job_published_at"))
+	assert.Equal(t, "2026-11-08T01:31:18Z", attributeValue(t, rec, "last_job_posted_at"))
+	assert.Equal(t, "Gas filling operator", attributeValue(t, rec, "latest_job_title"))
+}
+
+func TestCompanyDescriptionWinsOverJob(t *testing.T) {
+	rec := parseFixture(t) // RTI: has a description and one job
+	assert.Contains(t, rec.Descriptions.Long, "research institutes")
+	assert.Nil(t, attributeByKey(rec, "description_source"))
+	assert.False(t, hasFlag(t, rec, "description_from_job"))
+	assert.Equal(t, "2026-11-26T13:52:10Z", attributeValue(t, rec, "last_job_posted_at"))
+}
+
+func TestJobSelectionToleratesBadDates(t *testing.T) {
+	body := withCompanyField(t, "description", `""`)
+	body = withCompanyFieldOn(t, string(body), "active_jobs", `[
+		{"title":"No date","description":"<p>no date text</p>","date_published":null},
+		{"title":"Bad date","description":"<p>bad date text</p>","date_published":"not-a-date"},
+		{"title":"Good date","description":"<p>good date text</p>","date_published":"2026-01-02T03:04:05.000000Z"}
+	]`)
+	res, err := New().Parse(detailItem("bad-dates"), body)
+	require.NoError(t, err)
+	assert.Equal(t, "job", attributeValue(t, res.Record, "description_source"))
+	assert.Equal(t, "Good date", attributeValue(t, res.Record, "job_title"))
+	assert.Equal(t, "2026-01-02T03:04:05Z", attributeValue(t, res.Record, "last_job_posted_at"))
 }
