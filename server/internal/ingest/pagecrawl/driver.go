@@ -52,6 +52,8 @@ type Options struct {
 	MaxDetails  int
 	MaxRequests int
 	Now         func() time.Time
+	// Out receives dry-run record JSON. Nil writes to os.Stdout.
+	Out io.Writer
 	// Sleep waits for d or the context, whichever comes first. Tests inject it
 	// to avoid real backoff delays; nil uses a context-aware timer.
 	Sleep func(context.Context, time.Duration) error
@@ -82,7 +84,7 @@ type Store interface {
 // dependencies; this package never fetches a browser, parses HTML itself, or
 // knows a source's URL shape.
 func New(ps ingest.PageSource, st Store, opts Options) ingest.Source {
-	return newDriver(ps, st, opts, os.Stdout)
+	return newDriver(ps, st, opts, opts.Out)
 }
 
 type driver struct {
