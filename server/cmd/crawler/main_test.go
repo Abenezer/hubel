@@ -498,3 +498,26 @@ func TestReindexHonoursLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, searcher.indexed, 2)
 }
+
+func TestLoadConfigRequiresContactURLForReporterjobs(t *testing.T) {
+	cfg := testConfig()
+	cfg.CrawlerContactURL = ""
+	deps, capture := testCLIDeps(t, cfg, &cliRuntime{})
+
+	err := run([]string{"run", "--source", "reporterjobs"}, deps)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CRAWLER_CONTACT_URL")
+	assert.ErrorIs(t, err, errUsage)
+	assert.Equal(t, 0, capture.calls)
+}
+
+func TestDryRunRuntimeIncludesReporterjobs(t *testing.T) {
+	cfg := testConfig()
+	cfg.ReporterJobsDailyRequestBudget = 1234
+	rt, err := newRuntime(context.Background(), cfg, nil,
+		pagecrawl.Options{DryRun: true}, dryRunNeeds)
+	require.NoError(t, err)
+	require.NotNil(t, rt.Sources["reporterjobs"])
+	assert.Equal(t, int64(1234), rt.Budgets["reporterjobs"])
+}

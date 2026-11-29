@@ -17,6 +17,7 @@ import (
 
 	"hubel/server/internal/config"
 	"hubel/server/internal/database"
+	"hubel/server/internal/ingest/pagecrawl"
 )
 
 func TestDisabledSourceStillAllowsStatusButNotRun(t *testing.T) {
@@ -109,4 +110,50 @@ func TestDisabledSourceStillAllowsStatusButNotRun(t *testing.T) {
 	err = run([]string{"run", "--source", "addisbiz"}, deps)
 	require.Error(t, err, "run must still refuse a disabled source")
 	assert.Contains(t, err.Error(), "disabled")
+}
+
+func TestRuntimeIncludesReporterjobs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping crawler CLI integration test in short mode")
+	}
+
+	ctx := context.Background()
+	container, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_crawler_reporterjobs_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = container.Terminate(context.Background())
+	})
+
+	connStr, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+
+	pool, err := database.NewDatabase(connStr, database.Config{
+		MaxOpenConns:    5,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: time.Minute,
+	})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, database.RunMigrations(pool))
+
+	cfg := testConfig()
+	cfg.DatabaseURL = connStr
+	cfg.ReporterJobsDailyRequestBudget = 4321
+
+	rt, err := newRuntime(ctx, cfg, pool, pagecrawl.Options{}, serveNeeds)
+	require.NoError(t, err)
+	require.NotNil(t, rt.Sources["reporterjobs"])
+	require.NotNil(t, rt.DepsBySource["reporterjobs"].Publish)
+	assert.Equal(t, "reporterjobs", rt.DepsBySource["reporterjobs"].Config.Source)
+	assert.Equal(t, int64(4321), rt.Budgets["reporterjobs"])
 }

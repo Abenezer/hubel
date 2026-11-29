@@ -30,6 +30,7 @@ import (
 	"hubel/server/internal/ingest/publish"
 	"hubel/server/internal/ingest/sources/addisbiz"
 	"hubel/server/internal/ingest/sources/etrade"
+	"hubel/server/internal/ingest/sources/reporterjobs"
 	ingeststore "hubel/server/internal/ingest/store"
 )
 
@@ -272,8 +273,9 @@ func newRuntime(
 ) (*cliRuntime, error) {
 	rt := &cliRuntime{
 		Budgets: map[string]int64{
-			"addisbiz": cfg.CrawlerDailyRequestBudget,
-			"etrade":   cfg.EtradeDailyRequestBudget,
+			"addisbiz":     cfg.CrawlerDailyRequestBudget,
+			"etrade":       cfg.EtradeDailyRequestBudget,
+			"reporterjobs": cfg.ReporterJobsDailyRequestBudget,
 		},
 	}
 	logger := zerolog.New(os.Stderr).With().Timestamp().Logger()
@@ -377,7 +379,8 @@ func newRuntime(
 	if needs.has(needSources) {
 		// A dry-run source has no store; its driver path writes nothing.
 		rt.Sources = map[string]ingest.Source{
-			"addisbiz": pagecrawl.New(addisbiz.New(), store, opts),
+			"addisbiz":     pagecrawl.New(addisbiz.New(), store, opts),
+			"reporterjobs": pagecrawl.New(reporterjobs.New(), store, opts),
 		}
 	}
 
@@ -461,6 +464,56 @@ func newRuntime(
 			rt.Survey = func(ctx context.Context, args json.RawMessage) (string, error) {
 				return runSurveyCommand(ctx, cfg, etradePortal, etradeStore, args)
 			}
+		}
+
+		var reporterPublisher ingest.Publisher
+		if needs.has(needPublisher) {
+			p, err := publish.New(ctx, pool, publish.Config{
+				Source:           "reporterjobs",
+				Directory:        true,
+				RefreshOwnFields: true,
+				AutoLink:         cfg.MatchAutoLink,
+				Review:           cfg.MatchReview,
+				RejectMemoryDays: cfg.MatchRejectMemoryDays,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("build reporterjobs publisher: %w", err)
+			}
+			reporterPublisher = p
+		}
+
+		var reporterIndexer ingest.Indexer
+		if needs.has(needIndexer) {
+			reporterIndexer = &Indexer{
+				Source:   "reporterjobs",
+				Repo:     repo,
+				Searcher: searcher,
+				Store:    store,
+			}
+		}
+
+		rt.DepsBySource["reporterjobs"] = ingest.Deps{
+			Fetch:   fetcher,
+			Publish: reporterPublisher,
+			Store:   store,
+			Indexer: reporterIndexer,
+			Log:     logger,
+			Config: ingest.Config{
+				Source:                "reporterjobs",
+				ContactURL:            cfg.CrawlerContactURL,
+				MinInterval:           cfg.CrawlerMinInterval,
+				MaxConcurrency:        cfg.CrawlerMaxConcurrency,
+				HTTPTimeout:           cfg.CrawlerHTTPTimeout,
+				MaxAttempts:           cfg.CrawlerMaxAttempts,
+				LeaseTimeout:          cfg.CrawlerLeaseTimeout,
+				MaxDepth:              cfg.CrawlerMaxDepth,
+				DailyRequestBudget:    cfg.ReporterJobsDailyRequestBudget,
+				Enabled:               cfg.CrawlerEnabled,
+				SearchEnabled:         cfg.CrawlerSearchEnabled,
+				MatchAutoLink:         cfg.MatchAutoLink,
+				MatchReview:           cfg.MatchReview,
+				MatchRejectMemoryDays: cfg.MatchRejectMemoryDays,
+			},
 		}
 	}
 	return rt, nil
@@ -782,8 +835,8 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	if *source == "addisbiz" && strings.TrimSpace(cfg.CrawlerContactURL) == "" {
-		return usagef("run: CRAWLER_CONTACT_URL is required for addisbiz")
+	if (*source == "addisbiz" || *source == "reporterjobs") && strings.TrimSpace(cfg.CrawlerContactURL) == "" {
+		return usagef("run: CRAWLER_CONTACT_URL is required for %s", *source)
 	}
 
 	opts := pagecrawl.Options{

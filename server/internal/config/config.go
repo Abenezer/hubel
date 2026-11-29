@@ -68,6 +68,10 @@ type Config struct {
 	EtradeFailureBackoff         time.Duration `env:"ETRADE_FAILURE_BACKOFF" envDefault:"15m"`
 	EtradeMaxRangeWidth          int64         `env:"ETRADE_MAX_RANGE_WIDTH" envDefault:"1000000"`
 
+	// Ethiopian Reporter Jobs source. The shared crawler defaults still apply;
+	// this is the per-source daily request cap.
+	ReporterJobsDailyRequestBudget int64 `env:"REPORTERJOBS_DAILY_REQUEST_BUDGET" envDefault:"10000"`
+
 	// TIN lookup and recheck policy (design §13/§14)
 	LookupWait         time.Duration `env:"LOOKUP_WAIT" envDefault:"3s"`
 	RecheckFetchedDays int           `env:"RECHECK_FETCHED_DAYS" envDefault:"90"`
