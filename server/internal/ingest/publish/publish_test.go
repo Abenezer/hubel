@@ -107,6 +107,7 @@ func setupPublisher(t *testing.T, source string) *Publisher {
 
 	p, err := New(ctx, testPool, Config{
 		Source:           source,
+		Directory:        source == "addisbiz" || source == "reporterjobs",
 		AutoLink:         0.90,
 		Review:           0.70,
 		RejectMemoryDays: 90,

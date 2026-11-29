@@ -30,6 +30,10 @@ type Config struct {
 	AutoLink         float64
 	Review           float64
 	RejectMemoryDays int
+	// Directory marks a source whose published name is a display/trade name and
+	// whose skeleton row carries directory defaults. It is true for AddisBiz and
+	// reporterjobs, false for eTrade.
+	Directory bool
 	// RefreshOwnFields lets a source replace a value it previously owned even
 	// when no stronger source disagrees. The government registry uses it for
 	// mutable legal fields; directory display names keep the review rule.
@@ -328,7 +332,7 @@ func (p *Publisher) createBusiness(ctx context.Context, q *database.Queries, tx 
 	if err != nil {
 		return ingest.PublishResult{}, err
 	}
-	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, state.QualityFlags, p.cfg.Source == "addisbiz"); err != nil {
+	if err := p.store.writeSeedProvenance(ctx, tx, businessID, recordID, p.cfg.Source, state.QualityFlags, p.cfg.Directory); err != nil {
 		return ingest.PublishResult{}, err
 	}
 
@@ -765,7 +769,7 @@ func (p *Publisher) qualityFlags(rec *ingest.Record) []byte {
 			flags[flag] = true
 		}
 	}
-	if p.cfg.Source == "addisbiz" {
+	if p.cfg.Directory {
 		flags["unverified_directory"] = true
 		flags["missing_tin"] = true
 	}

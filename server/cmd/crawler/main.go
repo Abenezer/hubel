@@ -294,6 +294,7 @@ func newRuntime(
 	if needs.has(needPublisher) {
 		p, err := publish.New(ctx, pool, publish.Config{
 			Source:           "addisbiz",
+			Directory:        true,
 			AutoLink:         cfg.MatchAutoLink,
 			Review:           cfg.MatchReview,
 			RejectMemoryDays: cfg.MatchRejectMemoryDays,

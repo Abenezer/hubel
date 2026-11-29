@@ -25,6 +25,7 @@ func newTestPublisher(t *testing.T, source string, cfg Config) *Publisher {
 	require.NotNil(t, testPool, "postgres test container was not started")
 
 	cfg.Source = source
+	cfg.Directory = source == "addisbiz" || source == "reporterjobs"
 	p, err := New(context.Background(), testPool, cfg)
 	require.NoError(t, err)
 	return p
@@ -46,6 +47,7 @@ func setupPublisherConfig(t *testing.T, source string, cfg Config) *Publisher {
 	require.NoError(t, err)
 
 	cfg.Source = source
+	cfg.Directory = source == "addisbiz" || source == "reporterjobs"
 	p, err := New(ctx, testPool, cfg)
 	require.NoError(t, err)
 	return p
@@ -104,6 +106,55 @@ func jsonText(t *testing.T, raw []byte) string {
 	var value string
 	require.NoError(t, json.Unmarshal(raw, &value))
 	return value
+}
+
+func jsonFlag(t *testing.T, sql string, id uuid.UUID, name string) bool {
+	t.Helper()
+	var raw []byte
+	require.NoError(t, testPool.QueryRow(context.Background(), sql, id).Scan(&raw))
+	var flags map[string]any
+	require.NoError(t, json.Unmarshal(raw, &flags))
+	present, _ := flags[name].(bool)
+	return present
+}
+
+func TestReporterjobsIsDirectory(t *testing.T) {
+	p := setupPublisher(t, "reporterjobs")
+	rec := directoryRecord("rj-1", "REPORTER CO")
+	rec.Address = ingest.Address{City: "Addis Ababa", Country: "Ethiopia"}
+
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+
+	b := mustBusiness(t, res.BusinessID)
+	assert.Equal(t, "reporterjobs", b.DataSource)
+	assert.Equal(t, "other", b.BusinessType)
+	assert.Equal(t, "unknown", b.OperationalStatus)
+	assert.Equal(t, "reporterjobs", scalarString(t, `
+		SELECT source FROM business_field_provenance
+		WHERE business_id = $1 AND field = 'data_source'`, res.BusinessID))
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "unverified_directory"))
+}
+
+func TestManualBusinessLinkedByReporterjobsStaysVerified(t *testing.T) {
+	pManual := setupPublisher(t, "manual")
+	manual := directoryRecord("manual-1", "MANUAL CO")
+	manual.Phones = []ingest.Phone{{Kind: "mobile", Number: "+251911234567"}}
+	manual.Website = "https://manual.example"
+	first := publishRecord(t, pManual, manual)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-1", "MANUAL CO")
+	reporter.Phones = manual.Phones
+	reporter.Website = manual.Website
+	res := publishRecord(t, pReporter, reporter)
+	require.True(t, res.Linked)
+
+	assert.Equal(t, false, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		first.BusinessID, "unverified_directory"),
+		"a manual-origin business linked by reporterjobs is not a directory-origin business")
 }
 
 func TestEtradeRecordUpgradesDirectoryRow(t *testing.T) {

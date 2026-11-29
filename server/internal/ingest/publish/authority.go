@@ -197,7 +197,7 @@ func (p *Publisher) fieldCandidates(rec *ingest.Record) []fieldCandidate {
 		out = append(out, fieldCandidate{field: "website", value: website, assign: "website = $2"})
 	}
 
-	if p.cfg.Source == "addisbiz" {
+	if p.cfg.Directory {
 		// Design §10.8: the published name is a display name, never a legal
 		// claim, and directory data sets no TIN, legal form, or date.
 		out = append(out, fieldCandidate{
@@ -445,7 +445,7 @@ func (p *Publisher) refreshQualityFlags(ctx context.Context, tx pgx.Tx, business
 	setQualityFlag(flags, "missing_phone", phones == 0)
 	setQualityFlag(flags, "missing_address", strings.TrimSpace(state.Address) == "")
 	setQualityFlag(flags, "missing_website", strings.TrimSpace(state.Website) == "")
-	setQualityFlag(flags, "unverified_directory", state.DataSource == "addisbiz" && !hasEtrade)
+	setQualityFlag(flags, "unverified_directory", isDirectoryDataSource(state.DataSource) && !hasEtrade)
 
 	payload, err := json.Marshal(flags)
 	if err != nil {
@@ -466,6 +466,13 @@ func setQualityFlag(flags map[string]any, name string, present bool) {
 		return
 	}
 	delete(flags, name)
+}
+
+// isDirectoryDataSource reports whether a business's origin is a directory row
+// rather than an owner, manual, or government record. Such rows are unverified
+// until eTrade links them.
+func isDirectoryDataSource(source string) bool {
+	return source == "addisbiz" || source == "reporterjobs"
 }
 
 func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, candidateValue, candidateSource string, candidateRecord pgtype.Int8, chosenValue, chosenSource, rule string) error {
