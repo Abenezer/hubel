@@ -2,7 +2,9 @@ package ethiojobs
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -185,4 +187,52 @@ func TestTinStaysAnAttribute(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, res.Record.TIN, "a directory TIN is never canonical")
 	assert.Equal(t, "0001796424", attributeValue(t, res.Record, "tin"))
+}
+
+func TestParseDetailFallsBackToRenderedHTML(t *testing.T) {
+	body, err := os.ReadFile("testdata/company_no_next_data.html")
+	require.NoError(t, err)
+	res, err := New().Parse(detailItem("rti-international"), body)
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+
+	assert.Equal(t, wantName, res.Record.Name)
+	assert.Equal(t, "International Development", attributeValue(t, res.Record, "industry"))
+	assert.NotEmpty(t, attributeValue(t, res.Record, "logo_url"))
+	assert.Contains(t, res.Record.Descriptions.Long, "research institutes")
+	assert.False(t, hasFlag(t, res.Record, "missing_description"))
+	assert.False(t, hasFlag(t, res.Record, "industry_missing"))
+}
+
+func TestParseDetailGarbagePayloadStillYieldsRecord(t *testing.T) {
+	body := replaceOnce(string(readFixture(t)), `type="application/json"`, `type="x"`)
+	body = strings.Replace(body, `</script>`, ``, 1) // unparseable
+	res, err := New().Parse(detailItem("broken"), []byte(body))
+	require.NoError(t, err)
+	require.NotNil(t, res.Record)
+	assert.Equal(t, "broken", res.Record.SourceKey)
+	assert.NotEmpty(t, res.Record.Name)
+}
+
+func TestPortalContactsAreExcluded(t *testing.T) {
+	body := withCompanyField(t, "phone", `"0116198020"`)
+	res, err := New().Parse(detailItem("portal"), body)
+	require.NoError(t, err)
+	assert.NotContains(t, fmt.Sprint(res.Record.Phones), "0116198020")
+	assert.NotContains(t, fmt.Sprint(res.Record.Emails), "support@ethiojobs.net")
+}
+
+func TestFlagsForEmptyProfile(t *testing.T) {
+	body := `<figure><h1 class="heading1">Bare Co</h1></figure>`
+	body += `<script id="__NEXT_DATA__" type="application/json">` +
+		`{"props":{"pageProps":{"company":{"name":"Bare Co","listings_id":"abc",` +
+		`"description":"","phone":null,"email":null,"website":null,"industry":null}}}}` +
+		`</script>`
+	res, err := New().Parse(detailItem("bare"), []byte(body))
+	require.NoError(t, err)
+	rec := res.Record
+	assert.Equal(t, "Bare Co", rec.Name)
+	assert.True(t, hasFlag(t, rec, "missing_description"))
+	assert.True(t, hasFlag(t, rec, "industry_missing"))
+	assert.Empty(t, rec.Categories)
 }

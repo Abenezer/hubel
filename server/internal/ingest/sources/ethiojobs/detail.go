@@ -170,12 +170,32 @@ func fillFromPayload(rec *ingest.Record, company map[string]any) {
 func fillFromHTML(rec *ingest.Record, doc *goquery.Document) {
 	rec.Name = collapseWhitespace(doc.Find("h1.heading1").First().Text())
 	industry := collapseWhitespace(doc.Find("div.company-tag").First().Text())
-	rec.Website = normalizeWebsite(textOrHref(doc.Find("div.company-detail-social a[href]").First()))
 
 	description := doc.Find("div.company-detail-text").First()
 	rec.Descriptions.Long = collapseWhitespace(description.Text())
 	if html, err := description.Html(); err == nil {
 		rec.Descriptions.LongHTML = strings.TrimSpace(html)
+	}
+
+	rec.Attributes = []ingest.Attribute{
+		{Key: "business_name", Label: "Business name", Value: rec.Name},
+	}
+	if industry != "" {
+		rec.Attributes = append(rec.Attributes, ingest.Attribute{
+			Key: "industry", Label: "Industry", Value: industry,
+		})
+	}
+	if src, ok := doc.Find("img.company-detail-logo").First().Attr("src"); ok {
+		if logo := absoluteLogo(src); logo != "" {
+			rec.Attributes = append(rec.Attributes, ingest.Attribute{
+				Key: "logo_url", Label: "Logo", Value: logo,
+			})
+		}
+	}
+	if links := domLinks(doc); len(links) > 0 {
+		rec.Attributes = append(rec.Attributes, ingest.Attribute{
+			Key: "links", Label: "Links", Raw: map[string]any{"items": links},
+		})
 	}
 
 	doc.Find("a[href]").Each(func(_ int, anchor *goquery.Selection) {
@@ -189,15 +209,22 @@ func fillFromHTML(rec *ingest.Record, doc *goquery.Document) {
 			rec.Phones = normalizePhones(append(phoneStrings(rec.Phones), href[len("tel:"):]))
 		}
 	})
+}
 
-	rec.Attributes = []ingest.Attribute{
-		{Key: "business_name", Label: "Business name", Value: rec.Name},
-	}
-	if industry != "" {
-		rec.Attributes = append(rec.Attributes, ingest.Attribute{
-			Key: "industry", Label: "Industry", Value: industry,
+// domLinks reads the profile's social block from the rendered page.
+func domLinks(doc *goquery.Document) []map[string]string {
+	out := make([]map[string]string, 0, 4)
+	doc.Find("div.company-detail-social a[href]").Each(func(_ int, anchor *goquery.Selection) {
+		href, _ := anchor.Attr("href")
+		href = normalizeWebsite(href)
+		if href == "" {
+			return
+		}
+		out = append(out, map[string]string{
+			"kind": "social", "href": href, "text": collapseWhitespace(anchor.Text()),
 		})
-	}
+	})
+	return out
 }
 
 // buildAttributes completes the attribute list shared by both extraction
@@ -207,7 +234,7 @@ func buildAttributes(rec *ingest.Record, company map[string]any) []ingest.Attrib
 	if rec.Website != "" {
 		attributes = append(attributes, ingest.Attribute{Key: "website", Label: "Website", Value: rec.Website})
 	}
-	if logo := detailLogo(rec, company); logo != "" {
+	if logo := detailLogo(rec, company); logo != "" && attributeOf(rec, "logo_url") == nil {
 		attributes = append(attributes, ingest.Attribute{Key: "logo_url", Label: "Logo", Value: logo})
 	}
 	if len(rec.Phones) > 0 {
@@ -417,9 +444,18 @@ func detailLogo(rec *ingest.Record, company map[string]any) string {
 		}
 		return ""
 	}
+	return absoluteLogo(logo)
+}
+
+// absoluteLogo turns a published logo path into a fetchable URL.
+func absoluteLogo(logo string) string {
+	logo = strings.TrimSpace(logo)
 	lower := strings.ToLower(logo)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		return logo
+	}
+	if logo == "" {
+		return ""
 	}
 	return logoBase + strings.TrimLeft(logo, "/")
 }
@@ -459,13 +495,6 @@ func readDescription(descriptionHTML string) (string, string) {
 		return collapseWhitespace(descriptionHTML), descriptionHTML
 	}
 	return collapseWhitespace(doc.Text()), descriptionHTML
-}
-
-func textOrHref(anchor *goquery.Selection) string {
-	if href, ok := anchor.Attr("href"); ok {
-		return href
-	}
-	return anchor.Text()
 }
 
 func appendUnique(values []string, value string) []string {
