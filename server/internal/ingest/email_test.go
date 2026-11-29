@@ -1,10 +1,18 @@
 package ingest
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestRecordJSONOmitsNilEmails(t *testing.T) {
+	payload, err := json.Marshal(&Record{SourceKey: "k", Kind: "company", Name: "N"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(payload), "Emails")
+}
 
 func TestNormalizeEmail(t *testing.T) {
 	cases := []struct {

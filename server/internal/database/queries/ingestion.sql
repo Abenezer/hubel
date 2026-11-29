@@ -637,6 +637,7 @@ ON CONFLICT (business_id, source) DO UPDATE SET
 SELECT tin,
        address,
        COALESCE(website, '')::text AS website,
+       COALESCE(contact_email, '')::text AS contact_email,
        data_source,
        quality_flags
 FROM businesses

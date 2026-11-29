@@ -31,6 +31,7 @@ var fieldAuthority = map[string][]string{
 	"registered_name_am": {"etrade", "owner", "manual"},
 	"source_reg_no":      {"etrade", "owner", "manual"},
 	"paid_up_capital":    {"etrade", "owner", "manual"},
+	"contact_email":      {"owner", "manual", "reporterjobs"},
 }
 
 type provenanceInfo struct {
@@ -196,6 +197,13 @@ func (p *Publisher) fieldCandidates(rec *ingest.Record) []fieldCandidate {
 	if website := validWebsite(rec.Website); website != "" {
 		out = append(out, fieldCandidate{field: "website", value: website, assign: "website = $2"})
 	}
+	if email := firstCanonicalEmail(rec.Emails); email != "" {
+		out = append(out, fieldCandidate{
+			field:  "contact_email",
+			value:  email,
+			assign: "contact_email = NULLIF($2, '')",
+		})
+	}
 
 	if p.cfg.Directory {
 		// Design §10.8: the published name is a display name, never a legal
@@ -305,7 +313,7 @@ func authorityPosition(field, source string) (int, bool) {
 
 func loadCurrentFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID) (map[string]string, error) {
 	var tin, registeredName, tradeName, businessType, operationalStatus string
-	var registrationDate, address, website, registeredNameAm, sourceRegNo, paidUpCapital string
+	var registrationDate, address, website, contactEmail, registeredNameAm, sourceRegNo, paidUpCapital string
 
 	err := tx.QueryRow(ctx, `
 		SELECT COALESCE(tin::text, ''),
@@ -316,13 +324,14 @@ func loadCurrentFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID) (ma
 		       COALESCE(registration_date::text, ''),
 		       address,
 		       COALESCE(website, ''),
+		       COALESCE(contact_email, ''),
 		       COALESCE(registered_name_am, ''),
 		       COALESCE(source_reg_no, ''),
 		       COALESCE(paid_up_capital::text, '')
 		FROM businesses
 		WHERE id = $1`, toPgUUID(businessID)).Scan(
 		&tin, &registeredName, &tradeName, &businessType, &operationalStatus,
-		&registrationDate, &address, &website, &registeredNameAm, &sourceRegNo, &paidUpCapital)
+		&registrationDate, &address, &website, &contactEmail, &registeredNameAm, &sourceRegNo, &paidUpCapital)
 	if err != nil {
 		return nil, fmt.Errorf("publish: read business fields for %s: %w", businessID, err)
 	}
@@ -336,6 +345,7 @@ func loadCurrentFields(ctx context.Context, tx pgx.Tx, businessID uuid.UUID) (ma
 		"registration_date":  registrationDate,
 		"address":            address,
 		"website":            website,
+		"contact_email":      contactEmail,
 		"registered_name_am": registeredNameAm,
 		"source_reg_no":      sourceRegNo,
 		"paid_up_capital":    paidUpCapital,
@@ -445,6 +455,7 @@ func (p *Publisher) refreshQualityFlags(ctx context.Context, tx pgx.Tx, business
 	setQualityFlag(flags, "missing_phone", phones == 0)
 	setQualityFlag(flags, "missing_address", strings.TrimSpace(state.Address) == "")
 	setQualityFlag(flags, "missing_website", strings.TrimSpace(state.Website) == "")
+	setQualityFlag(flags, "missing_email", strings.TrimSpace(state.ContactEmail) == "")
 	setQualityFlag(flags, "unverified_directory", isDirectoryDataSource(state.DataSource) && !hasEtrade)
 
 	payload, err := json.Marshal(flags)
@@ -495,6 +506,20 @@ func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, 
 		return fmt.Errorf("publish: write conflict for field %q: %w", field, err)
 	}
 	return nil
+}
+
+// firstCanonicalEmail returns the first published address that is valid and
+// not a known placeholder. Portal and example addresses stay in the record's
+// attribute list but never become the canonical contact.
+func firstCanonicalEmail(emails []string) string {
+	for _, raw := range emails {
+		email, ok := ingest.NormalizeEmail(raw)
+		if !ok || ingest.IsPlaceholderEmail(email) {
+			continue
+		}
+		return email
+	}
+	return ""
 }
 
 func isPlaceholderValue(field, value string) bool {

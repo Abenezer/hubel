@@ -618,3 +618,49 @@ func TestReporterjobsWebsiteOnlyFillsGaps(t *testing.T) {
 	assert.Equal(t, "https://old.example", b.Website.String,
 		"reporterjobs is appended last for website and only fills an empty field")
 }
+
+func TestReporterjobsEmailFillsContactEmail(t *testing.T) {
+	p := setupPublisher(t, "reporterjobs")
+	rec := directoryRecord("rj-mail-1", "MAIL CO")
+	rec.Emails = []string{"info@mailco.example"}
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+
+	b := mustBusiness(t, res.BusinessID)
+	require.True(t, b.ContactEmail.Valid)
+	assert.Equal(t, "info@mailco.example", b.ContactEmail.String)
+	assert.Equal(t, false, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "missing_email"))
+}
+
+func TestManualEmailBeatsReporterjobs(t *testing.T) {
+	pManual := setupPublisher(t, "manual")
+	manual := directoryRecord("manual-mail-1", "MAIL CO")
+	manual.Emails = []string{"owner@mailco.example"}
+	first := publishRecord(t, pManual, manual)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-mail-1", "MAIL CO")
+	reporter.Emails = []string{"info@mailco.example"}
+	anchorSourceRecord(t, pReporter, reporter, first.BusinessID)
+
+	res := publishRecord(t, pReporter, reporter)
+	require.Equal(t, "updated", res.Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	require.True(t, b.ContactEmail.Valid)
+	assert.Equal(t, "owner@mailco.example", b.ContactEmail.String)
+}
+
+func TestPlaceholderEmailIsNotCanonical(t *testing.T) {
+	p := setupPublisher(t, "reporterjobs")
+	rec := directoryRecord("rj-placeholder-1", "PLACEHOLDER CO")
+	rec.Emails = []string{"no-reply@domain.com", "info@real.example"}
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+
+	b := mustBusiness(t, res.BusinessID)
+	require.True(t, b.ContactEmail.Valid)
+	assert.Equal(t, "info@real.example", b.ContactEmail.String)
+}

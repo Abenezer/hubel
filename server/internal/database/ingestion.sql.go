@@ -728,6 +728,7 @@ const getBusinessQualityState = `-- name: GetBusinessQualityState :one
 SELECT tin,
        address,
        COALESCE(website, '')::text AS website,
+       COALESCE(contact_email, '')::text AS contact_email,
        data_source,
        quality_flags
 FROM businesses
@@ -738,6 +739,7 @@ type GetBusinessQualityStateRow struct {
 	Tin          pgtype.Text `json:"tin"`
 	Address      string      `json:"address"`
 	Website      string      `json:"website"`
+	ContactEmail string      `json:"contact_email"`
 	DataSource   string      `json:"data_source"`
 	QualityFlags []byte      `json:"quality_flags"`
 }
@@ -749,6 +751,7 @@ func (q *Queries) GetBusinessQualityState(ctx context.Context, id pgtype.UUID) (
 		&i.Tin,
 		&i.Address,
 		&i.Website,
+		&i.ContactEmail,
 		&i.DataSource,
 		&i.QualityFlags,
 	)

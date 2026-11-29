@@ -96,6 +96,11 @@ type Record struct {
 	Extras       map[string]any
 	Flags        []string
 	Raw          map[string]any
+	// Emails is every published company email, in source order. The first
+	// valid, non-placeholder address is the canonical contact email. Appended
+	// last and omitted when empty so existing sources' payload hashes stay
+	// byte-identical.
+	Emails []string `json:"Emails,omitempty"`
 }
 
 // Category is one sector -> subcategory pair as the source publishes it. A
