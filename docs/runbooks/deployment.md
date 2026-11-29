@@ -25,10 +25,19 @@ GitHub Actions, pushed to GHCR as immutable commit-SHA tags, and deployed by SSH
 | `hubel-api` | `ghcr.io/abenezer/hubel/server:<sha>` | `127.0.0.1:3202` → `3000` | Go API |
 | `hubel-crawler-addisbiz` | same server image | none | AddisBiz worker |
 | `hubel-crawler-etrade` | same server image | none | eTrade worker |
+| `hubel-crawler-reporterjobs` | same server image | none | Ethiopian Reporter Jobs worker |
 | `hubel-admin` | `ghcr.io/abenezer/hubel/admin:<sha>` | `127.0.0.1:3201` → `3001` | Admin console |
 | `hubel-web` | `ghcr.io/abenezer/hubel/web:<sha>` | `127.0.0.1:3200` → `3000` | Consumer web + BFF |
 
 Host ports bind loopback only. Postgres and Typesense publish no host ports.
+
+The Reporter Jobs source starts `stopped`; migration 012 seeds the control row but
+does not run it. Start its first pass from the admin console. A full pass is
+expected to take about 4,858 requests (1 sitemap index + 25 employer sitemaps +
+4,832 company profiles) and roughly 81 minutes at the shared 1 request/second
+pace. After it completes, verify 4,832 detail work items were attempted and that
+a sample company shows its phones, email, website, industry, logo, and full
+description.
 
 The Compose project is named `hubel` and the volume keys are `hubel-postgres-data`
 and `hubel-typesense-data`, so Docker creates:
@@ -264,7 +273,7 @@ A dispatch from any other branch does not deploy: the deploy job requires
    - logs in to GHCR with the run's ephemeral `GITHUB_TOKEN`;
    - pulls and runs `docker compose -f docker-compose.prod.yml up -d --remove-orphans --no-build`;
    - waits up to 60 seconds for `http://127.0.0.1:3202/api/v1/health`;
-   - asserts all seven `hubel-*` services are running;
+   - asserts all eight `hubel-*` services are running;
    - checks `http://127.0.0.1:3200/` and `http://127.0.0.1:3201/`;
    - runs `docker logout ghcr.io`.
 
@@ -347,7 +356,7 @@ Expect a `3xx` to the TruAuth sign-in URL, not a `200`. Then sign in with an
 account that has the `admin` role and confirm the console loads. Complete §9
 before trusting the subdomain.
 
-### All seven services
+### All eight services
 
 ```bash
 cd /opt/hubel
@@ -357,7 +366,7 @@ docker compose -f /opt/hubel/docker-compose.prod.yml ps
 docker compose -f /opt/hubel/docker-compose.prod.yml ps --services --status running
 ```
 
-The running list must contain all seven names:
+The running list must contain all eight names:
 
 ```
 hubel-postgres
@@ -365,6 +374,7 @@ hubel-typesense
 hubel-api
 hubel-crawler-addisbiz
 hubel-crawler-etrade
+hubel-crawler-reporterjobs
 hubel-admin
 hubel-web
 ```
@@ -516,6 +526,7 @@ Start every session with the §5 manual shell exports. Without
 docker compose -f /opt/hubel/docker-compose.prod.yml ps
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-addisbiz
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-etrade
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-reporterjobs
 ```
 
 Check, in order:
@@ -581,6 +592,7 @@ Check the logs for all three migration runners:
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-api
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-addisbiz
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-etrade
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-reporterjobs
 ```
 
 Inspect the applied migration versions:
@@ -667,7 +679,7 @@ Read the failed job before changing the server. Common causes:
 
 - `server`, `admin`, or `web` failed; the deploy never ran;
 - the deploy's API health loop expired;
-- one of the seven `hubel-*` services was not in `running` state;
+- one of the eight `hubel-*` services was not in `running` state;
 - `http://127.0.0.1:3200/` or `http://127.0.0.1:3201/` did not respond.
 
 The failed deploy leaves the new containers in place for inspection. Redeploy the
@@ -707,11 +719,11 @@ Restoring overwrites data. Stop writers first, restore, then start them:
 export DUMP=...  # path from the backup step, e.g. /opt/hubel/backups/hubel-2026-11-26.dump
 
 docker compose -f /opt/hubel/docker-compose.prod.yml \
-  stop hubel-api hubel-crawler-addisbiz hubel-crawler-etrade
+  stop hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs
 cat "$DUMP" | docker compose -f /opt/hubel/docker-compose.prod.yml exec -T hubel-postgres \
   pg_restore -U hubel -d hubel --clean --if-exists
 docker compose -f /opt/hubel/docker-compose.prod.yml \
-  start hubel-api hubel-crawler-addisbiz hubel-crawler-etrade
+  start hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs
 ```
 
 ### Typesense rebuild

@@ -92,6 +92,21 @@ services:
     restart: unless-stopped
     networks: [truwrk]
 
+  hubel-crawler-reporterjobs:
+    image: *server-image
+    entrypoint: ["/crawler"]
+    command: ["serve", "--source", "reporterjobs"]
+    environment:
+      <<: *crawler-env
+      REPORTERJOBS_DAILY_REQUEST_BUDGET: ${REPORTERJOBS_DAILY_REQUEST_BUDGET:-10000}
+    depends_on:
+      hubel-postgres:
+        condition: service_healthy
+      hubel-typesense:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [truwrk]
+
   hubel-admin:
     image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY:-abenezer/hubel}/admin:${IMAGE_TAG:-latest}
     platform: linux/amd64
