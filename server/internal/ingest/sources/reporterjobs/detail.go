@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	labeledEmailPattern  = regexp.MustCompile(`(?i)e-?mail\s*:?\s*([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})`)
+	labeledEmailPattern  = regexp.MustCompile(`(?i)(?:e-?mail|contact information)\s*:?\s*([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})`)
 	labeledPhonePattern  = regexp.MustCompile(`(?i)\b(Telephone|Phone|Mobile|Fax)\s*:\s*([+]?[0-9][0-9() .,;/\-]{5,})`)
 	numericPrefixPattern = regexp.MustCompile(`^([0-9]+)-`)
 )
