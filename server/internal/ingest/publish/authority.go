@@ -22,7 +22,7 @@ import (
 var fieldAuthority = map[string][]string{
 	"tin":                {"owner", "etrade"},
 	"registered_name":    {"etrade", "owner", "manual", "reporterjobs", "ethiojobs", "addisbiz"},
-	"trade_name":         {"owner", "etrade", "manual", "reporterjobs", "ethiojobs", "addisbiz"},
+	"trade_name":         {"owner", "reporterjobs", "ethiojobs", "addisbiz", "etrade", "manual"},
 	"registration_date":  {"etrade", "owner", "manual"},
 	"operational_status": {"etrade", "owner", "manual"},
 	"address":            {"owner", "etrade", "manual", "reporterjobs", "addisbiz"},

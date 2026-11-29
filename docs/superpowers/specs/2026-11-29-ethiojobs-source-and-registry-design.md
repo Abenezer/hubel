@@ -277,7 +277,7 @@ tenth of profiles, so it sits last and only fills an empty field.
 | Field | New order |
 |---|---|
 | `registered_name` | etrade, owner, manual, reporterjobs, **ethiojobs**, addisbiz |
-| `trade_name` | owner, etrade, manual, reporterjobs, **ethiojobs**, addisbiz |
+| `trade_name` | owner, reporterjobs, **ethiojobs**, addisbiz, etrade, manual |
 | `website` | owner, addisbiz, etrade, manual, reporterjobs, **ethiojobs** |
 | `contact_email` | owner, manual, reporterjobs, **ethiojobs** |
 | `address` | unchanged — ethiojobs publishes no address |
@@ -285,6 +285,11 @@ tenth of profiles, so it sits last and only fills an empty field.
 reporterjobs stays above ethiojobs for `contact_email` because it tends to
 publish durable shared inboxes, while ethiojobs often publishes a named
 person's address.
+
+`trade_name` keeps eTrade below the directories: eTrade's licence trade name is
+the legal name without the legal-form suffix, so letting it win replaced a
+directory's "… PLC" with "…". The registry still outranks eTrade for
+`registered_name`, where the legal name belongs.
 
 ### 8.6 Registry integration details
 

@@ -96,6 +96,7 @@ func newPublisher(t *testing.T, source string) *publish.Publisher {
 	t.Helper()
 	p, err := publish.New(context.Background(), testPool, publish.Config{
 		Source:           source,
+		Directory:        source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs",
 		AutoLink:         0.90,
 		Review:           0.70,
 		RejectMemoryDays: 90,

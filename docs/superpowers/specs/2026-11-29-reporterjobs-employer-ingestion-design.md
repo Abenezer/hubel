@@ -1,6 +1,10 @@
 # Design: Ethiopian Reporter Jobs Employer Ingestion (`reporterjobs`)
 
 **Date:** 2026-11-29
+**Correction:** the `trade_name` reorder described below was reverted while
+adding the ethiojobs source. eTrade now ranks below the directories for
+`trade_name` so a directory's legal-form suffix survives; see the ethiojobs
+design §8.5.
 **Status:** Draft for approval
 **Feature area:** Business acquisition, third page source, contact capture
 **Approach chosen:** A — sitemap-first `PageSource`, plus a small generic
