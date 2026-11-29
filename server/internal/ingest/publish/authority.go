@@ -21,17 +21,17 @@ import (
 // field's list has no authority over it at all (directory TINs, for example).
 var fieldAuthority = map[string][]string{
 	"tin":                {"owner", "etrade"},
-	"registered_name":    {"etrade", "owner", "manual", "reporterjobs", "addisbiz"},
-	"trade_name":         {"owner", "etrade", "manual", "reporterjobs", "addisbiz"},
+	"registered_name":    {"etrade", "owner", "manual", "reporterjobs", "ethiojobs", "addisbiz"},
+	"trade_name":         {"owner", "etrade", "manual", "reporterjobs", "ethiojobs", "addisbiz"},
 	"registration_date":  {"etrade", "owner", "manual"},
 	"operational_status": {"etrade", "owner", "manual"},
 	"address":            {"owner", "etrade", "manual", "reporterjobs", "addisbiz"},
-	"website":            {"owner", "addisbiz", "etrade", "manual", "reporterjobs"},
+	"website":            {"owner", "addisbiz", "etrade", "manual", "reporterjobs", "ethiojobs"},
 	"business_type":      {"etrade", "owner", "manual", "addisbiz"},
 	"registered_name_am": {"etrade", "owner", "manual"},
 	"source_reg_no":      {"etrade", "owner", "manual"},
 	"paid_up_capital":    {"etrade", "owner", "manual"},
-	"contact_email":      {"owner", "manual", "reporterjobs"},
+	"contact_email":      {"owner", "manual", "reporterjobs", "ethiojobs"},
 }
 
 type provenanceInfo struct {
@@ -482,8 +482,11 @@ func setQualityFlag(flags map[string]any, name string, present bool) {
 // isDirectoryDataSource reports whether a business's origin is a directory row
 // rather than an owner, manual, or government record. Such rows are unverified
 // until eTrade links them.
+// isDirectoryDataSource reports whether a business's origin is a directory row.
+// This is the last source-name list outside the registry; moving it to
+// source_registry.kind is a separate change.
 func isDirectoryDataSource(source string) bool {
-	return source == "addisbiz" || source == "reporterjobs"
+	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs"
 }
 
 func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, candidateValue, candidateSource string, candidateRecord pgtype.Int8, chosenValue, chosenSource, rule string) error {

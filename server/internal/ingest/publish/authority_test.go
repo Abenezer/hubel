@@ -685,3 +685,97 @@ func TestPortalSupportEmailIsNotCanonical(t *testing.T) {
 	require.True(t, b.ContactEmail.Valid)
 	assert.Equal(t, "info@portaltwo.example", b.ContactEmail.String)
 }
+
+func TestEthiojobsNameRanksBelowReporterjobsAboveAddisbiz(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-1", "OLD NAME")
+	first := publishRecord(t, pAddis, addis)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-1", "REPORTER NAME")
+	anchorSourceRecord(t, pReporter, reporter, first.BusinessID)
+	publishRecord(t, pReporter, reporter)
+
+	pEthio := newTestPublisher(t, "ethiojobs", Config{})
+	ethio := directoryRecord("ej-1", "ETHIO NAME")
+	anchorSourceRecord(t, pEthio, ethio, first.BusinessID)
+	res := publishRecord(t, pEthio, ethio)
+	require.Equal(t, "updated", res.Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	assert.Equal(t, "REPORTER NAME", b.RegisteredName, "reporterjobs outranks ethiojobs")
+	assert.Equal(t, "REPORTER NAME", b.TradeName.String)
+}
+
+func TestEthiojobsNameBeatsAddisbiz(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-2", "ADDIS NAME")
+	first := publishRecord(t, pAddis, addis)
+
+	pEthio := newTestPublisher(t, "ethiojobs", Config{})
+	ethio := directoryRecord("ej-2", "ETHIO NAME")
+	anchorSourceRecord(t, pEthio, ethio, first.BusinessID)
+	require.Equal(t, "updated", publishRecord(t, pEthio, ethio).Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	assert.Equal(t, "ETHIO NAME", b.RegisteredName)
+}
+
+func TestEthiojobsWebsiteOnlyFillsGaps(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-web", "WEB CO")
+	addis.Website = "https://old.example"
+	first := publishRecord(t, pAddis, addis)
+
+	pEthio := newTestPublisher(t, "ethiojobs", Config{})
+	ethio := directoryRecord("ej-web", "WEB CO")
+	ethio.Website = "https://new.example"
+	anchorSourceRecord(t, pEthio, ethio, first.BusinessID)
+	require.Equal(t, "updated", publishRecord(t, pEthio, ethio).Status)
+
+	assert.Equal(t, "https://old.example", mustBusiness(t, first.BusinessID).Website.String)
+}
+
+func TestEthiojobsEmailFillsButDoesNotOutrankReporterjobs(t *testing.T) {
+	pReporter := setupPublisher(t, "reporterjobs")
+	reporter := directoryRecord("rj-mail", "MAIL CO")
+	reporter.Emails = []string{"info@mailco.example"}
+	first := publishRecord(t, pReporter, reporter)
+
+	pEthio := newTestPublisher(t, "ethiojobs", Config{})
+	ethio := directoryRecord("ej-mail", "MAIL CO")
+	ethio.Emails = []string{"person@mailco.example"}
+	anchorSourceRecord(t, pEthio, ethio, first.BusinessID)
+	require.Equal(t, "updated", publishRecord(t, pEthio, ethio).Status)
+
+	assert.Equal(t, "info@mailco.example", mustBusiness(t, first.BusinessID).ContactEmail.String)
+}
+
+func TestEthiojobsIsDirectory(t *testing.T) {
+	p := setupPublisher(t, "ethiojobs")
+	res := publishRecord(t, p, directoryRecord("ej-dir", "DIRECTORY CO"))
+	require.True(t, res.Created)
+
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "unverified_directory"),
+		"ethiojobs rows keep the directory marker after their own publish")
+}
+
+func TestEthiojobsFillsEmptyWebsite(t *testing.T) {
+	pManual := setupPublisher(t, "manual")
+	manual := directoryRecord("manual-web", "GAP CO")
+	first := publishRecord(t, pManual, manual)
+	require.True(t, first.Created)
+	assert.False(t, mustBusiness(t, first.BusinessID).Website.Valid)
+
+	pEthio := newTestPublisher(t, "ethiojobs", Config{})
+	ethio := directoryRecord("ej-gap", "GAP CO")
+	ethio.Website = "https://gap.example"
+	anchorSourceRecord(t, pEthio, ethio, first.BusinessID)
+	require.Equal(t, "updated", publishRecord(t, pEthio, ethio).Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	require.True(t, b.Website.Valid)
+	assert.Equal(t, "https://gap.example", b.Website.String)
+}
