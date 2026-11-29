@@ -1327,3 +1327,22 @@ func TestAutoModeDoesNotCancelIncompleteRun(t *testing.T) {
 	assert.Equal(t, 0, cancelled)
 	assert.Equal(t, "running", run.Status)
 }
+
+type acceptingSource struct {
+	fakeSource
+	kinds map[string]bool
+}
+
+func (s *acceptingSource) Accepts(kind, contentType string) bool {
+	return s.kinds[kind] && strings.Contains(strings.ToLower(contentType), "xml")
+}
+
+func TestAcceptsContentUsesSourceCapability(t *testing.T) {
+	xmlSource := &acceptingSource{kinds: map[string]bool{"sitemap": true}}
+	assert.True(t, acceptsContent(xmlSource, "sitemap", "text/xml; charset=UTF-8"))
+	assert.False(t, acceptsContent(xmlSource, "detail", "text/xml"))
+
+	htmlOnly := &fakeSource{}
+	assert.True(t, acceptsContent(htmlOnly, "detail", "text/html; charset=UTF-8"))
+	assert.False(t, acceptsContent(htmlOnly, "sitemap", "text/xml"))
+}

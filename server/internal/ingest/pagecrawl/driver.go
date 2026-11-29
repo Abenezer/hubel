@@ -510,7 +510,7 @@ func (c *crawler) process(ctx context.Context, work *ingest.Work) (bool, error) 
 		return c.fetchFailed(ctx, work, response, fetchErr, attempts, now)
 	}
 
-	if !isHTML(response.ContentType) {
+	if !acceptsContent(c.driver.ps, work.Kind, response.ContentType) {
 		outcome := ingest.WorkOutcome{
 			Status:     "failed",
 			HTTPStatus: response.StatusCode,
@@ -879,7 +879,7 @@ func (d *driver) runDry(ctx context.Context, deps ingest.Deps) error {
 			deps.Log.Warn().Err(err).Str("url", item.URL).Msg("dry run fetch failed; skipping")
 			continue
 		}
-		if !isHTML(response.ContentType) {
+		if !acceptsContent(d.ps, item.Kind, response.ContentType) {
 			deps.Log.Warn().
 				Str("url", item.URL).
 				Str("content_type", response.ContentType).
@@ -962,6 +962,15 @@ func retryDelay(attempt int) time.Duration {
 
 func isHTML(contentType string) bool {
 	return strings.Contains(strings.ToLower(contentType), "text/html")
+}
+
+// acceptsContent applies the source's optional content-type capability. A
+// source that does not declare one keeps the HTML-only default.
+func acceptsContent(ps ingest.PageSource, kind, contentType string) bool {
+	if acceptor, ok := ps.(ingest.ContentTypeAcceptor); ok {
+		return acceptor.Accepts(kind, contentType)
+	}
+	return isHTML(contentType)
 }
 
 func sleepContext(ctx context.Context, duration time.Duration) error {

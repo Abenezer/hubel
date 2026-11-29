@@ -53,6 +53,13 @@ type PageSource interface {
 	Parse(item WorkItem, body []byte) (Result, error)
 }
 
+// ContentTypeAcceptor is an optional PageSource capability. A source that
+// returns non-HTML work items declares which content types it accepts per work
+// kind. Sources that do not implement it keep the HTML-only default.
+type ContentTypeAcceptor interface {
+	Accepts(kind, contentType string) bool
+}
+
 // WorkItem is one queued URL. Key is the source-specific identity used to
 // dedupe work rows; for AddisBiz details it is the numeric business id.
 type WorkItem struct {
