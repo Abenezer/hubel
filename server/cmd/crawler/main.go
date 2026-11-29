@@ -28,9 +28,7 @@ import (
 	"hubel/server/internal/ingest/fetch"
 	"hubel/server/internal/ingest/pagecrawl"
 	"hubel/server/internal/ingest/publish"
-	"hubel/server/internal/ingest/sources/addisbiz"
 	"hubel/server/internal/ingest/sources/etrade"
-	"hubel/server/internal/ingest/sources/reporterjobs"
 	ingeststore "hubel/server/internal/ingest/store"
 )
 
@@ -272,11 +270,8 @@ func newRuntime(
 	needs runtimeNeeds,
 ) (*cliRuntime, error) {
 	rt := &cliRuntime{
-		Budgets: map[string]int64{
-			"addisbiz":     cfg.CrawlerDailyRequestBudget,
-			"etrade":       cfg.EtradeDailyRequestBudget,
-			"reporterjobs": cfg.ReporterJobsDailyRequestBudget,
-		},
+		Budgets:      make(map[string]int64, len(pageSourceSpecs)+1),
+		DepsBySource: make(map[string]ingest.Deps, len(pageSourceSpecs)+1),
 	}
 	logger := zerolog.New(os.Stderr).With().Timestamp().Logger()
 
@@ -290,21 +285,6 @@ func newRuntime(
 		rt.MarkRun = store.MarkRun
 		rt.CancelRun = store.CancelRun
 		rt.Usage = store.Usage
-	}
-
-	var publisher ingest.Publisher
-	if needs.has(needPublisher) {
-		p, err := publish.New(ctx, pool, publish.Config{
-			Source:           "addisbiz",
-			Directory:        true,
-			AutoLink:         cfg.MatchAutoLink,
-			Review:           cfg.MatchReview,
-			RejectMemoryDays: cfg.MatchRejectMemoryDays,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("build publisher: %w", err)
-		}
-		publisher = p
 	}
 
 	var repo businessGetter
@@ -333,15 +313,6 @@ func newRuntime(
 		})
 	}
 
-	var indexer ingest.Indexer
-	if needs.has(needIndexer) {
-		indexer = &Indexer{
-			Source:   "addisbiz",
-			Repo:     repo,
-			Searcher: searcher,
-			Store:    store,
-		}
-	}
 	if needs.has(needReindexer) {
 		reindexer := &Reindexer{
 			Store:    store,
@@ -352,47 +323,54 @@ func newRuntime(
 		rt.Reindex = reindexer.Run
 	}
 
-	rt.Deps = ingest.Deps{
-		Fetch:   fetcher,
-		Publish: publisher,
-		Store:   store,
-		Indexer: indexer,
-		Log:     logger,
-		Config: ingest.Config{
-			Source:                "addisbiz",
-			ContactURL:            cfg.CrawlerContactURL,
-			MinInterval:           cfg.CrawlerMinInterval,
-			MaxConcurrency:        cfg.CrawlerMaxConcurrency,
-			HTTPTimeout:           cfg.CrawlerHTTPTimeout,
-			MaxAttempts:           cfg.CrawlerMaxAttempts,
-			LeaseTimeout:          cfg.CrawlerLeaseTimeout,
-			MaxDepth:              cfg.CrawlerMaxDepth,
-			DailyRequestBudget:    cfg.CrawlerDailyRequestBudget,
-			Enabled:               cfg.CrawlerEnabled,
-			SearchEnabled:         cfg.CrawlerSearchEnabled,
-			MatchAutoLink:         cfg.MatchAutoLink,
-			MatchReview:           cfg.MatchReview,
-			MatchRejectMemoryDays: cfg.MatchRejectMemoryDays,
-		},
+	if needs.has(needSources) {
+		rt.Sources = make(map[string]ingest.Source, len(pageSourceSpecs)+1)
 	}
 
-	if needs.has(needSources) {
-		// A dry-run source has no store; its driver path writes nothing.
-		rt.Sources = map[string]ingest.Source{
-			"addisbiz":     pagecrawl.New(addisbiz.New(), store, opts),
-			"reporterjobs": pagecrawl.New(reporterjobs.New(), store, opts),
+	// One table drives every page-crawl source: budget, publisher, indexer,
+	// deps, and the dry-run path. A new page source is a package plus one row.
+	for _, spec := range pageSourceSpecs {
+		rt.Budgets[spec.Name] = spec.Budget(cfg)
+
+		var publisher ingest.Publisher
+		if needs.has(needPublisher) {
+			p, err := publish.New(ctx, pool, publish.Config{
+				Source:           spec.Name,
+				Directory:        spec.Directory,
+				RefreshOwnFields: spec.RefreshOwnFields,
+				AutoLink:         cfg.MatchAutoLink,
+				Review:           cfg.MatchReview,
+				RejectMemoryDays: cfg.MatchRejectMemoryDays,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("build %s publisher: %w", spec.Name, err)
+			}
+			publisher = p
+		}
+
+		var indexer ingest.Indexer
+		if needs.has(needIndexer) {
+			indexer = &Indexer{
+				Source:   spec.Name,
+				Repo:     repo,
+				Searcher: searcher,
+				Store:    store,
+			}
+		}
+
+		rt.DepsBySource[spec.Name] = pageDeps(cfg, spec, fetcher, publisher, indexer, store, logger)
+		if needs.has(needSources) {
+			rt.Sources[spec.Name] = pagecrawl.New(spec.Adapter(), store, opts)
 		}
 	}
 
-	if needs.has(needSources) && store == nil {
-		// A dry run builds no write path. Give reporterjobs its own source
-		// config instead of inheriting the AddisBiz defaults.
-		reporterDeps := rt.Deps
-		reporterDeps.Config.Source = "reporterjobs"
-		reporterDeps.Config.DailyRequestBudget = cfg.ReporterJobsDailyRequestBudget
-		rt.DepsBySource = map[string]ingest.Deps{"reporterjobs": reporterDeps}
+	// rt.Deps stays the AddisBiz default that serve and status fall back to.
+	if addisbizDeps, ok := rt.DepsBySource["addisbiz"]; ok {
+		rt.Deps = addisbizDeps
 	}
 
+	// eTrade is job/range driven, not a PageSource, so it keeps its own branch
+	// and inserts into the maps the registry already populated.
 	if store != nil {
 		portalCfg := etradePortalConfig(cfg)
 
@@ -433,28 +411,26 @@ func newRuntime(
 		etradeStore := etrade.NewPostgresStore(pool, store)
 		etradeStore.SetBaseURL(cfg.EtradeBaseURL)
 		etradeStore.SetDailyBudget(cfg.EtradeDailyRequestBudget)
-		rt.DepsBySource = map[string]ingest.Deps{
-			"addisbiz": rt.Deps,
-			"etrade": {
-				Fetch:   etradeFetcher,
-				Publish: etradePublisher,
-				Store:   store,
-				Indexer: etradeIndexer,
-				Log:     logger,
-				Config: ingest.Config{
-					Source:                "etrade",
-					ContactURL:            cfg.CrawlerContactURL,
-					MinInterval:           cfg.EtradeMinInterval,
-					MaxConcurrency:        cfg.EtradeMaxConcurrency,
-					HTTPTimeout:           cfg.EtradeTimeout,
-					MaxAttempts:           cfg.CrawlerMaxAttempts,
-					DailyRequestBudget:    cfg.EtradeDailyRequestBudget,
-					Enabled:               cfg.CrawlerEnabled,
-					SearchEnabled:         cfg.CrawlerSearchEnabled,
-					MatchAutoLink:         cfg.MatchAutoLink,
-					MatchReview:           cfg.MatchReview,
-					MatchRejectMemoryDays: cfg.MatchRejectMemoryDays,
-				},
+		rt.Budgets["etrade"] = cfg.EtradeDailyRequestBudget
+		rt.DepsBySource["etrade"] = ingest.Deps{
+			Fetch:   etradeFetcher,
+			Publish: etradePublisher,
+			Store:   store,
+			Indexer: etradeIndexer,
+			Log:     logger,
+			Config: ingest.Config{
+				Source:                "etrade",
+				ContactURL:            cfg.CrawlerContactURL,
+				MinInterval:           cfg.EtradeMinInterval,
+				MaxConcurrency:        cfg.EtradeMaxConcurrency,
+				HTTPTimeout:           cfg.EtradeTimeout,
+				MaxAttempts:           cfg.CrawlerMaxAttempts,
+				DailyRequestBudget:    cfg.EtradeDailyRequestBudget,
+				Enabled:               cfg.CrawlerEnabled,
+				SearchEnabled:         cfg.CrawlerSearchEnabled,
+				MatchAutoLink:         cfg.MatchAutoLink,
+				MatchReview:           cfg.MatchReview,
+				MatchRejectMemoryDays: cfg.MatchRejectMemoryDays,
 			},
 		}
 
@@ -473,56 +449,6 @@ func newRuntime(
 			rt.Survey = func(ctx context.Context, args json.RawMessage) (string, error) {
 				return runSurveyCommand(ctx, cfg, etradePortal, etradeStore, args)
 			}
-		}
-
-		var reporterPublisher ingest.Publisher
-		if needs.has(needPublisher) {
-			p, err := publish.New(ctx, pool, publish.Config{
-				Source:           "reporterjobs",
-				Directory:        true,
-				RefreshOwnFields: true,
-				AutoLink:         cfg.MatchAutoLink,
-				Review:           cfg.MatchReview,
-				RejectMemoryDays: cfg.MatchRejectMemoryDays,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("build reporterjobs publisher: %w", err)
-			}
-			reporterPublisher = p
-		}
-
-		var reporterIndexer ingest.Indexer
-		if needs.has(needIndexer) {
-			reporterIndexer = &Indexer{
-				Source:   "reporterjobs",
-				Repo:     repo,
-				Searcher: searcher,
-				Store:    store,
-			}
-		}
-
-		rt.DepsBySource["reporterjobs"] = ingest.Deps{
-			Fetch:   fetcher,
-			Publish: reporterPublisher,
-			Store:   store,
-			Indexer: reporterIndexer,
-			Log:     logger,
-			Config: ingest.Config{
-				Source:                "reporterjobs",
-				ContactURL:            cfg.CrawlerContactURL,
-				MinInterval:           cfg.CrawlerMinInterval,
-				MaxConcurrency:        cfg.CrawlerMaxConcurrency,
-				HTTPTimeout:           cfg.CrawlerHTTPTimeout,
-				MaxAttempts:           cfg.CrawlerMaxAttempts,
-				LeaseTimeout:          cfg.CrawlerLeaseTimeout,
-				MaxDepth:              cfg.CrawlerMaxDepth,
-				DailyRequestBudget:    cfg.ReporterJobsDailyRequestBudget,
-				Enabled:               cfg.CrawlerEnabled,
-				SearchEnabled:         cfg.CrawlerSearchEnabled,
-				MatchAutoLink:         cfg.MatchAutoLink,
-				MatchReview:           cfg.MatchReview,
-				MatchRejectMemoryDays: cfg.MatchRejectMemoryDays,
-			},
 		}
 	}
 	return rt, nil
@@ -844,7 +770,8 @@ func cmdRun(ctx context.Context, args []string, deps cliDeps) error {
 	if err != nil {
 		return err
 	}
-	if (*source == "addisbiz" || *source == "reporterjobs") && strings.TrimSpace(cfg.CrawlerContactURL) == "" {
+	if spec, ok := pageSpec(*source); ok && spec.RequiresContactURL &&
+		strings.TrimSpace(cfg.CrawlerContactURL) == "" {
 		return usagef("run: CRAWLER_CONTACT_URL is required for %s", *source)
 	}
 

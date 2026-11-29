@@ -157,3 +157,53 @@ func TestRuntimeIncludesReporterjobs(t *testing.T) {
 	assert.Equal(t, "reporterjobs", rt.DepsBySource["reporterjobs"].Config.Source)
 	assert.Equal(t, int64(4321), rt.Budgets["reporterjobs"])
 }
+
+func TestRuntimeIncludesEthiojobs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping crawler CLI integration test in short mode")
+	}
+
+	ctx := context.Background()
+	container, err := postgres.Run(ctx,
+		"postgres:16-alpine",
+		postgres.WithDatabase("hubel_crawler_ethiojobs_test"),
+		postgres.WithUsername("test"),
+		postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(200*time.Second),
+		),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = container.Terminate(context.Background())
+	})
+
+	connStr, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+
+	pool, err := database.NewDatabase(connStr, database.Config{
+		MaxOpenConns:    5,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: time.Minute,
+	})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, database.RunMigrations(pool))
+
+	cfg := testConfig()
+	cfg.DatabaseURL = connStr
+	cfg.EthioJobsDailyRequestBudget = 4321
+
+	rt, err := newRuntime(ctx, cfg, pool, pagecrawl.Options{}, serveNeeds)
+	require.NoError(t, err)
+
+	require.NotNil(t, rt.Sources["ethiojobs"])
+	deps := rt.DepsBySource["ethiojobs"]
+	require.NotNil(t, deps.Publish)
+	assert.Equal(t, "ethiojobs", deps.Config.Source)
+	assert.Equal(t, int64(4321), deps.Config.DailyRequestBudget)
+	assert.NotNil(t, rt.DepsBySource["etrade"].Publish, "the etrade block must not replace the map")
+	assert.NotNil(t, rt.DepsBySource["reporterjobs"].Publish)
+}

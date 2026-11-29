@@ -32,16 +32,18 @@ type runtimeCapture struct {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		CrawlerContactURL:         "https://example.test/bot",
-		CrawlerMinInterval:        time.Second,
-		CrawlerMaxConcurrency:     1,
-		CrawlerHTTPTimeout:        30 * time.Second,
-		CrawlerMaxAttempts:        3,
-		CrawlerLeaseTimeout:       15 * time.Minute,
-		CrawlerMaxDepth:           6,
-		CrawlerDailyRequestBudget: 100000,
-		CrawlerEnabled:            true,
-		CrawlerSearchEnabled:      true,
+		CrawlerContactURL:              "https://example.test/bot",
+		CrawlerMinInterval:             time.Second,
+		CrawlerMaxConcurrency:          1,
+		CrawlerHTTPTimeout:             30 * time.Second,
+		CrawlerMaxAttempts:             3,
+		CrawlerLeaseTimeout:            15 * time.Minute,
+		CrawlerMaxDepth:                6,
+		CrawlerDailyRequestBudget:      100000,
+		ReporterJobsDailyRequestBudget: 100000,
+		EthioJobsDailyRequestBudget:    100000,
+		CrawlerEnabled:                 true,
+		CrawlerSearchEnabled:           true,
 	}
 }
 
@@ -522,4 +524,57 @@ func TestDryRunRuntimeIncludesReporterjobs(t *testing.T) {
 	assert.Equal(t, int64(1234), rt.Budgets["reporterjobs"])
 	assert.Equal(t, "reporterjobs", rt.DepsBySource["reporterjobs"].Config.Source)
 	assert.Equal(t, int64(1234), rt.DepsBySource["reporterjobs"].Config.DailyRequestBudget)
+}
+
+func TestPageSourceSpecsAreComplete(t *testing.T) {
+	seen := map[string]bool{}
+	for _, spec := range pageSourceSpecs {
+		assert.NotEmpty(t, spec.Name)
+		assert.NotNil(t, spec.Adapter, spec.Name)
+		assert.NotNil(t, spec.Budget, spec.Name)
+		assert.False(t, seen[spec.Name], "duplicate spec %s", spec.Name)
+		seen[spec.Name] = true
+		assert.Greater(t, spec.Budget(testConfig()), int64(0), spec.Name)
+	}
+	assert.True(t, seen["addisbiz"])
+	assert.True(t, seen["reporterjobs"])
+	assert.True(t, seen["ethiojobs"])
+}
+
+func TestPageSpecUnknown(t *testing.T) {
+	_, ok := pageSpec("etrade")
+	assert.False(t, ok, "etrade is not a page source")
+	_, ok = pageSpec("nope")
+	assert.False(t, ok)
+}
+
+func TestLoadConfigRequiresContactURLForEthiojobs(t *testing.T) {
+	cfg := testConfig()
+	cfg.CrawlerContactURL = ""
+	deps, capture := testCLIDeps(t, cfg, &cliRuntime{})
+
+	err := run([]string{"run", "--source", "ethiojobs"}, deps)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CRAWLER_CONTACT_URL")
+	assert.ErrorIs(t, err, errUsage)
+	assert.Equal(t, 0, capture.calls)
+}
+
+func TestDryRunRuntimeGivesEveryPageSourceItsOwnDeps(t *testing.T) {
+	cfg := testConfig()
+	cfg.CrawlerDailyRequestBudget = 111
+	cfg.ReporterJobsDailyRequestBudget = 222
+	cfg.EthioJobsDailyRequestBudget = 333
+
+	rt, err := newRuntime(context.Background(), cfg, nil, pagecrawl.Options{DryRun: true}, dryRunNeeds)
+	require.NoError(t, err)
+
+	for _, spec := range pageSourceSpecs {
+		require.NotNil(t, rt.Sources[spec.Name], spec.Name)
+		assert.Equal(t, spec.Name, rt.DepsBySource[spec.Name].Config.Source, spec.Name)
+		assert.Equal(t, spec.Budget(cfg), rt.DepsBySource[spec.Name].Config.DailyRequestBudget, spec.Name)
+		assert.Equal(t, spec.Budget(cfg), rt.Budgets[spec.Name], spec.Name)
+	}
+	assert.Equal(t, "addisbiz", rt.Deps.Config.Source, "rt.Deps stays the AddisBiz default")
 }
