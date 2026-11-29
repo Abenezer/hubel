@@ -131,9 +131,61 @@ func TestSharedIngestionSchema(t *testing.T) {
 		{"owner", 10},
 		{"etrade", 20},
 		{"manual", 30},
+		{"reporterjobs", 35},
 		{"addisbiz", 40},
 		{"unknown", 50},
 	}, got)
+}
+
+func TestReporterjobsSourceSeed(t *testing.T) {
+	pool := newMigratedSharedPool(t)
+	ctx := context.Background()
+
+	var desired string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT desired_state FROM crawl_control WHERE source='reporterjobs'`).Scan(&desired))
+	assert.Equal(t, "stopped", desired)
+
+	var aliases int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM sector_aliases WHERE source='reporterjobs'`).Scan(&aliases))
+	assert.Equal(t, 29, aliases)
+
+	_, err := pool.Exec(ctx, `INSERT INTO businesses
+		(registered_name, business_type, operational_status, data_source)
+		VALUES ('Reporter Test', 'other', 'unknown', 'reporterjobs')`)
+	require.NoError(t, err)
+
+	var displayName, kind string
+	var rank int
+	var enabled, retry, reindex bool
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT display_name, kind, trust_rank, enabled, supports_retry, supports_reindex
+		FROM source_registry WHERE source='reporterjobs'`).
+		Scan(&displayName, &kind, &rank, &enabled, &retry, &reindex))
+	assert.Equal(t, "Ethiopian Reporter Jobs", displayName)
+	assert.Equal(t, "page", kind)
+	assert.Equal(t, 35, rank)
+	assert.True(t, enabled)
+	assert.True(t, retry)
+	assert.True(t, reindex)
+}
+
+func TestReporterjobsMigrationDownRefusesWithData(t *testing.T) {
+	pool := newSharedTestPool(t)
+	sqlDB := gooseDB(t, pool)
+	ctx := context.Background()
+
+	require.NoError(t, goose.Up(sqlDB, "migrations"), "initial Up should succeed")
+
+	_, err := pool.Exec(ctx, `
+		INSERT INTO crawl_runs (source, status, started_at, last_heartbeat_at, config)
+		VALUES ('reporterjobs', 'running', now(), now(), '{}'::jsonb)`)
+	require.NoError(t, err)
+
+	err = goose.DownTo(sqlDB, "migrations", 11)
+	require.Error(t, err, "Down must refuse while reporterjobs data exists")
+	assert.Contains(t, err.Error(), "cannot remove reporterjobs")
 }
 
 func TestSharedIngestionBusinessRelaxations(t *testing.T) {
@@ -169,7 +221,7 @@ func TestSharedIngestionBusinessRelaxations(t *testing.T) {
 	require.Error(t, err, "duplicate TIN should violate the unique index")
 
 	// data_source accepts exactly the known origins.
-	for _, source := range []string{"manual", "addisbiz", "etrade"} {
+	for _, source := range []string{"manual", "addisbiz", "etrade", "reporterjobs"} {
 		_, err = pool.Exec(ctx, `INSERT INTO businesses (registered_name, business_type, operational_status, data_source)
 			VALUES ($1, 'other', 'unknown', $2)`, "Source "+source, source)
 		require.NoError(t, err, "data_source %q should be accepted", source)
@@ -233,7 +285,7 @@ func TestSharedMigrationsUpDown(t *testing.T) {
 	var count int
 	err := pool.QueryRow(context.Background(), "SELECT count(*) FROM source_registry").Scan(&count)
 	require.NoError(t, err)
-	assert.Equal(t, 5, count, "source_registry should have five seed rows after the second Up")
+	assert.Equal(t, 6, count, "source_registry should have six seed rows after the second Up")
 }
 
 func TestSharedIngestionBackfill(t *testing.T) {
