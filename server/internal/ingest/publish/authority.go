@@ -509,17 +509,31 @@ func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, 
 }
 
 // firstCanonicalEmail returns the first published address that is valid and
-// not a known placeholder. Portal and example addresses stay in the record's
-// attribute list but never become the canonical contact.
+// is neither a known placeholder nor the portal's own support domain. Portal
+// and example addresses stay in the record's attribute list but never become
+// the canonical contact.
 func firstCanonicalEmail(emails []string) string {
 	for _, raw := range emails {
 		email, ok := ingest.NormalizeEmail(raw)
-		if !ok || ingest.IsPlaceholderEmail(email) {
+		if !ok || ingest.IsPlaceholderEmail(email) || isPortalEmail(email) {
 			continue
 		}
 		return email
 	}
 	return ""
+}
+
+// isPortalEmail reports whether an address belongs to the portal rather than
+// the company. The global header is out of extraction scope, but a description
+// can paste the support address.
+func isPortalEmail(email string) bool {
+	at := strings.LastIndex(email, "@")
+	if at < 0 {
+		return false
+	}
+	domain := strings.ToLower(email[at+1:])
+	return domain == "ethiopianreporterjobs.com" ||
+		strings.HasSuffix(domain, ".ethiopianreporterjobs.com")
 }
 
 func isPlaceholderValue(field, value string) bool {

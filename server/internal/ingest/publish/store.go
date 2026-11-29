@@ -31,12 +31,13 @@ const maxPhoneNumberLength = 50
 // every method takes the caller's *database.Queries, which is already bound to
 // the caller's pgx.Tx.
 type store struct {
-	source string
+	source    string
+	directory bool
 }
 
 func (s store) saveSourceRecord(ctx context.Context, q *database.Queries, rec *ingest.Record, payload []byte, payloadHash string, businessID pgtype.UUID, status string) (int64, error) {
 	tin := strings.TrimSpace(rec.TIN)
-	if s.source == "addisbiz" {
+	if s.directory {
 		// Directory data never sets a TIN, not even on the source record.
 		tin = ""
 	}

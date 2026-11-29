@@ -36,7 +36,8 @@ type Config struct {
 	Directory bool
 	// RefreshOwnFields lets a source replace a value it previously owned even
 	// when no stronger source disagrees. The government registry uses it for
-	// mutable legal fields; directory display names keep the review rule.
+	// mutable legal fields; reporterjobs uses it so a newer profile can replace
+	// its own values. Sources without it keep the equal-rank review rule.
 	RefreshOwnFields bool
 
 	// MergeHook is an optional extension point for sources that own tables
@@ -111,7 +112,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*Publisher, error
 		cfg:       cfg,
 		ranks:     ranks,
 		sectorIDs: sectorIDs,
-		store:     store{source: cfg.Source},
+		store:     store{source: cfg.Source, directory: cfg.Directory},
 	}, nil
 }
 

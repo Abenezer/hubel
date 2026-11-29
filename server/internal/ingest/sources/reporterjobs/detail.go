@@ -38,7 +38,7 @@ var socialHosts = []string{
 func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
-		return ingest.Result{}, fmt.Errorf("reporterjobs: parse detail %q: %w", item.URL, ingest.ErrPermanent)
+		return ingest.Result{}, fmt.Errorf("reporterjobs: parse detail %q: %w: %w", item.URL, err, ingest.ErrPermanent)
 	}
 	doc.Find("script, style, noscript").Remove()
 
@@ -215,6 +215,16 @@ func collectPhones(scopes ...*goquery.Selection) []ingest.Phone {
 				add("other", href[len("tel:"):])
 			}
 		})
+		// The technology row must contribute even when it publishes a bare
+		// number with no "Telephone:" label.
+		if row := optionRow(scope, "jobsearch-technology"); row != nil {
+			text := collapseWhitespace(row.Text())
+			if match := labeledPhonePattern.FindStringSubmatch(text); match != nil {
+				add(phoneKindFromLabel(match[1]), match[2])
+			} else {
+				add("office", text)
+			}
+		}
 		for _, match := range labeledPhonePattern.FindAllStringSubmatch(scope.Text(), -1) {
 			add(phoneKindFromLabel(match[1]), match[2])
 		}

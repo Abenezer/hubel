@@ -199,3 +199,38 @@ func TestParseDetailEmptyNameIsStillReturned(t *testing.T) {
 	assert.Empty(t, res.Record.Name)
 	assert.Equal(t, "no-name", res.Record.SourceKey)
 }
+
+func TestParseDetailIgnoresVolatileCounters(t *testing.T) {
+	first := parseDetailFixture(t, detailFixture)
+	changed := strings.NewReplacer(
+		"<small>0</small>", "<small>37</small>",
+		"<small>2585</small>", "<small>99999</small>",
+	).Replace(detailFixture)
+	second := parseDetailFixture(t, changed)
+
+	firstPayload, err := json.Marshal(first)
+	require.NoError(t, err)
+	secondPayload, err := json.Marshal(second)
+	require.NoError(t, err)
+	assert.Equal(t, string(firstPayload), string(secondPayload),
+		"posted-job and view counters must not change the hashed record")
+}
+
+func TestParseDetailFallsBackToPageHeading(t *testing.T) {
+	body := `<html><body>
+	<figure class="jobsearch-jobdetail-list">
+	  <ul class="jobsearch-jobdetail-options">
+	    <li><i class="jobsearch-icon jobsearch-maps-and-flags"></i> Addis Ababa, Ethiopia</li>
+	  </ul>
+	</figure>
+	<h1>Fallback Co</h1>
+	</body></html>`
+	rec := parseDetailFixture(t, body)
+	assert.Equal(t, "Fallback Co", rec.Name)
+}
+
+func TestParseDetailReadsBareTechnologyPhone(t *testing.T) {
+	body := strings.Replace(detailFixture, "Telephone: +251-116-147199", "+251-116-147199", 1)
+	rec := parseDetailFixture(t, body)
+	assert.Equal(t, []ingest.Phone{{Kind: "office", Number: "+251-116-147199"}}, rec.Phones)
+}

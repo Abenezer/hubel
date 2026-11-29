@@ -15,8 +15,10 @@ import (
 const (
 	// BaseURL is the canonical origin used for seeds and absolute links.
 	BaseURL = "https://www.ethiopianreporterjobs.com"
+
+	sitemapIndexPath = "/sitemap_index.xml"
 	// SitemapIndexURL is the published sitemap index.
-	SitemapIndexURL = BaseURL + "/sitemap_index.xml"
+	SitemapIndexURL = BaseURL + sitemapIndexPath
 
 	// KindSitemap is the sitemap index or one employer sitemap.
 	KindSitemap = "sitemap"
@@ -51,7 +53,7 @@ func (a *Adapter) Name() string { return "reporterjobs" }
 func (a *Adapter) Seeds() []ingest.WorkItem {
 	return []ingest.WorkItem{{
 		Kind:  KindSitemap,
-		URL:   a.baseURL + "/sitemap_index.xml",
+		URL:   a.baseURL + sitemapIndexPath,
 		Key:   "index",
 		Depth: 0,
 	}}

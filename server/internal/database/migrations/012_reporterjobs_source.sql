@@ -66,25 +66,40 @@ JOIN sectors s ON s.slug = mapping.sector_slug;
 DO $$
 DECLARE
     n bigint := 0;
+    ref_table text := '';
 BEGIN
-    SELECT count(*) INTO n FROM business_source_records WHERE source = 'reporterjobs';
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_sources WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_attributes WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_categories WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_phones WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_field_provenance WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_conflicts
+    SELECT count(*), 'business_source_records' INTO n, ref_table
+        FROM business_source_records WHERE source = 'reporterjobs';
+    IF n = 0 THEN SELECT count(*), 'business_sources' INTO n, ref_table
+        FROM business_sources WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'business_attributes' INTO n, ref_table
+        FROM business_attributes WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'business_categories' INTO n, ref_table
+        FROM business_categories WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'business_phones' INTO n, ref_table
+        FROM business_phones WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'business_field_provenance' INTO n, ref_table
+        FROM business_field_provenance WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'business_conflicts' INTO n, ref_table
+        FROM business_conflicts
         WHERE candidate_source = 'reporterjobs' OR chosen_source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM business_match_candidates
+    IF n = 0 THEN SELECT count(*), 'business_match_candidates' INTO n, ref_table
+        FROM business_match_candidates
         WHERE left_source = 'reporterjobs' OR right_source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM crawl_runs WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM crawl_work WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM crawl_usage WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM crawl_commands WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM crawl_worker_state WHERE source = 'reporterjobs'; END IF;
-    IF n = 0 THEN SELECT count(*) INTO n FROM businesses WHERE data_source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'crawl_runs' INTO n, ref_table
+        FROM crawl_runs WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'crawl_work' INTO n, ref_table
+        FROM crawl_work WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'crawl_usage' INTO n, ref_table
+        FROM crawl_usage WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'crawl_commands' INTO n, ref_table
+        FROM crawl_commands WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'crawl_worker_state' INTO n, ref_table
+        FROM crawl_worker_state WHERE source = 'reporterjobs'; END IF;
+    IF n = 0 THEN SELECT count(*), 'businesses' INTO n, ref_table
+        FROM businesses WHERE data_source = 'reporterjobs'; END IF;
     IF n > 0 THEN
-        RAISE EXCEPTION 'cannot remove reporterjobs: % rows still reference it; use the source-removal runbook', n;
+        RAISE EXCEPTION 'cannot remove reporterjobs: % rows in % still reference it; use the source-removal runbook', n, ref_table;
     END IF;
 END $$;
 -- +goose StatementEnd

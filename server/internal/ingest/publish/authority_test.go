@@ -664,3 +664,24 @@ func TestPlaceholderEmailIsNotCanonical(t *testing.T) {
 	require.True(t, b.ContactEmail.Valid)
 	assert.Equal(t, "info@real.example", b.ContactEmail.String)
 }
+
+func TestPortalSupportEmailIsNotCanonical(t *testing.T) {
+	p := setupPublisher(t, "reporterjobs")
+	rec := directoryRecord("rj-portal-1", "PORTAL CO")
+	rec.Emails = []string{"support@ethiopianreporterjobs.com"}
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+
+	b := mustBusiness(t, res.BusinessID)
+	assert.False(t, b.ContactEmail.Valid, "the portal's own support email is never canonical")
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "missing_email"))
+
+	second := directoryRecord("rj-portal-2", "PORTAL CO TWO")
+	second.Emails = []string{"support@ethiopianreporterjobs.com", "info@portaltwo.example"}
+	res = publishRecord(t, p, second)
+	require.True(t, res.Created)
+	b = mustBusiness(t, res.BusinessID)
+	require.True(t, b.ContactEmail.Valid)
+	assert.Equal(t, "info@portaltwo.example", b.ContactEmail.String)
+}

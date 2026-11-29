@@ -28,7 +28,7 @@ type sitemapLoc struct {
 func (a *Adapter) parseSitemap(item ingest.WorkItem, body []byte) (ingest.Result, error) {
 	var doc sitemapDoc
 	if err := xml.Unmarshal(body, &doc); err != nil {
-		return ingest.Result{}, fmt.Errorf("reporterjobs: parse sitemap %q: %w", item.URL, ingest.ErrPermanent)
+		return ingest.Result{}, fmt.Errorf("reporterjobs: parse sitemap %q: %w: %w", item.URL, err, ingest.ErrPermanent)
 	}
 
 	builder := newWorkBuilder()

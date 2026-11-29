@@ -520,4 +520,6 @@ func TestDryRunRuntimeIncludesReporterjobs(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rt.Sources["reporterjobs"])
 	assert.Equal(t, int64(1234), rt.Budgets["reporterjobs"])
+	assert.Equal(t, "reporterjobs", rt.DepsBySource["reporterjobs"].Config.Source)
+	assert.Equal(t, int64(1234), rt.DepsBySource["reporterjobs"].Config.DailyRequestBudget)
 }

@@ -384,6 +384,15 @@ func newRuntime(
 		}
 	}
 
+	if needs.has(needSources) && store == nil {
+		// A dry run builds no write path. Give reporterjobs its own source
+		// config instead of inheriting the AddisBiz defaults.
+		reporterDeps := rt.Deps
+		reporterDeps.Config.Source = "reporterjobs"
+		reporterDeps.Config.DailyRequestBudget = cfg.ReporterJobsDailyRequestBudget
+		rt.DepsBySource = map[string]ingest.Deps{"reporterjobs": reporterDeps}
+	}
+
 	if store != nil {
 		portalCfg := etradePortalConfig(cfg)
 
