@@ -526,17 +526,21 @@ func firstCanonicalEmail(emails []string) string {
 	return ""
 }
 
-// isPortalEmail reports whether an address belongs to the portal rather than
-// the company. The global header is out of extraction scope, but a description
-// can paste the support address.
+// isPortalEmail reports whether an address belongs to a portal rather than the
+// company. The global header is out of extraction scope, but a description can
+// paste the support address, and a profile can republish the portal's own.
 func isPortalEmail(email string) bool {
 	at := strings.LastIndex(email, "@")
 	if at < 0 {
 		return false
 	}
 	domain := strings.ToLower(email[at+1:])
-	return domain == "ethiopianreporterjobs.com" ||
-		strings.HasSuffix(domain, ".ethiopianreporterjobs.com")
+	for _, portal := range []string{"ethiopianreporterjobs.com", "ethiojobs.net"} {
+		if domain == portal || strings.HasSuffix(domain, "."+portal) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPlaceholderValue(field, value string) bool {

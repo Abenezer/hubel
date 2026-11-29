@@ -532,6 +532,7 @@ func TestPageSourceSpecsAreComplete(t *testing.T) {
 		assert.NotEmpty(t, spec.Name)
 		assert.NotNil(t, spec.Adapter, spec.Name)
 		assert.NotNil(t, spec.Budget, spec.Name)
+		assert.Equal(t, spec.Name, spec.Adapter().Name(), "adapter and registry names must match")
 		assert.False(t, seen[spec.Name], "duplicate spec %s", spec.Name)
 		seen[spec.Name] = true
 		assert.Greater(t, spec.Budget(testConfig()), int64(0), spec.Name)

@@ -41,15 +41,16 @@ a sample company shows its phones, email, website, industry, logo, and full
 description.
 
 The Ethiojobs source also starts `stopped`; migration 013 seeds its control row.
-Start it from the admin console when ready. A full pass is expected to take about
-5,739 requests (1 company sitemap + 5,738 company profiles) and roughly 96
-minutes at the shared 1 request/second pace. After it completes, measure whether
-the source earned its place:
+Start it from the admin console when ready. The sitemap lists 5,738 URLs but only
+5,665 distinct companies (the site repeats some slugs); the adapter dedupes them,
+so a full pass is about 5,666 requests (1 sitemap + 5,665 profiles) and roughly
+95 minutes at the shared 1 request/second pace. After it completes, measure
+whether the source earned its place:
 
 ```sql
--- created vs linked
-SELECT count(*) FILTER (WHERE action = 'created') AS created,
-       count(*) FILTER (WHERE action = 'linked')  AS linked
+-- created vs linked (publish_status: applied = created)
+SELECT count(*) FILTER (WHERE publish_status = 'applied')              AS created,
+       count(*) FILTER (WHERE publish_status IN ('linked','updated'))  AS linked
 FROM business_source_records WHERE source = 'ethiojobs';
 
 -- canonical rows whose email only ethiojobs could supply
@@ -611,11 +612,11 @@ the values from the password-manager copy as shown in §5, then rerun the comman
 
 ### 11.5 A deploy hangs at startup or migrations look stuck
 
-The API and both crawlers run goose migrations at boot. Concurrent attempts are
+The API and every crawler run goose migrations at boot. Concurrent attempts are
 serialized with a Postgres session lock. If a deploy hangs during startup, one
 process may be waiting on that lock or on a long migration.
 
-Check the logs for all three migration runners:
+Check the logs for every migration runner:
 
 ```bash
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-api

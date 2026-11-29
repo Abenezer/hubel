@@ -8,13 +8,9 @@ import (
 	"hubel/server/internal/ingest/identity"
 )
 
-// portalPhones are the job portal's own switchboard numbers. They appear in
-// page chrome and must never become a company's phone.
-var portalPhones = map[string]bool{
-	"0116198020":    true,
-	"251116198020":  true,
-	"+251116198020": true,
-}
+// portalPhoneLast9 is the job portal's own switchboard, keyed by its national
+// number so every published formatting is excluded.
+const portalPhoneLast9 = "116198020"
 
 // normalizeEmail returns a bare address and rejects display-name forms,
 // malformed values, placeholders, and the portal's own domain.
@@ -38,11 +34,11 @@ func normalizePhones(values []string) []ingest.Phone {
 	seen := make(map[string]bool, len(values))
 	for _, raw := range values {
 		raw = strings.TrimSpace(raw)
-		if raw == "" || portalPhones[raw] {
+		if raw == "" {
 			continue
 		}
 		e164, last9 := identity.NormalizePhone(raw)
-		if len(last9) != 9 || seen[last9] {
+		if len(last9) != 9 || last9 == portalPhoneLast9 || seen[last9] {
 			continue
 		}
 		seen[last9] = true

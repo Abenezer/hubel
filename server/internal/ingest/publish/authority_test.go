@@ -14,6 +14,12 @@ import (
 	"hubel/server/internal/ingest"
 )
 
+// isDirectoryTestSource mirrors the registry's directory flag for the test
+// helpers, so a publisher test runs with production's config.
+func isDirectoryTestSource(source string) bool {
+	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs"
+}
+
 // newTestPublisher builds a publisher against the shared test database without
 // truncating it. Multi-source tests call setupPublisher once and then add the
 // other sources with this helper.
@@ -25,7 +31,7 @@ func newTestPublisher(t *testing.T, source string, cfg Config) *Publisher {
 	require.NotNil(t, testPool, "postgres test container was not started")
 
 	cfg.Source = source
-	cfg.Directory = source == "addisbiz" || source == "reporterjobs"
+	cfg.Directory = isDirectoryTestSource(source)
 	p, err := New(context.Background(), testPool, cfg)
 	require.NoError(t, err)
 	return p
@@ -47,7 +53,7 @@ func setupPublisherConfig(t *testing.T, source string, cfg Config) *Publisher {
 	require.NoError(t, err)
 
 	cfg.Source = source
-	cfg.Directory = source == "addisbiz" || source == "reporterjobs"
+	cfg.Directory = isDirectoryTestSource(source)
 	p, err := New(ctx, testPool, cfg)
 	require.NoError(t, err)
 	return p
@@ -778,4 +784,38 @@ func TestEthiojobsFillsEmptyWebsite(t *testing.T) {
 	b := mustBusiness(t, first.BusinessID)
 	require.True(t, b.Website.Valid)
 	assert.Equal(t, "https://gap.example", b.Website.String)
+}
+
+func TestEthiojobsPortalEmailIsNotCanonical(t *testing.T) {
+	p := setupPublisher(t, "ethiojobs")
+	rec := directoryRecord("ej-portal", "PORTAL CO")
+	rec.Emails = []string{"support@ethiojobs.net"}
+	res := publishRecord(t, p, rec)
+	require.True(t, res.Created)
+
+	b := mustBusiness(t, res.BusinessID)
+	assert.False(t, b.ContactEmail.Valid)
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "missing_email"))
+}
+
+func TestEthiojobsDirectoryPublisherSeedsFlags(t *testing.T) {
+	p := setupPublisher(t, "ethiojobs")
+	res := publishRecord(t, p, directoryRecord("ej-seed", "SEED CO"))
+	require.True(t, res.Created)
+
+	flags := qualityFlags(t, res.BusinessID)
+	assert.Equal(t, true, flags["unverified_directory"])
+	assert.Equal(t, true, flags["missing_tin"])
+}
+
+// qualityFlags returns a business's decoded JSON flags.
+func qualityFlags(t *testing.T, id uuid.UUID) map[string]any {
+	t.Helper()
+	var raw []byte
+	require.NoError(t, testPool.QueryRow(context.Background(),
+		`SELECT quality_flags FROM businesses WHERE id = $1`, id).Scan(&raw))
+	var flags map[string]any
+	require.NoError(t, json.Unmarshal(raw, &flags))
+	return flags
 }

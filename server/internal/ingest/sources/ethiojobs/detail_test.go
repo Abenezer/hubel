@@ -69,7 +69,12 @@ func hasFlag(t *testing.T, rec *ingest.Record, name string) bool {
 // carries a second copy, so mutating only one would make tests flaky.
 func withCompanyField(t *testing.T, key, rawJSON string) []byte {
 	t.Helper()
-	body := string(readFixture(t))
+	return withCompanyFieldOn(t, string(readFixture(t)), key, rawJSON)
+}
+
+// withCompanyFieldOn is withCompanyField against an already-modified page.
+func withCompanyFieldOn(t *testing.T, body, key, rawJSON string) []byte {
+	t.Helper()
 	const open = `<script id="__NEXT_DATA__" type="application/json">`
 	start := indexOf(body, open)
 	require.GreaterOrEqual(t, start, 0, "fixture must keep the next data script")
@@ -235,4 +240,43 @@ func TestFlagsForEmptyProfile(t *testing.T) {
 	assert.True(t, hasFlag(t, rec, "missing_description"))
 	assert.True(t, hasFlag(t, rec, "industry_missing"))
 	assert.Empty(t, rec.Categories)
+}
+
+func TestWebsiteFallsBackToSocialCompanyURL(t *testing.T) {
+	body := withCompanyField(t, "website", `""`)
+	body = withCompanyFieldOn(t, string(body), "social", `{"companyUrl":"www.fhi360.example"}`)
+	res, err := New().Parse(detailItem("social-site"), body)
+	require.NoError(t, err)
+	assert.Equal(t, "https://www.fhi360.example", res.Record.Website)
+}
+
+func TestTinFromPairArraySocial(t *testing.T) {
+	body := withCompanyField(t, "social", `["tinNumber","0001796424"]`)
+	res, err := New().Parse(detailItem("social-tin"), body)
+	require.NoError(t, err)
+	assert.Equal(t, "0001796424", attributeValue(t, res.Record, "tin"))
+}
+
+func TestSocialObjectBecomesLinks(t *testing.T) {
+	body := withCompanyField(t, "social", `{"Facebook":"https://facebook.com/acme","LinkedIn":"https://linkedin.com/company/acme"}`)
+	res, err := New().Parse(detailItem("social-links"), body)
+	require.NoError(t, err)
+
+	links := attributeByKey(res.Record, "links")
+	require.NotNil(t, links)
+	items, ok := links.Raw["items"].([]map[string]string)
+	require.True(t, ok)
+	assert.Len(t, items, 2)
+}
+
+func TestPayloadInsideArrayIsStillFound(t *testing.T) {
+	body := `<html><body><h1 class="heading1">Fallback Co</h1>`
+	body += `<script id="__NEXT_DATA__" type="application/json">` +
+		`{"props":{"pageProps":{"wrapper":{"items":[{"name":"Array Co","listings_id":"arr-1",` +
+		`"email":"jobs@array.example","website":null,"industry":null}]}}}}` +
+		`</script></body></html>`
+	res, err := New().Parse(detailItem("array-co"), []byte(body))
+	require.NoError(t, err)
+	assert.Equal(t, "Array Co", res.Record.Name)
+	assert.Equal(t, []string{"jobs@array.example"}, res.Record.Emails)
 }

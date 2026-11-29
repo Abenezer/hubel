@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -82,20 +83,18 @@ func nestedObject(root map[string]any, keys ...string) (map[string]any, bool) {
 // rather than hard-coding the path keeps the adapter working when the site
 // reshapes its wrapper.
 func findCompany(value any) map[string]any {
-	object, ok := value.(map[string]any)
-	if !ok {
-		return nil
-	}
-	if isCompanyObject(object) {
-		return object
-	}
-	for _, child := range object {
-		if found := findCompany(child); found != nil {
-			return found
+	switch node := value.(type) {
+	case map[string]any:
+		if isCompanyObject(node) {
+			return node
 		}
-	}
-	if list, ok := value.([]any); ok {
-		for _, child := range list {
+		for _, child := range node {
+			if found := findCompany(child); found != nil {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range node {
 			if found := findCompany(child); found != nil {
 				return found
 			}
@@ -122,7 +121,11 @@ func isCompanyObject(object map[string]any) bool {
 // fillFromPayload maps the structured company record onto the shared Record.
 func fillFromPayload(rec *ingest.Record, company map[string]any) {
 	rec.Name = stringField(company, "name")
+	social := socialFields(company)
 	rec.Website = normalizeWebsite(stringField(company, "website"))
+	if rec.Website == "" {
+		rec.Website = normalizeWebsite(social["companyUrl"])
+	}
 
 	industry, parent := industryOf(company)
 	if category, ok := categoryFor(industry, parent); ok {
@@ -341,8 +344,54 @@ func industryOf(company map[string]any) (string, string) {
 // tinOf reads an optional TIN from the payload's social object. It is stored
 // as an attribute only: a directory-scraped TIN is never a trusted key.
 func tinOf(company map[string]any) string {
-	social, _ := company["social"].(map[string]any)
-	return strings.TrimSpace(stringField(social, "tinNumber"))
+	return strings.TrimSpace(socialFields(company)["tinNumber"])
+}
+
+// socialFields normalizes the payload's social member, which arrives as an
+// object, as a ["label", value] pair list, or as objects with type/url members.
+func socialFields(company map[string]any) map[string]string {
+	out := make(map[string]string, 6)
+	switch social := company["social"].(type) {
+	case map[string]any:
+		for key, value := range social {
+			if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+				out[key] = strings.TrimSpace(text)
+			}
+		}
+	case []any:
+		// A bare pair list, ["label", value], is one entry; a list of pairs or
+		// objects is many.
+		if len(social) == 2 {
+			if label, ok := social[0].(string); ok {
+				if value, ok := social[1].(string); ok && strings.TrimSpace(value) != "" {
+					out[strings.TrimSpace(label)] = strings.TrimSpace(value)
+				}
+				return out
+			}
+		}
+		for _, entry := range social {
+			switch item := entry.(type) {
+			case []any:
+				if len(item) == 2 {
+					if label, ok := item[0].(string); ok {
+						if value, ok := item[1].(string); ok && strings.TrimSpace(value) != "" {
+							out[strings.TrimSpace(label)] = strings.TrimSpace(value)
+						}
+					}
+				}
+			case map[string]any:
+				label := stringField(item, "type")
+				if label == "" {
+					label = stringField(item, "name")
+				}
+				value := stringField(item, "url")
+				if label != "" && value != "" {
+					out[label] = value
+				}
+			}
+		}
+	}
+	return out
 }
 
 // phoneFields collects every phone the payload publishes, tolerating both
@@ -419,15 +468,34 @@ func collectEmails(company map[string]any, descriptionHTML string) []string {
 
 // collectLinks reads the payload's social object into kind/href/text items.
 func collectLinks(company map[string]any) []map[string]string {
-	social, ok := company["social"].(map[string]any)
-	if !ok || len(social) == 0 {
+	social := socialFields(company)
+	if len(social) == 0 {
 		return nil
 	}
+
+	// Known labels first, then anything else in sorted order, so the record
+	// stays byte-stable across runs.
 	order := []string{"Facebook", "Twitter", "LinkedIn", "Instagram", "YouTube", "companyUrl"}
-	out := make([]map[string]string, 0, len(order))
+	rest := make([]string, 0, len(social))
+	for label := range social {
+		known := false
+		for _, candidate := range order {
+			if candidate == label {
+				known = true
+				break
+			}
+		}
+		if !known {
+			rest = append(rest, label)
+		}
+	}
+	sort.Strings(rest)
+	order = append(order, rest...)
+
+	out := make([]map[string]string, 0, len(social))
 	seen := make(map[string]bool)
 	for _, label := range order {
-		href := strings.TrimSpace(stringField(social, label))
+		href := normalizeWebsite(social[label])
 		if href == "" || seen[href] {
 			continue
 		}

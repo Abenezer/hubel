@@ -36,3 +36,10 @@ func TestNormalizeEmailRejectsPortalAddress(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "Person@Company.example", email)
 }
+
+func TestPortalPhoneExclusionIgnoresFormatting(t *testing.T) {
+	got := normalizePhones([]string{
+		"011 619 8020", "+251 11 619 8020", "251-11-619-8020", "+251911432784",
+	})
+	assert.Equal(t, []ingest.Phone{{Kind: "office", Number: "+251911432784"}}, got)
+}
