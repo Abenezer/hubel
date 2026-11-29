@@ -21,12 +21,12 @@ import (
 // field's list has no authority over it at all (directory TINs, for example).
 var fieldAuthority = map[string][]string{
 	"tin":                {"owner", "etrade"},
-	"registered_name":    {"etrade", "owner", "manual", "addisbiz"},
-	"trade_name":         {"owner", "addisbiz", "etrade", "manual"},
+	"registered_name":    {"etrade", "owner", "manual", "reporterjobs", "addisbiz"},
+	"trade_name":         {"owner", "etrade", "manual", "reporterjobs", "addisbiz"},
 	"registration_date":  {"etrade", "owner", "manual"},
 	"operational_status": {"etrade", "owner", "manual"},
-	"address":            {"owner", "etrade", "manual", "addisbiz"},
-	"website":            {"owner", "addisbiz", "etrade", "manual"},
+	"address":            {"owner", "etrade", "manual", "reporterjobs", "addisbiz"},
+	"website":            {"owner", "addisbiz", "etrade", "manual", "reporterjobs"},
 	"business_type":      {"etrade", "owner", "manual", "addisbiz"},
 	"registered_name_am": {"etrade", "owner", "manual"},
 	"source_reg_no":      {"etrade", "owner", "manual"},

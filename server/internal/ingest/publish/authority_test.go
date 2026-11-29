@@ -516,3 +516,105 @@ func TestPrimaryPhoneFollowsAuthorityAndRecency(t *testing.T) {
 		SELECT number FROM business_phones
 		WHERE business_id = $1 AND is_primary`, recencyID))
 }
+
+// anchorSourceRecord pre-links a source record to an existing business, as a
+// previous crawl would have done, using a distinct payload so the next publish
+// takes the republish path. Authority tests then exercise field precedence
+// without depending on the identity match score.
+func anchorSourceRecord(t *testing.T, p *Publisher, rec *ingest.Record, businessID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := testPool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	stale := *rec
+	stale.Name = "PREVIOUS PAYLOAD"
+	payload, err := json.Marshal(&stale)
+	require.NoError(t, err)
+
+	q := p.queries.WithTx(tx)
+	_, err = p.store.saveSourceRecord(ctx, q, &stale, payload, sha256Hex(payload), toPgUUID(businessID), "linked")
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+}
+
+func TestReporterjobsNameRanksAboveAddisbizBelowEtrade(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-1", "OLD DIRECTORY NAME")
+	first := publishRecord(t, pAddis, addis)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-1", "NEW REPORTER NAME")
+	anchorSourceRecord(t, pReporter, reporter, first.BusinessID)
+
+	res := publishRecord(t, pReporter, reporter)
+	require.Equal(t, "updated", res.Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	assert.Equal(t, "NEW REPORTER NAME", b.RegisteredName)
+	require.True(t, b.TradeName.Valid)
+	assert.Equal(t, "NEW REPORTER NAME", b.TradeName.String)
+}
+
+func TestEtradeNameStaysAboveReporterjobs(t *testing.T) {
+	pEtrade := setupPublisher(t, "etrade")
+	etrade := etradeRecord("et-1", "LEGAL NAME PLC")
+	etrade.TIN = "0012345678"
+	first := publishRecord(t, pEtrade, etrade)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-1", "DISPLAY NAME")
+	anchorSourceRecord(t, pReporter, reporter, first.BusinessID)
+
+	res := publishRecord(t, pReporter, reporter)
+	require.Equal(t, "updated", res.Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	assert.Equal(t, "LEGAL NAME PLC", b.RegisteredName)
+	require.True(t, b.TradeName.Valid)
+	assert.Equal(t, "DISPLAY NAME", b.TradeName.String)
+}
+
+func TestReporterjobsAddressBeatsAddisbiz(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-1", "SAME CO")
+	addis.Address = ingest.Address{Street: "OLD STREET", City: "Addis Ababa", Country: "Ethiopia"}
+	first := publishRecord(t, pAddis, addis)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-1", "SAME CO")
+	reporter.Address = ingest.Address{Street: "NEW STREET", City: "Addis Ababa", Country: "Ethiopia"}
+	anchorSourceRecord(t, pReporter, reporter, first.BusinessID)
+
+	res := publishRecord(t, pReporter, reporter)
+	require.Equal(t, "updated", res.Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	assert.Contains(t, b.Address, "NEW STREET")
+	assert.NotContains(t, b.Address, "OLD STREET")
+}
+
+func TestReporterjobsWebsiteOnlyFillsGaps(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-web-1", "WEB CO")
+	addis.Website = "https://old.example"
+	first := publishRecord(t, pAddis, addis)
+	require.True(t, first.Created)
+
+	pReporter := newTestPublisher(t, "reporterjobs", Config{})
+	reporter := directoryRecord("rj-web-1", "WEB CO")
+	reporter.Website = "https://new.example"
+	anchorSourceRecord(t, pReporter, reporter, first.BusinessID)
+
+	res := publishRecord(t, pReporter, reporter)
+	require.Equal(t, "updated", res.Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	require.True(t, b.Website.Valid)
+	assert.Equal(t, "https://old.example", b.Website.String,
+		"reporterjobs is appended last for website and only fills an empty field")
+}
