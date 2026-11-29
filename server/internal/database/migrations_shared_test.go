@@ -132,6 +132,7 @@ func TestSharedIngestionSchema(t *testing.T) {
 		{"etrade", 20},
 		{"manual", 30},
 		{"reporterjobs", 35},
+		{"ethiojobs", 38},
 		{"addisbiz", 40},
 		{"unknown", 50},
 	}, got)
@@ -221,7 +222,7 @@ func TestSharedIngestionBusinessRelaxations(t *testing.T) {
 	require.Error(t, err, "duplicate TIN should violate the unique index")
 
 	// data_source accepts exactly the known origins.
-	for _, source := range []string{"manual", "addisbiz", "etrade", "reporterjobs"} {
+	for _, source := range []string{"manual", "addisbiz", "etrade", "reporterjobs", "ethiojobs"} {
 		_, err = pool.Exec(ctx, `INSERT INTO businesses (registered_name, business_type, operational_status, data_source)
 			VALUES ($1, 'other', 'unknown', $2)`, "Source "+source, source)
 		require.NoError(t, err, "data_source %q should be accepted", source)
@@ -285,7 +286,7 @@ func TestSharedMigrationsUpDown(t *testing.T) {
 	var count int
 	err := pool.QueryRow(context.Background(), "SELECT count(*) FROM source_registry").Scan(&count)
 	require.NoError(t, err)
-	assert.Equal(t, 6, count, "source_registry should have six seed rows after the second Up")
+	assert.Equal(t, 7, count, "source_registry should have seven seed rows after the second Up")
 }
 
 func TestSharedIngestionBackfill(t *testing.T) {
@@ -507,4 +508,38 @@ func TestCaptureCompleteDownDedupesOldKey(t *testing.T) {
 	var remaining int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM business_categories WHERE business_id = $1`, businessID).Scan(&remaining))
 	assert.Equal(t, 1, remaining, "the old unique key allows one row per category slug")
+}
+
+func TestEthiojobsSourceSeed(t *testing.T) {
+	pool := newMigratedSharedPool(t)
+	ctx := context.Background()
+
+	var desired string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT desired_state FROM crawl_control WHERE source='ethiojobs'`).Scan(&desired))
+	assert.Equal(t, "stopped", desired)
+
+	var aliases int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM sector_aliases WHERE source='ethiojobs'`).Scan(&aliases))
+	assert.Equal(t, 20, aliases)
+
+	_, err := pool.Exec(ctx, `INSERT INTO businesses
+		(registered_name, business_type, operational_status, data_source)
+		VALUES ('Ethio Test', 'other', 'unknown', 'ethiojobs')`)
+	require.NoError(t, err)
+
+	var displayName, kind string
+	var rank int
+	var enabled, retry, reindex bool
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT display_name, kind, trust_rank, enabled, supports_retry, supports_reindex
+		FROM source_registry WHERE source='ethiojobs'`).
+		Scan(&displayName, &kind, &rank, &enabled, &retry, &reindex))
+	assert.Equal(t, "Ethiojobs", displayName)
+	assert.Equal(t, "page", kind)
+	assert.Equal(t, 38, rank)
+	assert.True(t, enabled)
+	assert.True(t, retry)
+	assert.True(t, reindex)
 }
