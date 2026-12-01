@@ -71,14 +71,15 @@ func (a *Adapter) Accepts(kind, contentType string) bool {
 	}
 }
 
-// Parse dispatches one fetched page to its extractor. Detail extraction is
-// added by its own task.
+// Parse dispatches one fetched page to its extractor.
 func (a *Adapter) Parse(item ingest.WorkItem, body []byte) (ingest.Result, error) {
 	switch item.Kind {
 	case KindBrowse:
 		return a.parseBrowse(item, body)
 	case KindCategory:
 		return a.parseCategory(item, body)
+	case KindDetail:
+		return a.parseDetail(item, body)
 	default:
 		return ingest.Result{}, fmt.Errorf("ethyp: unknown work kind %q: %w", item.Kind, ingest.ErrPermanent)
 	}
