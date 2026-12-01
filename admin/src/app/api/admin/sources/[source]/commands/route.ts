@@ -1,7 +1,7 @@
 import { adminApiFetch } from "@/lib/api";
 import { errorResponse, forwardResponse, isJSON, isSameOrigin } from "@/lib/bff";
 
-const allowed = new Set(["start", "pause", "stop", "retry", "reindex"]);
+const allowed = new Set(["start", "pause", "stop", "retry", "reindex", "backfill_categories"]);
 
 export async function POST(
   request: Request,
@@ -20,7 +20,11 @@ export async function POST(
     reason?: unknown;
   } | null;
   if (!payload || typeof payload.command !== "string" || !allowed.has(payload.command)) {
-    return errorResponse(400, "Invalid Command", "command must be start, pause, stop, retry, or reindex.");
+    return errorResponse(
+      400,
+      "Invalid Command",
+      "command must be start, pause, stop, retry, reindex, or backfill_categories.",
+    );
   }
 
   const response = await adminApiFetch(

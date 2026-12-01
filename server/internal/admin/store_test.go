@@ -423,6 +423,22 @@ func TestStoreCreateCommand(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestStoreCreateCommandBackfillCategoriesIsEtradeOnly(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	cmd, _, err := store.CreateCommand(ctx, "etrade", CommandInput{
+		Command: "backfill_categories", RequestedBy: "alice",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "backfill_categories", cmd.Command)
+
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "backfill_categories", RequestedBy: "alice",
+	})
+	assert.ErrorIs(t, err, ErrUnsupportedCommand)
+}
+
 func TestStoreListCommands(t *testing.T) {
 	store := setupAdmin(t)
 	ctx := context.Background()

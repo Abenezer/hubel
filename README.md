@@ -593,7 +593,7 @@ All routes are prefixed with `/api/v1`. Errors use RFC 7807 problem+json.
 | `GET` | `/admin/sources` | Admin | Crawler source summary |
 | `GET` | `/admin/sources/{source}/status` | Admin | Unified crawler status |
 | `GET` | `/admin/sources/{source}/runs` | Admin | Run history |
-| `POST` | `/admin/sources/{source}/commands` | Admin | Start, pause, stop, retry, reindex |
+| `POST` | `/admin/sources/{source}/commands` | Admin | Start, pause, stop, retry, reindex, backfill_categories |
 | `GET` | `/admin/registry/status` | Admin | eTrade registry status |
 | `GET` | `/admin/registry/tin/{tin}/source` | Admin | Raw official payloads |
 
@@ -647,7 +647,13 @@ Operators drive crawlers from the admin console rather than SSH:
   as `running` and resumes automatically.
 
 CLI equivalents remain available for break-glass use: `run`, `serve`, `status`,
-`retry`, `reindex`, `revalidate`, `survey`.
+`retry`, `reindex`, `revalidate`, `survey`, `backfill-categories`.
+
+The eTrade crawler derives each business's category values from licence
+`SubGroups` descriptions plus the broad ESIC major division. `backfill_categories`
+(and `crawler backfill-categories --source etrade`) rebuilds those rows from the
+licences already stored, without portal requests. The admin crawler page exposes
+it as **Update data**.
 
 ### Runbooks
 

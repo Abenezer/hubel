@@ -653,6 +653,34 @@ func TestServeRunsSurveyCommandWhenIdle(t *testing.T) {
 	})
 }
 
+func TestServeRunsBackfillCategoriesCommandWhenIdle(t *testing.T) {
+	ctl := newFakeControl(control.DesiredStopped)
+	ctl.commands = []control.Command{{ID: 1, Source: "etrade", Command: "backfill_categories", Args: json.RawMessage(`{"chunk_size":100}`)}}
+	runner := newTestRunner(&fakePageSource{}, ctl, &fakeRuns{})
+	runner.source = "etrade"
+	called := make(chan string, 1)
+	runner.rt.BackfillCategories = func(_ context.Context, args json.RawMessage) (string, error) {
+		called <- string(args)
+		return "updated 4 categories across 2 businesses", nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = runner.serve(ctx) }()
+
+	select {
+	case got := <-called:
+		assert.JSONEq(t, `{"chunk_size":100}`, got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("backfill_categories command was not executed")
+	}
+	waitFor(t, "backfill result recorded", func() bool {
+		ctl.mu.Lock()
+		defer ctl.mu.Unlock()
+		return ctl.commands[0].Result != nil && *ctl.commands[0].Result == "updated 4 categories across 2 businesses"
+	})
+}
+
 func TestServeSurveyCommandErrorIsRecorded(t *testing.T) {
 	ctl := newFakeControl(control.DesiredStopped)
 	ctl.commands = []control.Command{{ID: 1, Source: "etrade", Command: "survey", Args: json.RawMessage(`{}`)}}

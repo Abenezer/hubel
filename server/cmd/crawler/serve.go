@@ -549,21 +549,30 @@ func (r *serveRunner) executeCommands(ctx context.Context) {
 			}
 		}
 
-		// Surveys need the etrade advisory lock, so they only run while no
-		// crawl is active. A running crawler leaves the command queued.
-		if r.rt != nil && r.rt.Survey != nil && !r.hasActiveRun() {
-			cmds, err := r.control.PendingCommands(ctx, r.source,
-				[]string{control.CommandSurvey}, 1)
-			if err == nil && len(cmds) > 0 {
-				claimed, ok, cerr := r.control.ClaimCommand(ctx, cmds[0].ID, r.workerID)
-				if cerr == nil && ok {
-					result, errText := r.runServiceCommand(ctx, *claimed)
-					if ferr := r.control.FinishCommand(ctx, claimed.ID, result, errText); ferr != nil {
-						r.log.Warn().Err(ferr).Msg("serve: finish survey command")
-					}
-				}
-			}
-		}
+		// Surveys need the etrade advisory lock, and category backfills need a
+		// stable category set, so both only run while no crawl is active. A
+		// running crawler leaves the command queued.
+		r.runIdleCommand(ctx, control.CommandSurvey, r.rt != nil && r.rt.Survey != nil)
+		r.runIdleCommand(ctx, control.CommandBackfillCategories, r.rt != nil && r.rt.BackfillCategories != nil)
+	}
+}
+
+// runIdleCommand consumes one queued command only when no crawl is active.
+func (r *serveRunner) runIdleCommand(ctx context.Context, command string, supported bool) {
+	if !supported || r.rt == nil || r.hasActiveRun() {
+		return
+	}
+	cmds, err := r.control.PendingCommands(ctx, r.source, []string{command}, 1)
+	if err != nil || len(cmds) == 0 {
+		return
+	}
+	claimed, ok, err := r.control.ClaimCommand(ctx, cmds[0].ID, r.workerID)
+	if err != nil || !ok {
+		return
+	}
+	result, errText := r.runServiceCommand(ctx, *claimed)
+	if err := r.control.FinishCommand(ctx, claimed.ID, result, errText); err != nil {
+		r.log.Warn().Err(err).Msg("serve: finish " + command + " command")
 	}
 }
 
@@ -614,6 +623,15 @@ func (r *serveRunner) runServiceCommand(ctx context.Context, cmd control.Command
 			return "unsupported", "survey is not configured for this source"
 		}
 		out, err := r.rt.Survey(ctx, cmd.Args)
+		if err != nil {
+			return "error", err.Error()
+		}
+		return out, ""
+	case control.CommandBackfillCategories:
+		if r.rt == nil || r.rt.BackfillCategories == nil {
+			return "unsupported", "backfill_categories is not configured for this source"
+		}
+		out, err := r.rt.BackfillCategories(ctx, cmd.Args)
 		if err != nil {
 			return "error", err.Error()
 		}

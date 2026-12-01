@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -263,8 +264,8 @@ func TestLoadConfigRequiresContactURLForRun(t *testing.T) {
 	assert.Equal(t, 0, capture.calls, "the runtime must not be built without a contact URL")
 }
 
-func TestSurveyAndRevalidateAreUsageErrors(t *testing.T) {
-	for _, command := range []string{"survey", "revalidate"} {
+func TestSurveyRevalidateAndBackfillAreUsageErrors(t *testing.T) {
+	for _, command := range []string{"survey", "revalidate", "backfill-categories"} {
 		t.Run(command, func(t *testing.T) {
 			deps, _ := testCLIDeps(t, testConfig(), &cliRuntime{})
 			err := run([]string{command, "--source", "addisbiz"}, deps)
@@ -272,6 +273,23 @@ func TestSurveyAndRevalidateAreUsageErrors(t *testing.T) {
 			assert.ErrorIs(t, err, errUsage)
 		})
 	}
+}
+
+func TestBackfillCategoriesRunsOneShot(t *testing.T) {
+	rt := &cliRuntime{}
+	var gotArgs string
+	rt.BackfillCategories = func(_ context.Context, args json.RawMessage) (string, error) {
+		gotArgs = string(args)
+		return "updated 4 categories across 2 businesses (0 without activities)", nil
+	}
+	deps, capture := testCLIDeps(t, testConfig(), rt)
+
+	err := run([]string{"backfill-categories", "--source", "etrade", "--chunk-size", "25"}, deps)
+	require.NoError(t, err)
+	assert.Equal(t, 1, capture.calls)
+	assert.Equal(t, needStore|needMigrations, capture.needs)
+	assert.JSONEq(t, `{"chunk_size":25}`, gotArgs)
+	assert.Contains(t, outBuffer(deps).String(), "updated 4 categories")
 }
 
 func TestRunRejectsPageCrawlFlagsForEtrade(t *testing.T) {
