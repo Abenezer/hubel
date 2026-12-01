@@ -17,7 +17,7 @@ import (
 // isDirectoryTestSource mirrors the registry's directory flag for the test
 // helpers, so a publisher test runs with production's config.
 func isDirectoryTestSource(source string) bool {
-	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs"
+	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs" || source == "ethyp"
 }
 
 // newTestPublisher builds a publisher against the shared test database without
@@ -766,6 +766,56 @@ func TestEthiojobsIsDirectory(t *testing.T) {
 	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
 		res.BusinessID, "unverified_directory"),
 		"ethiojobs rows keep the directory marker after their own publish")
+}
+
+func TestEthypIsDirectory(t *testing.T) {
+	p := setupPublisher(t, "ethyp")
+	res := publishRecord(t, p, directoryRecord("ey-dir", "DIRECTORY CO"))
+	require.True(t, res.Created)
+
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "unverified_directory"))
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "missing_tin"))
+}
+
+func TestEthypWebsiteOnlyFillsGaps(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-ey-web", "WEB CO")
+	addis.Website = "https://old.example"
+	first := publishRecord(t, pAddis, addis)
+	require.True(t, first.Created)
+
+	pEthyp := newTestPublisher(t, "ethyp", Config{})
+	ethyp := directoryRecord("ey-web", "WEB CO")
+	ethyp.Website = "https://new.example"
+	anchorSourceRecord(t, pEthyp, ethyp, first.BusinessID)
+
+	require.Equal(t, "updated", publishRecord(t, pEthyp, ethyp).Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	require.True(t, b.Website.Valid)
+	assert.Equal(t, "https://old.example", b.Website.String,
+		"ethyp is last for website and only fills an empty field")
+}
+
+func TestEthypAddressOnlyFillsGaps(t *testing.T) {
+	pAddis := setupPublisher(t, "addisbiz")
+	addis := directoryRecord("ab-ey-addr", "ADDRESS CO")
+	addis.Address = ingest.Address{Street: "OLD STREET", City: "Addis Ababa", Country: "Ethiopia"}
+	first := publishRecord(t, pAddis, addis)
+	require.True(t, first.Created)
+
+	pEthyp := newTestPublisher(t, "ethyp", Config{})
+	ethyp := directoryRecord("ey-addr", "ADDRESS CO")
+	ethyp.Address = ingest.Address{Street: "NEW STREET", City: "Addis Ababa", Country: "Ethiopia"}
+	anchorSourceRecord(t, pEthyp, ethyp, first.BusinessID)
+
+	require.Equal(t, "updated", publishRecord(t, pEthyp, ethyp).Status)
+
+	b := mustBusiness(t, first.BusinessID)
+	assert.Contains(t, b.Address, "OLD STREET")
+	assert.NotContains(t, b.Address, "NEW STREET")
 }
 
 func TestEthiojobsFillsEmptyWebsite(t *testing.T) {

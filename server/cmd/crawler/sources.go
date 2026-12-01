@@ -7,6 +7,7 @@ import (
 	"hubel/server/internal/ingest"
 	"hubel/server/internal/ingest/sources/addisbiz"
 	"hubel/server/internal/ingest/sources/ethiojobs"
+	"hubel/server/internal/ingest/sources/ethyp"
 	"hubel/server/internal/ingest/sources/reporterjobs"
 	ingeststore "hubel/server/internal/ingest/store"
 )
@@ -56,6 +57,14 @@ var pageSourceSpecs = []pageSourceSpec{
 		Name:               "ethiojobs",
 		Adapter:            ethioJobsAdapter,
 		Budget:             func(c *config.Config) int64 { return c.EthioJobsDailyRequestBudget },
+		RequiresContactURL: true,
+		Directory:          true,
+		RefreshOwnFields:   true,
+	},
+	{
+		Name:               "ethyp",
+		Adapter:            ethypAdapter,
+		Budget:             func(c *config.Config) int64 { return c.EthypDailyRequestBudget },
 		RequiresContactURL: true,
 		Directory:          true,
 		RefreshOwnFields:   true,
@@ -113,3 +122,4 @@ func pageDeps(
 func addisbizAdapter() ingest.PageSource     { return addisbiz.New() }
 func reporterJobsAdapter() ingest.PageSource { return reporterjobs.New() }
 func ethioJobsAdapter() ingest.PageSource    { return ethiojobs.New() }
+func ethypAdapter() ingest.PageSource        { return ethyp.New() }

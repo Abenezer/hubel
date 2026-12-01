@@ -21,12 +21,12 @@ import (
 // field's list has no authority over it at all (directory TINs, for example).
 var fieldAuthority = map[string][]string{
 	"tin":                {"owner", "etrade"},
-	"registered_name":    {"etrade", "owner", "manual", "reporterjobs", "ethiojobs", "addisbiz"},
-	"trade_name":         {"owner", "reporterjobs", "ethiojobs", "addisbiz", "etrade", "manual"},
+	"registered_name":    {"etrade", "owner", "manual", "reporterjobs", "ethiojobs", "addisbiz", "ethyp"},
+	"trade_name":         {"owner", "reporterjobs", "ethiojobs", "addisbiz", "etrade", "manual", "ethyp"},
 	"registration_date":  {"etrade", "owner", "manual"},
 	"operational_status": {"etrade", "owner", "manual"},
-	"address":            {"owner", "etrade", "manual", "reporterjobs", "addisbiz"},
-	"website":            {"owner", "addisbiz", "etrade", "manual", "reporterjobs", "ethiojobs"},
+	"address":            {"owner", "etrade", "manual", "reporterjobs", "addisbiz", "ethyp"},
+	"website":            {"owner", "addisbiz", "etrade", "manual", "reporterjobs", "ethiojobs", "ethyp"},
 	"business_type":      {"etrade", "owner", "manual", "addisbiz"},
 	"registered_name_am": {"etrade", "owner", "manual"},
 	"source_reg_no":      {"etrade", "owner", "manual"},
@@ -486,7 +486,7 @@ func setQualityFlag(flags map[string]any, name string, present bool) {
 // This is the last source-name list outside the registry; moving it to
 // source_registry.kind is a separate change.
 func isDirectoryDataSource(source string) bool {
-	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs"
+	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs" || source == "ethyp"
 }
 
 func writeConflict(ctx context.Context, tx pgx.Tx, businessID uuid.UUID, field, candidateValue, candidateSource string, candidateRecord pgtype.Int8, chosenValue, chosenSource, rule string) error {

@@ -340,9 +340,9 @@ func TestStoreCrawlerSources(t *testing.T) {
 
 	sources, err := store.ListCrawlerSources(ctx)
 	require.NoError(t, err)
-	require.Len(t, sources, 4, "only page/api sources with a control row are crawlers")
-	assert.Equal(t, []string{"etrade", "reporterjobs", "ethiojobs", "addisbiz"},
-		[]string{sources[0].Source, sources[1].Source, sources[2].Source, sources[3].Source})
+	require.Len(t, sources, 5, "only page/api sources with a control row are crawlers")
+	assert.Equal(t, []string{"etrade", "reporterjobs", "ethiojobs", "addisbiz", "ethyp"},
+		[]string{sources[0].Source, sources[1].Source, sources[2].Source, sources[3].Source, sources[4].Source})
 	for _, source := range sources {
 		assert.True(t, source.SupportsRetry)
 		assert.True(t, source.SupportsReindex)

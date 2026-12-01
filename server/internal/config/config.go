@@ -76,6 +76,10 @@ type Config struct {
 	// per-source daily request cap.
 	EthioJobsDailyRequestBudget int64 `env:"ETHIOJOBS_DAILY_REQUEST_BUDGET" envDefault:"10000"`
 
+	// Ethyp (Ethiopia YP) source. Shared crawler defaults still apply; this is
+	// the per-source daily request cap.
+	EthypDailyRequestBudget int64 `env:"ETHYP_DAILY_REQUEST_BUDGET" envDefault:"10000"`
+
 	// TIN lookup and recheck policy (design §13/§14)
 	LookupWait         time.Duration `env:"LOOKUP_WAIT" envDefault:"3s"`
 	RecheckFetchedDays int           `env:"RECHECK_FETCHED_DAYS" envDefault:"90"`
