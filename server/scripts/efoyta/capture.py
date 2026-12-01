@@ -1,12 +1,21 @@
 """Build and write the efoyta capture artifact."""
 
+import argparse
 import json
+import os
+import sys
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
-from mapping import InvalidRowError, map_row
+from mapping import InvalidRowError, UnknownCategoryError, map_row
 
 CAPTURE_NAME = "efoyta_capture.jsonl"
 SUMMARY_NAME = "efoyta_capture.summary.json"
+
+DEFAULT_API_URL = "https://ejlpzzcrokjhetokanrq.supabase.co"
+DEFAULT_API_KEY = "sb_publishable_ZjA8_H7-9fn8bK1HjtTOug_e23bSy1i"
+BUSINESSES_QUERY = "rest/v1/businesses?select=*&status=eq.published&order=id"
 
 
 def _text(value) -> str:
@@ -61,3 +70,55 @@ def write_capture(envelopes: list[dict], summary: dict, outdir: Path) -> tuple[P
         encoding="utf-8",
     )
     return jsonl_path, summary_path
+
+
+def fetch_rows(api_url: str, api_key: str, timeout: float = 30.0) -> list[dict]:
+    url = api_url.rstrip("/") + "/" + BUSINESSES_QUERY
+    request = urllib.request.Request(url, headers={"apikey": api_key, "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        payload = json.loads(response.read())
+    if not isinstance(payload, list):
+        raise RuntimeError("efoyta API returned a non-list payload")
+    return payload
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Capture efoyta.com business listings.")
+    parser.add_argument("--input", type=Path, help="read rows from a saved JSON dump instead of fetching")
+    parser.add_argument("--outdir", type=Path, default=Path(__file__).resolve().parent / "data")
+    parser.add_argument(
+        "--captured-at",
+        default=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        help="timestamp recorded in every line (for reproducible re-runs)",
+    )
+    parser.add_argument("--api-url", default=os.environ.get("EFOYTA_SUPABASE_URL", DEFAULT_API_URL))
+    parser.add_argument("--api-key", default=os.environ.get("EFOYTA_SUPABASE_KEY", DEFAULT_API_KEY))
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    try:
+        if args.input is not None:
+            rows = json.loads(args.input.read_text(encoding="utf-8"))
+            if not isinstance(rows, list):
+                raise ValueError(f"{args.input} does not contain a JSON list")
+        else:
+            rows = fetch_rows(args.api_url, args.api_key)
+
+        envelopes, summary = build_capture(rows, args.captured_at)
+        if not envelopes:
+            print("error: no rows captured", file=sys.stderr)
+            return 1
+
+        jsonl_path, _ = write_capture(envelopes, summary, args.outdir)
+    except (UnknownCategoryError, RuntimeError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"captured {len(envelopes)} of {len(rows)} rows to {jsonl_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
