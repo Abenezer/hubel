@@ -186,14 +186,15 @@ func TestAdminMeAndOverview(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&overview))
 	assert.Equal(t, int64(1), overview.Data.Businesses.Total)
 	assert.Equal(t, int64(1), overview.Data.Businesses.Unclaimed)
-	require.Len(t, overview.Data.Sources, 5)
-	assert.ElementsMatch(t, []string{"etrade", "addisbiz", "reporterjobs", "ethiojobs", "ethyp"},
+	require.Len(t, overview.Data.Sources, 6)
+	assert.ElementsMatch(t, []string{"etrade", "addisbiz", "reporterjobs", "ethiojobs", "ethyp", "hulunem"},
 		[]string{
 			overview.Data.Sources[0].Source,
 			overview.Data.Sources[1].Source,
 			overview.Data.Sources[2].Source,
 			overview.Data.Sources[3].Source,
 			overview.Data.Sources[4].Source,
+			overview.Data.Sources[5].Source,
 		})
 }
 

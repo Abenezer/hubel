@@ -43,6 +43,7 @@ func testConfig() *config.Config {
 		ReporterJobsDailyRequestBudget: 100000,
 		EthioJobsDailyRequestBudget:    100000,
 		EthypDailyRequestBudget:        100000,
+		HulunemDailyRequestBudget:      100000,
 		CrawlerEnabled:                 true,
 		CrawlerSearchEnabled:           true,
 	}
@@ -542,6 +543,20 @@ func TestPageSourceSpecsAreComplete(t *testing.T) {
 	assert.True(t, seen["reporterjobs"])
 	assert.True(t, seen["ethiojobs"])
 	assert.True(t, seen["ethyp"])
+	assert.True(t, seen["hulunem"])
+}
+
+func TestLoadConfigRequiresContactURLForHulunem(t *testing.T) {
+	cfg := testConfig()
+	cfg.CrawlerContactURL = ""
+	deps, capture := testCLIDeps(t, cfg, &cliRuntime{})
+
+	err := run([]string{"run", "--source", "hulunem"}, deps)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CRAWLER_CONTACT_URL")
+	assert.ErrorIs(t, err, errUsage)
+	assert.Equal(t, 0, capture.calls)
 }
 
 func TestLoadConfigRequiresContactURLForEthyp(t *testing.T) {
