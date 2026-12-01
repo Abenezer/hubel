@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from capture import build_capture, write_capture
+from capture import CAPTURE_NAME, build_capture, write_capture
 
 ROWS = [
     {"id": "co1", "name": "Lucy", "category": "foodDining", "phone": "1", "city": "Denver", "country": "USA"},
@@ -30,6 +30,16 @@ class BuildCaptureTest(unittest.TestCase):
         with self.assertRaises(UnknownCategoryError):
             build_capture([{"id": "co9", "name": "X", "category": "spaceships"}], "2026-12-01T00:00:00Z")
 
+    def test_skips_explicitly_unpublished_rows(self):
+        rows = [
+            {"id": "co1", "name": "Live", "category": "auto", "status": "published"},
+            {"id": "co2", "name": "Draft", "category": "auto", "status": "draft"},
+            {"id": "co3", "name": "No status", "category": "auto"},
+        ]
+        envelopes, summary = build_capture(rows, "2026-12-01T00:00:00Z")
+        self.assertEqual([e["external_key"] for e in envelopes], ["co1", "co3"])
+        self.assertEqual(summary["rows_skipped"], [{"external_key": "co2", "reason": "not published"}])
+
 
 class WriteCaptureTest(unittest.TestCase):
     def test_writes_jsonl_and_summary(self):
@@ -49,6 +59,17 @@ class WriteCaptureTest(unittest.TestCase):
             before = [p.read_bytes() for p in first]
             second = write_capture(envelopes, summary, Path(tmp))
             self.assertEqual(before, [p.read_bytes() for p in second])
+
+    def test_key_order_does_not_change_the_capture(self):
+        ordered = {"id": "co5", "name": "Order Test", "category": "auto", "city": "Denver", "country": "USA"}
+        reversed_order = {"country": "USA", "city": "Denver", "category": "auto", "name": "Order Test", "id": "co5"}
+        with tempfile.TemporaryDirectory() as first_tmp, tempfile.TemporaryDirectory() as second_tmp:
+            write_capture(*build_capture([ordered], "2026-12-01T00:00:00Z"), Path(first_tmp))
+            write_capture(*build_capture([reversed_order], "2026-12-01T00:00:00Z"), Path(second_tmp))
+            self.assertEqual(
+                (Path(first_tmp) / CAPTURE_NAME).read_bytes(),
+                (Path(second_tmp) / CAPTURE_NAME).read_bytes(),
+            )
 
     def test_name_with_quotes_and_newlines_stays_one_line(self):
         row = {"id": "co4", "name": 'A "quoted"\nname', "category": "auto"}

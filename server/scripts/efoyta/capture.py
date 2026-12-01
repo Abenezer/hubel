@@ -30,6 +30,10 @@ def build_capture(rows: list[dict], captured_at: str) -> tuple[list[dict], dict]
     countries = {}
 
     for row in rows:
+        status = row.get("status")
+        if status not in (None, "", "published"):
+            skipped.append({"external_key": _text(row.get("id")), "reason": "not published"})
+            continue
         try:
             envelope = map_row(row, captured_at)
         except InvalidRowError:
@@ -62,11 +66,11 @@ def write_capture(envelopes: list[dict], summary: dict, outdir: Path) -> tuple[P
     summary_path = outdir / SUMMARY_NAME
 
     jsonl_path.write_text(
-        "".join(json.dumps(envelope, ensure_ascii=False) + "\n" for envelope in envelopes),
+        "".join(json.dumps(envelope, ensure_ascii=False, sort_keys=True) + "\n" for envelope in envelopes),
         encoding="utf-8",
     )
     summary_path.write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
+        json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     return jsonl_path, summary_path

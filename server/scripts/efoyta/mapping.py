@@ -90,7 +90,7 @@ def _text(value) -> str:
 
 
 def _attribute(key: str, label: str, value, rendered: str) -> dict:
-    return {"Key": key, "Label": label, "Value": rendered, "Raw": value}
+    return {"Key": key, "Label": label, "Value": rendered, "Raw": {"value": value}}
 
 
 def _attributes(row: dict) -> list[dict]:
@@ -149,9 +149,12 @@ def map_row(row: dict, captured_at: str) -> dict:
     if not name:
         raise InvalidRowError(f"business {external_key} is missing a name")
 
-    category = str(row.get("category") or "").strip()
+    if "category" not in row:
+        raise UnknownCategoryError(f"business {external_key}: missing efoyta category")
+    category_value = row["category"]
+    category = str(category_value).strip() if category_value is not None else ""
     if category not in CATEGORY_TO_SECTOR:
-        raise UnknownCategoryError(f"business {external_key}: unknown efoyta category {category!r}")
+        raise UnknownCategoryError(f"business {external_key}: unknown efoyta category {category_value!r}")
 
     sector_slug, sector_label = sector_for(category)
     source_url = SOURCE_URL_PREFIX + external_key
@@ -214,6 +217,7 @@ def map_row(row: dict, captured_at: str) -> dict:
         if row.get(flag) is True:
             extras[flag] = True
     record["Extras"] = extras
+    record["Raw"] = row
 
     return {
         "source": SOURCE,

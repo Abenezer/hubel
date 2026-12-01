@@ -1,8 +1,4 @@
 {
-  "source": "efoyta",
-  "captured_at": "2026-12-01T00:00:00Z",
-  "rows_fetched": 85,
-  "rows_written": 85,
   "by_category": {
     "accountingTax": 2,
     "auto": 14,
@@ -36,9 +32,13 @@
     "tour-travel-car-rental": 7,
     "transport": 1
   },
+  "captured_at": "2026-12-01T00:00:00Z",
   "countries": {
     "Ethiopia": 1,
     "USA": 84
   },
-  "rows_skipped": []
+  "rows_fetched": 85,
+  "rows_skipped": [],
+  "rows_written": 85,
+  "source": "efoyta"
 }

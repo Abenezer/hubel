@@ -11,22 +11,27 @@ crawling, so it is captured locally and committed.
 
 ```json
 {
-  "source": "efoyta",
-  "kind": "business",
-  "external_key": "co1",
-  "source_url": "https://efoyta.com/business/co1",
   "captured_at": "2026-12-01T00:00:00Z",
-  "record": { "...": "ingest.Record shape" },
-  "raw": { "...": "the efoyta row exactly as published" }
+  "external_key": "co1",
+  "kind": "business",
+  "raw": { "...": "the efoyta row exactly as published" },
+  "record": { "...": "ingest.Record shape, including Raw" },
+  "source": "efoyta",
+  "source_url": "https://efoyta.com/business/co1"
 }
 ```
 
-`record` uses the same field names as Go's `ingest.Record` JSON
+`record` uses the same field names and types as Go's `ingest.Record` JSON
 (`SourceKey`, `Name`, `Phones`, `Website`, `Address`, `SectorSlug`,
-`CategorySlug`, `Attributes`, `Descriptions`, `Extras`, ...), so a future
-import can unmarshal a line and hand it straight to the publisher without a
-second mapping pass. Empty optional values are omitted, not written as `""`
-or `null`.
+`CategorySlug`, `Attributes`, `Descriptions`, `Extras`, `Raw`, ...), so a
+future import can unmarshal a line and hand it straight to the publisher
+without a second mapping pass. `Attributes[].Raw` is an object
+(`{"value": ...}`) because the Go field is `map[string]any`. Empty optional
+values are omitted, not written as `""` or `null`.
+
+The Go test `server/internal/ingest/efoyta_capture_contract_test.go` decodes
+every committed line into `ingest.Record` and fails if the artifact drifts
+from the publisher's types.
 
 `data/efoyta_capture.summary.json` — counts per category, per sector, and per
 country, plus any rows skipped for missing ids or names.

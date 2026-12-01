@@ -94,11 +94,15 @@ class MapRowTest(unittest.TestCase):
         )
         rating = next(a for a in rec["Attributes"] if a["Key"] == "rating")
         self.assertEqual(rating["Value"], "4.5")
-        self.assertEqual(rating["Raw"], 4.5)
+        self.assertEqual(rating["Raw"], {"value": 4.5})
         self.assertEqual(rec["Extras"]["latitude"], 39.7402)
         self.assertEqual(rec["Extras"]["category_key"], "foodDining")
         self.assertEqual(rec["Extras"]["gallery"], ["https://example.com/cover.jpg"])
         self.assertTrue(rec["Extras"]["is_featured"])
+
+    def test_record_raw_preserves_the_source_row(self):
+        rec = map_row(FULL_ROW, "2026-12-01T00:00:00Z")["record"]
+        self.assertEqual(rec["Raw"], FULL_ROW)
 
     def test_omits_empty_optional_fields(self):
         row = {"id": "co2", "name": "Bare Minimum", "category": "auto"}
@@ -115,6 +119,14 @@ class MapRowTest(unittest.TestCase):
             map_row(row, "2026-12-01T00:00:00Z")
         self.assertIn("co1", str(ctx.exception))
         self.assertIn("spaceships", str(ctx.exception))
+
+    def test_category_error_names_the_original_value(self):
+        with self.assertRaises(UnknownCategoryError) as null_ctx:
+            map_row({"id": "co5", "name": "Null", "category": None}, "2026-12-01T00:00:00Z")
+        self.assertEqual(str(null_ctx.exception), "business co5: unknown efoyta category None")
+        with self.assertRaises(UnknownCategoryError) as missing_ctx:
+            map_row({"id": "co6", "name": "Missing"}, "2026-12-01T00:00:00Z")
+        self.assertEqual(str(missing_ctx.exception), "business co6: missing efoyta category")
 
     def test_missing_id_or_name_raises_invalid_row(self):
         with self.assertRaises(InvalidRowError):
