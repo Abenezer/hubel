@@ -729,7 +729,7 @@ host.
 Deploy steps: copy `docker-compose.prod.yml` to `/opt/hubel/`, save a release
 snapshot under `/opt/hubel/releases/<sha>.yml`, log in to GHCR with the run's
 ephemeral token, `pull` + `up -d --no-build`, wait for the API health endpoint,
-assert all seven `hubel-*` services are running, check the web and admin origins,
+assert all ten `hubel-*` services are running, check the web and admin origins,
 then log out of GHCR.
 
 ### 13.4 Required GitHub secrets
@@ -756,7 +756,7 @@ recovery.
 4. Add the secrets, push to `main`, and watch the `CI/CD` run.
 5. Wait for `hubel-typesense` to become healthy.
 6. Run the one-time `/init-typesense` bootstrap in the API image.
-7. Verify the public health endpoint, all seven services, the BFF, and the TruAuth
+7. Verify the public health endpoint, all ten services, the BFF, and the TruAuth
    cookie domain for the admin origin.
 
 ### 13.6 Rollback and data

@@ -52,10 +52,10 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 	logo := detailLogo(doc, a)
 	geo := detailGeo(doc, jsonld)
 	verified := doc.Find(".vvv_verified").Length() > 0
-	years := publishedText(doc.Find(".vvv_business_age b").First().Text())
+	years := publishedText(doc.Find(".vvv_business_age i").First().Text())
 
-	rec.Attributes = buildAttributes(rec, labels, keywords, logo, geo, verified, years)
-	flags := captureFlags(rec, logo, unmapped)
+	rec.Attributes = buildAttributes(rec, labels, keywords, logo, geo, verified, years, unmapped)
+	flags := captureFlags(rec, logo, len(unmapped) > 0)
 	// Capture flags are provenance attributes, not quality flags: the publisher
 	// never clears arbitrary quality_flags, so persisting them there would leave
 	// missing_description true after the gap is filled.
@@ -64,7 +64,7 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 		Label: "Capture flags",
 		Value: strings.Join(flags, ", "),
 	})
-	rec.Raw = buildRaw(rec, labels, keywords, logo, geo, verified, years)
+	rec.Raw = buildRaw(rec, labels, keywords, logo, geo, verified, years, unmapped)
 
 	return ingest.Result{Record: rec}, nil
 }
@@ -86,20 +86,33 @@ func detailName(doc *goquery.Document, jsonld map[string]any) string {
 }
 
 func detailAddress(doc *goquery.Document, jsonld map[string]any) ingest.Address {
+	html := splitAddress(publishedText(doc.Find("#company_address").First().Text()))
+	address := ingest.Address{}
 	if jsonld != nil {
-		if address := postalAddress(jsonld["address"]); address != nil {
-			rec := ingest.Address{
-				Street:  publishedText(firstText(address["streetAddress"])),
-				City:    publishedText(firstText(address["addressLocality"])),
-				Region:  publishedText(firstText(address["addressRegion"])),
-				Country: countryName(publishedText(firstText(address["addressCountry"]))),
-			}
-			if rec.Street != "" || rec.City != "" {
-				return rec
+		if raw := postalAddress(jsonld["address"]); raw != nil {
+			address = ingest.Address{
+				Street:  publishedText(firstText(raw["streetAddress"])),
+				City:    publishedText(firstText(raw["addressLocality"])),
+				Region:  publishedText(firstText(raw["addressRegion"])),
+				Country: countryName(publishedText(firstText(raw["addressCountry"]))),
 			}
 		}
 	}
-	return splitAddress(publishedText(doc.Find("#company_address").First().Text()))
+	// JSON-LD sometimes publishes only a locality; fill the missing parts from
+	// the rendered address rather than losing the street outright.
+	if address.Street == "" {
+		address.Street = html.Street
+	}
+	if address.City == "" {
+		address.City = html.City
+	}
+	if address.Region == "" {
+		address.Region = html.Region
+	}
+	if address.Country == "" {
+		address.Country = html.Country
+	}
+	return address
 }
 
 func detailPhones(doc *goquery.Document, jsonld map[string]any) []ingest.Phone {
@@ -224,12 +237,13 @@ func labeledValues(doc *goquery.Document) map[string]string {
 	return out
 }
 
-// readCategories returns the mapped categories and whether any published
-// category had no canonical sector.
-func readCategories(doc *goquery.Document) ([]ingest.Category, bool) {
+// readCategories returns the mapped categories and the published labels of
+// category slugs that have no canonical sector.
+func readCategories(doc *goquery.Document) ([]ingest.Category, []string) {
 	var out []ingest.Category
+	var unmapped []string
 	seen := make(map[string]bool)
-	unmapped := false
+	seenUnmapped := make(map[string]bool)
 	doc.Find("a.profile_category[href]").Each(func(_ int, anchor *goquery.Selection) {
 		href, _ := anchor.Attr("href")
 		u, err := url.Parse(strings.TrimSpace(href))
@@ -242,7 +256,14 @@ func readCategories(doc *goquery.Document) ([]ingest.Category, bool) {
 		}
 		category, ok := categoryFor(slug)
 		if !ok {
-			unmapped = true
+			label := publishedText(anchor.Text())
+			if label == "" {
+				label = strings.ReplaceAll(slug, "_", " ")
+			}
+			if !seenUnmapped[label] {
+				seenUnmapped[label] = true
+				unmapped = append(unmapped, label)
+			}
 			return
 		}
 		if label := publishedText(anchor.Text()); label != "" {
@@ -279,7 +300,7 @@ func readKeywords(doc *goquery.Document) []string {
 func detailLogo(doc *goquery.Document, a *Adapter) string {
 	if href, ok := doc.Find(`link[rel="preload"][as="image"][href]`).First().Attr("href"); ok {
 		if u, ok := a.resolveLink(href); ok {
-			return u.String()
+			return realLogo(u)
 		}
 	}
 	src, ok := doc.Find(".photos img[data-src]").First().Attr("data-src")
@@ -288,6 +309,14 @@ func detailLogo(doc *goquery.Document, a *Adapter) string {
 	}
 	u, ok := a.resolveLink(src)
 	if !ok {
+		return ""
+	}
+	return realLogo(u)
+}
+
+// realLogo rejects the site's default image; the spec treats it as "no logo".
+func realLogo(u *url.URL) string {
+	if strings.Contains(u.Path, "/img/def/") {
 		return ""
 	}
 	return u.String()
@@ -312,7 +341,7 @@ func detailGeo(doc *goquery.Document, jsonld map[string]any) string {
 	return ""
 }
 
-func buildAttributes(rec *ingest.Record, labels map[string]string, keywords []string, logo, geo string, verified bool, years string) []ingest.Attribute {
+func buildAttributes(rec *ingest.Record, labels map[string]string, keywords []string, logo, geo string, verified bool, years string, unmapped []string) []ingest.Attribute {
 	attrs := make([]ingest.Attribute, 0, 16)
 	add := func(key, label, value string) {
 		if value == "" {
@@ -343,6 +372,7 @@ func buildAttributes(rec *ingest.Record, labels map[string]string, keywords []st
 		add("categories", "Categories", strings.Join(names, ", "))
 	}
 	add("keywords", "Keywords", strings.Join(keywords, ", "))
+	add("industry", "Industry", strings.Join(unmapped, ", "))
 	if verified {
 		add("verified", "Verified", "true")
 	}
@@ -377,7 +407,7 @@ func captureFlags(rec *ingest.Record, logo string, unmapped bool) []string {
 	return flags
 }
 
-func buildRaw(rec *ingest.Record, labels map[string]string, keywords []string, logo, geo string, verified bool, years string) map[string]any {
+func buildRaw(rec *ingest.Record, labels map[string]string, keywords []string, logo, geo string, verified bool, years string, unmapped []string) map[string]any {
 	phones := make([]map[string]string, 0, len(rec.Phones))
 	for _, phone := range rec.Phones {
 		phones = append(phones, map[string]string{"kind": phone.Kind, "number": phone.Number})
@@ -398,6 +428,7 @@ func buildRaw(rec *ingest.Record, labels map[string]string, keywords []string, l
 		"description":        rec.Descriptions.Long,
 		"categories":         categories,
 		"keywords":           keywords,
+		"industry":           unmapped,
 		"contact_person":     labels["Contact Person"],
 		"company_manager":    labels["Company manager"],
 		"working_hours":      labels["Working hours"],

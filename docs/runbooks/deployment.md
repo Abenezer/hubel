@@ -27,6 +27,7 @@ GitHub Actions, pushed to GHCR as immutable commit-SHA tags, and deployed by SSH
 | `hubel-crawler-etrade` | same server image | none | eTrade worker |
 | `hubel-crawler-reporterjobs` | same server image | none | Ethiopian Reporter Jobs worker |
 | `hubel-crawler-ethiojobs` | same server image | none | Ethiojobs worker |
+| `hubel-crawler-ethyp` | same server image | none | Ethiopia YP worker |
 | `hubel-admin` | `ghcr.io/abenezer/hubel/admin:<sha>` | `127.0.0.1:3201` → `3001` | Admin console |
 | `hubel-web` | `ghcr.io/abenezer/hubel/web:<sha>` | `127.0.0.1:3200` → `3000` | Consumer web + BFF |
 
