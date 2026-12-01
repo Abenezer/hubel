@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -501,7 +502,7 @@ func (c *crawler) step(ctx context.Context) (bool, error) {
 
 func (c *crawler) process(ctx context.Context, work *ingest.Work) (bool, error) {
 	now := c.driver.now()
-	response, fetchErr := c.deps.Fetch.Get(ctx, work.URL)
+	response, fetchErr := fetchItem(ctx, c.driver.ps, c.deps.Fetch, workItemOf(work))
 	attempts := fetchAttempts(response, fetchErr)
 	c.requests += attempts
 
@@ -872,7 +873,7 @@ func (d *driver) runDry(ctx context.Context, deps ingest.Deps) error {
 		item := queue[0]
 		queue = queue[1:]
 
-		response, err := deps.Fetch.Get(ctx, item.URL)
+		response, err := fetchItem(ctx, d.ps, deps.Fetch, item)
 		requests += fetchAttempts(response, err)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -885,7 +886,7 @@ func (d *driver) runDry(ctx context.Context, deps ingest.Deps) error {
 			deps.Log.Warn().
 				Str("url", item.URL).
 				Str("content_type", response.ContentType).
-				Msg("dry run content is not html; skipping")
+				Msg("dry run content type is not accepted; skipping")
 			continue
 		}
 
@@ -922,6 +923,41 @@ func workItemOf(work *ingest.Work) ingest.WorkItem {
 		Key:      work.Key,
 		Depth:    work.Depth,
 		Priority: work.Priority,
+	}
+}
+
+// fetchItem executes one work item. Ordinary page sources use GET; a source
+// that implements ingest.RequestSource can ask for a POST, which the shared
+// fetcher must then support. Anything else is a programming error, not a
+// transient network failure.
+func fetchItem(ctx context.Context, ps ingest.PageSource, fetcher ingest.Fetcher, item ingest.WorkItem) (ingest.Response, error) {
+	rs, ok := ps.(ingest.RequestSource)
+	if !ok {
+		return fetcher.Get(ctx, item.URL)
+	}
+	req, err := rs.Request(item)
+	if err != nil {
+		return ingest.Response{}, err
+	}
+	target := req.URL
+	if target == "" {
+		target = item.URL
+	}
+	switch strings.ToUpper(strings.TrimSpace(req.Method)) {
+	case "", http.MethodGet:
+		return fetcher.Get(ctx, target)
+	case http.MethodPost:
+		poster, ok := fetcher.(ingest.Poster)
+		if !ok {
+			return ingest.Response{}, fmt.Errorf(
+				"pagecrawl: source %q needs POST but the fetcher does not support it: %w",
+				ps.Name(), ingest.ErrPermanent)
+		}
+		return poster.Post(ctx, target, req.ContentType, req.Body)
+	default:
+		return ingest.Response{}, fmt.Errorf(
+			"pagecrawl: source %q requested unsupported method %q: %w",
+			ps.Name(), req.Method, ingest.ErrPermanent)
 	}
 }
 

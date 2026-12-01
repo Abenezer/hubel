@@ -10,6 +10,7 @@ import (
 	"hubel/server/internal/ingest/sources/ethyp"
 	"hubel/server/internal/ingest/sources/hulunem"
 	"hubel/server/internal/ingest/sources/reporterjobs"
+	"hubel/server/internal/ingest/sources/shegergebeta"
 	ingeststore "hubel/server/internal/ingest/store"
 )
 
@@ -78,6 +79,14 @@ var pageSourceSpecs = []pageSourceSpec{
 		Directory:          true,
 		RefreshOwnFields:   true,
 	},
+	{
+		Name:               "shegergebeta",
+		Adapter:            shegerGebetaAdapter,
+		Budget:             func(c *config.Config) int64 { return c.ShegerGebetaDailyRequestBudget },
+		RequiresContactURL: true,
+		Directory:          true,
+		RefreshOwnFields:   true,
+	},
 }
 
 // pageSpec returns the spec for a registered page source.
@@ -133,3 +142,4 @@ func reporterJobsAdapter() ingest.PageSource { return reporterjobs.New() }
 func ethioJobsAdapter() ingest.PageSource    { return ethiojobs.New() }
 func ethypAdapter() ingest.PageSource        { return ethyp.New() }
 func hulunemAdapter() ingest.PageSource      { return hulunem.New() }
+func shegerGebetaAdapter() ingest.PageSource { return shegergebeta.New() }

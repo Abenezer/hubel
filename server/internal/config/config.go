@@ -84,6 +84,10 @@ type Config struct {
 	// per-source daily request cap.
 	HulunemDailyRequestBudget int64 `env:"HULUNEM_DAILY_REQUEST_BUDGET" envDefault:"10000"`
 
+	// Sheger Gebeta source. Shared crawler defaults still apply; this is the
+	// per-source daily request cap.
+	ShegerGebetaDailyRequestBudget int64 `env:"SHEGERGEBETA_DAILY_REQUEST_BUDGET" envDefault:"10000"`
+
 	// TIN lookup and recheck policy (design §13/§14)
 	LookupWait         time.Duration `env:"LOOKUP_WAIT" envDefault:"3s"`
 	RecheckFetchedDays int           `env:"RECHECK_FETCHED_DAYS" envDefault:"90"`

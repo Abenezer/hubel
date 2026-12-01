@@ -17,7 +17,7 @@ import (
 // isDirectoryTestSource mirrors the registry's directory flag for the test
 // helpers, so a publisher test runs with production's config.
 func isDirectoryTestSource(source string) bool {
-	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs" || source == "ethyp" || source == "hulunem"
+	return source == "addisbiz" || source == "reporterjobs" || source == "ethiojobs" || source == "ethyp" || source == "hulunem" || source == "shegergebeta"
 }
 
 // newTestPublisher builds a publisher against the shared test database without
@@ -782,6 +782,17 @@ func TestEthypIsDirectory(t *testing.T) {
 func TestHulunemIsDirectory(t *testing.T) {
 	p := setupPublisher(t, "hulunem")
 	res := publishRecord(t, p, directoryRecord("hl-dir", "DIRECTORY CO"))
+	require.True(t, res.Created)
+
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "unverified_directory"))
+	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
+		res.BusinessID, "missing_tin"))
+}
+
+func TestShegerGebetaIsDirectory(t *testing.T) {
+	p := setupPublisher(t, "shegergebeta")
+	res := publishRecord(t, p, directoryRecord("sg-dir", "DIRECTORY CO"))
 	require.True(t, res.Created)
 
 	assert.Equal(t, true, jsonFlag(t, `SELECT quality_flags FROM businesses WHERE id = $1`,
