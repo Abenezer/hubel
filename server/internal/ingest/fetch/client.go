@@ -5,6 +5,7 @@
 package fetch
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -217,6 +218,19 @@ func (c *Client) applyHeaders(req *http.Request) {
 // policy permits. Every HTTP attempt is counted in Response.Attempts and in any
 // *ingest.HTTPError it returns.
 func (c *Client) Get(ctx context.Context, rawURL string) (ingest.Response, error) {
+	return c.request(ctx, http.MethodGet, rawURL, "", nil)
+}
+
+// Post sends body to rawURL with the same pacing, robots, retry, and budget
+// accounting as Get. It exists for sources whose discovery data is served by a
+// JSON API rather than plain pages.
+func (c *Client) Post(ctx context.Context, rawURL, contentType string, body []byte) (ingest.Response, error) {
+	return c.request(ctx, http.MethodPost, rawURL, contentType, body)
+}
+
+// request performs one logical fetch. logicalAttempts counts retries; httpCalls
+// counts every actual request including redirect hops.
+func (c *Client) request(ctx context.Context, method, rawURL, contentType string, body []byte) (ingest.Response, error) {
 	var resp ingest.Response
 
 	target, err := url.Parse(rawURL)
@@ -242,7 +256,7 @@ func (c *Client) Get(ctx context.Context, rawURL string) (ingest.Response, error
 		}
 
 		logicalAttempts++
-		result, err := c.doOnce(ctx, target, &httpCalls)
+		result, err := c.doOnce(ctx, target, method, contentType, body, &httpCalls)
 		if err != nil {
 			if ctx.Err() != nil {
 				return resp, ctx.Err()
@@ -384,7 +398,7 @@ func (t *pacingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(req)
 }
 
-func (c *Client) doOnce(ctx context.Context, target *url.URL, httpCalls *int) (attemptResult, error) {
+func (c *Client) doOnce(ctx context.Context, target *url.URL, method, contentType string, payload []byte, httpCalls *int) (attemptResult, error) {
 	attemptCtx := ctx
 	if c.cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -392,14 +406,25 @@ func (c *Client) doOnce(ctx context.Context, target *url.URL, httpCalls *int) (a
 		defer cancel()
 	}
 
-	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, target.String(), nil)
+	var reader io.Reader
+	if len(payload) > 0 {
+		reader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(attemptCtx, method, target.String(), reader)
 	if err != nil {
 		return attemptResult{}, fmt.Errorf("fetch: build request: %w", ingest.ErrPermanent)
 	}
 	c.applyHeaders(req)
 	req.Header.Set("User-Agent", c.cfg.UserAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Encoding", "gzip")
+	if method == http.MethodGet {
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	} else {
+		req.Header.Set("Accept", "application/json")
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+	}
 
 	httpClient := *c.httpClient
 	httpClient.Transport = &pacingTransport{client: c, base: c.transport, calls: httpCalls}

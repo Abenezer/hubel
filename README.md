@@ -181,6 +181,8 @@ through their own server-side route handlers.
 | **hubel-crawler-reporterjobs** | Go binary, `reporterjobs` source | Walks employer sitemaps, publishes employer profiles |
 | **hubel-crawler-ethiojobs** | Go binary, `ethiojobs` source | Walks the company sitemap, publishes employer profiles |
 | **hubel-crawler-ethyp** | Go binary, `ethyp` source | Walks the Ethiopia YP category tree, publishes company profiles |
+| **hubel-crawler-hulunem** | Go binary, `hulunem` source | Walks the Hulunem category index and listing pages, publishes company profiles |
+| **hubel-crawler-shegergebeta** | Go binary, `shegergebeta` source | Reads the Sheger Gebeta place API, publishes restaurant, cafe, and hotel profiles |
 | **hubel-web** | Next.js 16, React 19 | Consumer UI and BFF proxy (session cookie forwarding) |
 | **hubel-admin** | Next.js 16, React 19 | Internal operations console and BFF proxy |
 | **hubel-postgres / typesense volumes** | Docker volumes | Durable state; Typesense can be rebuilt from Postgres |
@@ -262,7 +264,8 @@ adapters:
 - **Publisher** — raw record → identity match → field authority → canonical
   business row → search index.
 - **Adapters** — the page sources `addisbiz` (directory tree), `reporterjobs`
-  and `ethiojobs` (sitemaps), and `ethyp` (category tree), plus `etrade`
+  and `ethiojobs` (sitemaps), `ethyp` (category tree), `hulunem` (category
+  index), and `shegergebeta` (public GraphQL place API), plus `etrade`
   (survey → ranges → TINs, plus cache-through jobs).
 
 A new directory source means a new adapter package and one registry entry; the
@@ -315,6 +318,8 @@ fetch policy, queue, provenance, and publishing logic are reused unchanged.
 | **Reporter Jobs** (`ethiopianreporterjobs.com`) | External public website | No (optional coverage) | Employer profiles | Existing records remain; crawl pauses |
 | **Ethiojobs** (`ethiojobs.net`) | External public website | No (optional coverage) | Employer profiles | Existing records remain; crawl pauses |
 | **Ethiopia YP** (`ethyp.com`) | External public website | No (optional coverage) | Company directory listings | Existing records remain; crawl pauses |
+| **Hulunem** (`hulunem.com`) | External public website | No (optional coverage) | Business directory listings | Existing records remain; crawl pauses |
+| **Sheger Gebeta** (`shegergebeta.com`) | External public website | No (optional coverage) | Restaurant, cafe, and hotel listings | Existing records remain; crawl pauses |
 | **PostgreSQL 16** | Self-hosted container | Yes | System of record | API health degrades; no reads or writes |
 | **Typesense 26** | Self-hosted container | Yes for search | Fuzzy name search index | TIN lookup and direct reads continue; search fails |
 | **GHCR** (`ghcr.io`) | External registry | Yes for deployment | Immutable commit-SHA images | Deploys and rollbacks cannot pull images |
@@ -528,6 +533,8 @@ automatically when present.
 | `REPORTERJOBS_DAILY_REQUEST_BUDGET` | `10000` | Reporter Jobs request budget per UTC day |
 | `ETHIOJOBS_DAILY_REQUEST_BUDGET` | `10000` | Ethiojobs request budget per UTC day |
 | `ETHYP_DAILY_REQUEST_BUDGET` | `10000` | Ethiopia YP request budget per UTC day |
+| `HULUNEM_DAILY_REQUEST_BUDGET` | `10000` | Hulunem request budget per UTC day |
+| `SHEGERGEBETA_DAILY_REQUEST_BUDGET` | `10000` | Sheger Gebeta request budget per UTC day |
 | `ETRADE_CA_FILE` | `deploy/certs/gsccr3evtlsca2025.crt` | Bundled intermediate CA |
 | `MATCH_AUTO_LINK` | `0.90` | Identity auto-link threshold |
 | `MATCH_REVIEW` | `0.70` | Identity review threshold |
@@ -586,7 +593,7 @@ All routes are prefixed with `/api/v1`. Errors use RFC 7807 problem+json.
 | `GET` | `/admin/sources` | Admin | Crawler source summary |
 | `GET` | `/admin/sources/{source}/status` | Admin | Unified crawler status |
 | `GET` | `/admin/sources/{source}/runs` | Admin | Run history |
-| `POST` | `/admin/sources/{source}/commands` | Admin | Start, pause, stop, retry, reindex |
+| `POST` | `/admin/sources/{source}/commands` | Admin | Start, pause, stop, retry, reindex, backfill_categories |
 | `GET` | `/admin/registry/status` | Admin | eTrade registry status |
 | `GET` | `/admin/registry/tin/{tin}/source` | Admin | Raw official payloads |
 
@@ -634,12 +641,19 @@ Operators drive crawlers from the admin console rather than SSH:
   worker is alive.
 - Commands are persisted in `crawl_commands` and acknowledged by the worker with
   `applied`, `already_running`, `ok`, `error`, or `unsupported`.
-- Directory sources (AddisBiz, Reporter Jobs, Ethiojobs, Ethiopia YP) seed as
+- Directory sources (AddisBiz, Reporter Jobs, Ethiojobs, Ethiopia YP, Hulunem,
+  Sheger Gebeta) seed as
   `stopped`: a fresh full crawl is an explicit operator decision. eTrade seeds
   as `running` and resumes automatically.
 
 CLI equivalents remain available for break-glass use: `run`, `serve`, `status`,
-`retry`, `reindex`, `revalidate`, `survey`.
+`retry`, `reindex`, `revalidate`, `survey`, `backfill-categories`.
+
+The eTrade crawler derives each business's category values from licence
+`SubGroups` descriptions plus the broad ESIC major division. `backfill_categories`
+(and `crawler backfill-categories --source etrade`) rebuilds those rows from the
+licences already stored, without portal requests. The admin crawler page exposes
+it as **Update data**.
 
 ### Runbooks
 
@@ -729,7 +743,7 @@ host.
 Deploy steps: copy `docker-compose.prod.yml` to `/opt/hubel/`, save a release
 snapshot under `/opt/hubel/releases/<sha>.yml`, log in to GHCR with the run's
 ephemeral token, `pull` + `up -d --no-build`, wait for the API health endpoint,
-assert all ten `hubel-*` services are running, check the web and admin origins,
+assert all twelve `hubel-*` services are running, check the web and admin origins,
 then log out of GHCR.
 
 ### 13.4 Required GitHub secrets
@@ -756,7 +770,7 @@ recovery.
 4. Add the secrets, push to `main`, and watch the `CI/CD` run.
 5. Wait for `hubel-typesense` to become healthy.
 6. Run the one-time `/init-typesense` bootstrap in the API image.
-7. Verify the public health endpoint, all ten services, the BFF, and the TruAuth
+7. Verify the public health endpoint, all twelve services, the BFF, and the TruAuth
    cookie domain for the admin origin.
 
 ### 13.6 Rollback and data

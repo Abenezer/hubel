@@ -1,0 +1,44 @@
+{
+  "by_category": {
+    "accountingTax": 2,
+    "auto": 14,
+    "beautySalons": 4,
+    "clothingTailors": 3,
+    "education": 1,
+    "electronicsPhones": 2,
+    "eventsCatering": 5,
+    "foodDining": 10,
+    "groceryMarkets": 8,
+    "healthMedical": 6,
+    "homeServices": 1,
+    "insurance": 5,
+    "legalImmigration": 6,
+    "mediaEntertainment": 2,
+    "moneyTransfer": 1,
+    "realEstate": 7,
+    "transportation": 1,
+    "travelAgencies": 7
+  },
+  "by_sector": {
+    "advertising-promotion": 2,
+    "automotive": 14,
+    "business-professional-services": 14,
+    "construction": 8,
+    "education-university-school-training": 1,
+    "family-community": 4,
+    "food-beverages": 15,
+    "health": 6,
+    "shopping": 13,
+    "tour-travel-car-rental": 7,
+    "transport": 1
+  },
+  "captured_at": "2026-12-01T00:00:00Z",
+  "countries": {
+    "Ethiopia": 1,
+    "USA": 84
+  },
+  "rows_fetched": 85,
+  "rows_skipped": [],
+  "rows_written": 85,
+  "source": "efoyta"
+}

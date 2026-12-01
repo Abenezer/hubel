@@ -93,6 +93,82 @@ func TestMapsSoleProprietor(t *testing.T) {
 	assert.NotContains(t, string(raw), `"Photo"`)
 }
 
+func TestBuildRecordDerivesCategoriesFromSubGroups(t *testing.T) {
+	reg := fixture[Registration](t, "reg_sole_proprietor.json")
+	detail := fixture[LicenseDetail](t, "license_detail_sole.json")
+
+	rec, err := BuildRecord(reg, map[string]*LicenseDetail{detail.LicenceNumber: detail}, legalTypes())
+	require.NoError(t, err)
+
+	require.Len(t, rec.Categories, 2)
+	assert.Equal(t, "other", rec.Categories[0].SectorSlug)
+	assert.Equal(t, "Other", rec.Categories[0].SectorLabel)
+	assert.Equal(t, "Land transport and related services", rec.Categories[0].CategoryLabel)
+	assert.Equal(t, "land-transport-and-related-services", rec.Categories[0].CategorySlug)
+	assert.Equal(t, "Transport, Storage & Communication", rec.Categories[1].CategoryLabel)
+	assert.Equal(t, "transport-storage-communication", rec.Categories[1].CategorySlug)
+
+	assert.Equal(t, "Other", rec.Sector)
+	assert.Equal(t, "other", rec.SectorSlug)
+	assert.Equal(t, "Land transport and related services", rec.Category)
+	assert.Equal(t, "land-transport-and-related-services", rec.CategorySlug)
+}
+
+func TestCategoriesFromActivityGroups(t *testing.T) {
+	cases := []struct {
+		name   string
+		groups []ActivityGroup
+		want   []string
+	}{
+		{
+			name:   "strips code prefix and adds division",
+			groups: []ActivityGroup{{Code: 51111, Description: "Road works contractor "}},
+			want:   []string{"Road works contractor", "Construction"},
+		},
+		{
+			name:   "keeps an unprefixed description",
+			groups: []ActivityGroup{{Code: 71113, Description: "Land transport and related services"}},
+			want:   []string{"Land transport and related services", "Transport, Storage & Communication"},
+		},
+		{
+			name: "deduplicates repeated groups",
+			groups: []ActivityGroup{
+				{Code: 71113, Description: "(71113) Land transport and related services"},
+				{Code: 71113, Description: "Land transport and related services"},
+			},
+			want: []string{"Land transport and related services", "Transport, Storage & Communication"},
+		},
+		{
+			name:   "division ten uses the 10 prefix",
+			groups: []ActivityGroup{{Code: 10110, Description: "(10110) Foreign government representation"}},
+			want:   []string{"Foreign government representation", "NGOs, Foreign Representatives & Other"},
+		},
+		{
+			name:   "missing code yields the subgroup only",
+			groups: []ActivityGroup{{Description: "General trading"}},
+			want:   []string{"General trading"},
+		},
+		{
+			name:   "empty description yields only the division",
+			groups: []ActivityGroup{{Code: 71113, Description: "  "}},
+			want:   []string{"Transport, Storage & Communication"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			categories := categoriesFromActivityGroups(tc.groups)
+			labels := make([]string, 0, len(categories))
+			for _, category := range categories {
+				assert.Equal(t, "other", category.SectorSlug)
+				assert.Equal(t, "Other", category.SectorLabel)
+				labels = append(labels, category.CategoryLabel)
+			}
+			assert.Equal(t, tc.want, labels)
+		})
+	}
+}
+
 func TestEmptyRegNoIsInvalid(t *testing.T) {
 	reg := fixture[Registration](t, "reg_sole_proprietor.json")
 	reg.RegNo = "  "

@@ -340,9 +340,9 @@ func TestStoreCrawlerSources(t *testing.T) {
 
 	sources, err := store.ListCrawlerSources(ctx)
 	require.NoError(t, err)
-	require.Len(t, sources, 5, "only page/api sources with a control row are crawlers")
-	assert.Equal(t, []string{"etrade", "reporterjobs", "ethiojobs", "addisbiz", "ethyp"},
-		[]string{sources[0].Source, sources[1].Source, sources[2].Source, sources[3].Source, sources[4].Source})
+	require.Len(t, sources, 7, "only page/api sources with a control row are crawlers")
+	assert.Equal(t, []string{"etrade", "reporterjobs", "ethiojobs", "addisbiz", "ethyp", "hulunem", "shegergebeta"},
+		[]string{sources[0].Source, sources[1].Source, sources[2].Source, sources[3].Source, sources[4].Source, sources[5].Source, sources[6].Source})
 	for _, source := range sources {
 		assert.True(t, source.SupportsRetry)
 		assert.True(t, source.SupportsReindex)
@@ -421,6 +421,22 @@ func TestStoreCreateCommand(t *testing.T) {
 		Command: "retry", Args: []byte(`{"run_id":"` + uuid.NewString() + `"}`), RequestedBy: "usr_admin",
 	})
 	require.NoError(t, err)
+}
+
+func TestStoreCreateCommandBackfillCategoriesIsEtradeOnly(t *testing.T) {
+	store := setupAdmin(t)
+	ctx := context.Background()
+
+	cmd, _, err := store.CreateCommand(ctx, "etrade", CommandInput{
+		Command: "backfill_categories", RequestedBy: "alice",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "backfill_categories", cmd.Command)
+
+	_, _, err = store.CreateCommand(ctx, "addisbiz", CommandInput{
+		Command: "backfill_categories", RequestedBy: "alice",
+	})
+	assert.ErrorIs(t, err, ErrUnsupportedCommand)
 }
 
 func TestStoreListCommands(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,33 @@ import (
 )
 
 var tinPattern = regexp.MustCompile(`^[0-9]{10}$`)
+
+// activityCodePrefix strips the "(71113) " prefix the portal puts in front of
+// most subgroup descriptions.
+var activityCodePrefix = regexp.MustCompile(`^\(\s*[0-9]+\s*\)\s*`)
+
+// Categories derived from etrade activities do not have a canonical Hubel
+// sector yet, so every pair carries the same "other" sector.
+const (
+	activitySectorSlug  = "other"
+	activitySectorLabel = "Other"
+)
+
+// esicDivisionLabels maps the ESIC major division (the first digit of an
+// activity code) to its broad sector title. Division 10 uses a two-digit
+// prefix.
+var esicDivisionLabels = map[int]string{
+	1:  "Agriculture, Hunting, Forestry & Fishing",
+	2:  "Mining & Quarrying",
+	3:  "Manufacturing",
+	4:  "Electricity, Gas & Water Supply",
+	5:  "Construction",
+	6:  "Trade, Hotels & Restaurants, Import & Export",
+	7:  "Transport, Storage & Communication",
+	8:  "Finance, Insurance, Real Estate & Business Services",
+	9:  "Community, Social & Personal Services",
+	10: "NGOs, Foreign Representatives & Other",
+}
 
 // portalDateLayouts covers the English Gregorian forms: registration and
 // summary dates are M/D/YYYY, while licence detail RenewedTo is ISO.
@@ -104,6 +132,12 @@ func BuildRecord(reg *Registration, details map[string]*LicenseDetail, legalType
 		primaryDetail = details[primary.LicenseNumber]
 	}
 
+	categories := categoriesFromLicenses(licenses)
+	var legacy ingest.Category
+	if len(categories) > 0 {
+		legacy = categories[0]
+	}
+
 	phones := phonesFor(primary)
 	address := addressFor(primary)
 	managers := managersFor(reg, primaryDetail)
@@ -158,17 +192,124 @@ func BuildRecord(reg *Registration, details map[string]*LicenseDetail, legalType
 		baseURL = baseURLs[0]
 	}
 	return &ingest.Record{
-		SourceKey: regNo,
-		Kind:      "registration",
-		SourceURL: RegistrationURLFor(baseURL, tin),
-		TIN:       tin,
-		Name:      name,
-		Phones:    phones,
-		Address:   address,
-		Extras:    extras,
-		Flags:     flags,
-		Raw:       raw,
+		SourceKey:    regNo,
+		Kind:         "registration",
+		SourceURL:    RegistrationURLFor(baseURL, tin),
+		TIN:          tin,
+		Name:         name,
+		Phones:       phones,
+		Address:      address,
+		Sector:       legacy.SectorLabel,
+		Category:     legacy.CategoryLabel,
+		SectorSlug:   legacy.SectorSlug,
+		CategorySlug: legacy.CategorySlug,
+		Categories:   categories,
+		Extras:       extras,
+		Flags:        flags,
+		Raw:          raw,
 	}, nil
+}
+
+// categoriesFromLicenses collects every activity group across all licences so a
+// business with several licences is categorised by all of its activities.
+func categoriesFromLicenses(licenses []LicenseRecord) []ingest.Category {
+	groups := make([]ActivityGroup, 0, len(licenses))
+	for _, license := range licenses {
+		groups = append(groups, license.ActivityGroups...)
+	}
+	return categoriesFromActivityGroups(groups)
+}
+
+// categoriesFromActivityGroups turns subgroup descriptions into category pairs.
+// Each activity contributes its own description and, when the code names an
+// ESIC major division, the broad division title.
+func categoriesFromActivityGroups(groups []ActivityGroup) []ingest.Category {
+	categories := make([]ingest.Category, 0, len(groups)*2)
+	seen := make(map[string]struct{}, len(groups)*2)
+
+	add := func(label string, code int64) {
+		label = strings.TrimSpace(label)
+		if label == "" {
+			return
+		}
+		slug := categorySlug(label, code)
+		if slug == "" {
+			return
+		}
+		key := activitySectorSlug + "\x00" + slug
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		categories = append(categories, ingest.Category{
+			SectorLabel:   activitySectorLabel,
+			SectorSlug:    activitySectorSlug,
+			CategoryLabel: label,
+			CategorySlug:  slug,
+		})
+	}
+
+	for _, group := range groups {
+		add(cleanActivityDescription(group.Description), group.Code)
+		if division, ok := esicDivisionForCode(group.Code); ok {
+			add(division, group.Code)
+		}
+	}
+	return categories
+}
+
+// cleanActivityDescription trims a subgroup description and removes the leading
+// "(code) " prefix when the portal includes it.
+func cleanActivityDescription(description string) string {
+	trimmed := strings.TrimSpace(description)
+	return strings.TrimSpace(activityCodePrefix.ReplaceAllString(trimmed, ""))
+}
+
+// esicDivisionForCode returns the ESIC major-division title for an activity
+// code. Five-digit codes starting with "10" are division 10; every other code
+// uses its first digit.
+func esicDivisionForCode(code int64) (string, bool) {
+	if code <= 0 {
+		return "", false
+	}
+	digits := strconv.FormatInt(code, 10)
+	division := int(digits[0] - '0')
+	if len(digits) == 5 && strings.HasPrefix(digits, "10") {
+		division = 10
+	}
+	label, ok := esicDivisionLabels[division]
+	return label, ok
+}
+
+// categorySlug slugifies a category label. Non-ASCII labels fall back to the
+// activity code so the pair still has a stable key.
+func categorySlug(label string, code int64) string {
+	slug := slugifyCategory(label)
+	if slug != "" {
+		return slug
+	}
+	if code > 0 {
+		return fmt.Sprintf("esic-%d", code)
+	}
+	return ""
+}
+
+func slugifyCategory(value string) string {
+	var builder strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(value) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			builder.WriteRune(r)
+			lastDash = false
+		default:
+			if builder.Len() > 0 && !lastDash {
+				builder.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	return strings.TrimRight(builder.String(), "-")
 }
 
 func licenseFromSummary(summary LicenseSummary) LicenseRecord {

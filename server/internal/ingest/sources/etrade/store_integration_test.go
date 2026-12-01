@@ -247,6 +247,12 @@ func TestCommitOutcomePublishesThroughSharedPublisher(t *testing.T) {
 	assert.Equal(t, rec.TIN, scalarString(t, `SELECT tin::text FROM businesses WHERE id = $1`, id))
 	assert.Equal(t, "ASSEFA DEMISSE WELDEMARIAM",
 		scalarString(t, `SELECT registered_name FROM businesses WHERE id = $1`, id))
+	assert.Equal(t, 2, scalarInt(t, `
+		SELECT count(*) FROM business_categories WHERE business_id = $1 AND source = 'etrade'`, id),
+		"the subgroup and its ESIC division are published")
+	assert.Equal(t, "other", scalarString(t, `
+		SELECT sector_slug FROM business_categories
+		WHERE business_id = $1 AND category_slug = 'transport-storage-communication'`, id))
 }
 
 func TestCommitOutcomeLinksToAddisBizRow(t *testing.T) {

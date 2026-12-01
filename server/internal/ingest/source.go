@@ -70,6 +70,30 @@ type WorkItem struct {
 	Priority int
 }
 
+// Request is one HTTP request a PageSource needs for a work item. A zero
+// Method means GET, which keeps ordinary page sources unchanged.
+type Request struct {
+	Method      string
+	URL         string
+	ContentType string
+	Body        []byte
+}
+
+// RequestSource is an optional PageSource capability for sources whose data is
+// served by a JSON API instead of plain pages. The driver executes the
+// returned request through the shared fetch policy, so robots, pacing, retries,
+// and the daily budget still apply.
+type RequestSource interface {
+	Request(item WorkItem) (Request, error)
+}
+
+// Poster is an optional Fetcher capability. The page driver uses it only when a
+// RequestSource asks for a POST; sources that fetch ordinary pages never need
+// it.
+type Poster interface {
+	Post(ctx context.Context, url, contentType string, body []byte) (Response, error)
+}
+
 // Result is what a PageSource extracts from one page.
 type Result struct {
 	Next   []WorkItem
@@ -162,7 +186,8 @@ type Response struct {
 	Attempts    int // total HTTP attempts, including retries; used for the day budget
 }
 
-// Fetcher performs polite, retrying HTTP GETs.
+// Fetcher performs polite, retrying HTTP GETs. A source whose discovery runs
+// through a JSON API uses the optional Poster capability as well.
 type Fetcher interface {
 	Get(ctx context.Context, url string) (Response, error)
 }

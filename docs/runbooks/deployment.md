@@ -28,6 +28,8 @@ GitHub Actions, pushed to GHCR as immutable commit-SHA tags, and deployed by SSH
 | `hubel-crawler-reporterjobs` | same server image | none | Ethiopian Reporter Jobs worker |
 | `hubel-crawler-ethiojobs` | same server image | none | Ethiojobs worker |
 | `hubel-crawler-ethyp` | same server image | none | Ethiopia YP worker |
+| `hubel-crawler-hulunem` | same server image | none | Hulunem worker |
+| `hubel-crawler-shegergebeta` | same server image | none | Sheger Gebeta worker |
 | `hubel-admin` | `ghcr.io/abenezer/hubel/admin:<sha>` | `127.0.0.1:3201` → `3001` | Admin console |
 | `hubel-web` | `ghcr.io/abenezer/hubel/web:<sha>` | `127.0.0.1:3200` → `3000` | Consumer web + BFF |
 
@@ -326,7 +328,7 @@ A dispatch from any other branch does not deploy: the deploy job requires
    - logs in to GHCR with the run's ephemeral `GITHUB_TOKEN`;
    - pulls and runs `docker compose -f docker-compose.prod.yml up -d --remove-orphans --no-build`;
    - waits up to 60 seconds for `http://127.0.0.1:3202/api/v1/health`;
-   - asserts all ten `hubel-*` services are running;
+   - asserts all twelve `hubel-*` services are running;
    - checks `http://127.0.0.1:3200/` and `http://127.0.0.1:3201/`;
    - runs `docker logout ghcr.io`.
 
@@ -409,7 +411,7 @@ Expect a `3xx` to the TruAuth sign-in URL, not a `200`. Then sign in with an
 account that has the `admin` role and confirm the console loads. Complete §9
 before trusting the subdomain.
 
-### All ten services
+### All twelve services
 
 ```bash
 cd /opt/hubel
@@ -419,7 +421,7 @@ docker compose -f /opt/hubel/docker-compose.prod.yml ps
 docker compose -f /opt/hubel/docker-compose.prod.yml ps --services --status running
 ```
 
-The running list must contain all ten names:
+The running list must contain all twelve names:
 
 ```
 hubel-postgres
@@ -430,6 +432,8 @@ hubel-crawler-etrade
 hubel-crawler-reporterjobs
 hubel-crawler-ethiojobs
 hubel-crawler-ethyp
+hubel-crawler-hulunem
+hubel-crawler-shegergebeta
 hubel-admin
 hubel-web
 ```
@@ -584,6 +588,8 @@ docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawl
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-reporterjobs
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-ethiojobs
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-ethyp
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-hulunem
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=200 hubel-crawler-shegergebeta
 ```
 
 Check, in order:
@@ -652,6 +658,8 @@ docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawl
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-reporterjobs
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-ethiojobs
 docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-ethyp
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-hulunem
+docker compose -f /opt/hubel/docker-compose.prod.yml logs --tail=100 hubel-crawler-shegergebeta
 ```
 
 Inspect the applied migration versions:
@@ -738,7 +746,7 @@ Read the failed job before changing the server. Common causes:
 
 - `server`, `admin`, or `web` failed; the deploy never ran;
 - the deploy's API health loop expired;
-- one of the ten `hubel-*` services was not in `running` state;
+- one of the twelve `hubel-*` services was not in `running` state;
 - `http://127.0.0.1:3200/` or `http://127.0.0.1:3201/` did not respond.
 
 The failed deploy leaves the new containers in place for inspection. Redeploy the
@@ -778,11 +786,11 @@ Restoring overwrites data. Stop writers first, restore, then start them:
 export DUMP=...  # path from the backup step, e.g. /opt/hubel/backups/hubel-2026-11-26.dump
 
 docker compose -f /opt/hubel/docker-compose.prod.yml \
-  stop hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs hubel-crawler-ethiojobs hubel-crawler-ethyp
+  stop hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs hubel-crawler-ethiojobs hubel-crawler-ethyp hubel-crawler-hulunem hubel-crawler-shegergebeta
 cat "$DUMP" | docker compose -f /opt/hubel/docker-compose.prod.yml exec -T hubel-postgres \
   pg_restore -U hubel -d hubel --clean --if-exists
 docker compose -f /opt/hubel/docker-compose.prod.yml \
-  start hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs hubel-crawler-ethiojobs hubel-crawler-ethyp
+  start hubel-api hubel-crawler-addisbiz hubel-crawler-etrade hubel-crawler-reporterjobs hubel-crawler-ethiojobs hubel-crawler-ethyp hubel-crawler-hulunem hubel-crawler-shegergebeta
 ```
 
 ### Typesense rebuild

@@ -533,6 +533,50 @@ func TestInsecureSkipVerifyIsOptIn(t *testing.T) {
 	assert.Equal(t, "<html>ok</html>", string(resp.Body))
 }
 
+func TestPostSendsJSONBodyAndHonoursRobots(t *testing.T) {
+	var gotMethod, gotType, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		gotMethod = r.Method
+		gotType = r.Header.Get("Content-Type")
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		gotBody = string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"ok":true}}`)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	resp, err := client.Post(context.Background(), srv.URL+"/graphql", "application/json", []byte(`{"query":"{ ok }"}`))
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "application/json", gotType)
+	assert.Equal(t, `{"query":"{ ok }"}`, gotBody)
+	assert.Equal(t, `{"data":{"ok":true}}`, string(resp.Body))
+	assert.Equal(t, "application/json", resp.ContentType)
+}
+
+func TestPostRespectsDisallowedRobots(t *testing.T) {
+	var posted atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			_, _ = io.WriteString(w, "User-agent: *\nDisallow: /v1/\n")
+			return
+		}
+		posted.Store(true)
+	}))
+	defer srv.Close()
+
+	client, _ := newTestClient(t, srv, nil)
+	_, err := client.Post(context.Background(), srv.URL+"/v1/graphql", "application/json", []byte(`{}`))
+	require.ErrorIs(t, err, ingest.ErrRobotsDisallowed)
+	assert.False(t, posted.Load(), "a disallowed POST must never reach the server")
+}
+
 func TestResponseCountsAttempts(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

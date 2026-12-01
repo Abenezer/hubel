@@ -109,6 +109,9 @@ type cliRuntime struct {
 	Usage         func(ctx context.Context, source string, day time.Time) (int64, error)
 	// Survey runs an etrade survey command. Nil for sources without one.
 	Survey func(ctx context.Context, args json.RawMessage) (string, error)
+	// BackfillCategories rebuilds categories from stored licence activity
+	// groups. Nil for sources without one.
+	BackfillCategories func(ctx context.Context, args json.RawMessage) (string, error)
 }
 
 func main() {
@@ -151,7 +154,7 @@ func run(args []string, deps cliDeps) error {
 	deps = withDefaults(deps)
 
 	if len(args) == 0 {
-		return usagef("expected a command: run, serve, status, retry, reindex, survey, or revalidate")
+		return usagef("expected a command: run, serve, status, retry, reindex, survey, backfill-categories, or revalidate")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -171,6 +174,8 @@ func run(args []string, deps cliDeps) error {
 		return cmdServe(ctx, rest, deps)
 	case "survey":
 		return cmdSurvey(ctx, rest, deps)
+	case "backfill-categories":
+		return cmdBackfillCategories(ctx, rest, deps)
 	case "revalidate":
 		return cmdRevalidate(ctx, rest, deps)
 	default:
@@ -450,6 +455,10 @@ func newRuntime(
 				return runSurveyCommand(ctx, cfg, etradePortal, etradeStore, args)
 			}
 		}
+
+		rt.BackfillCategories = func(ctx context.Context, args json.RawMessage) (string, error) {
+			return runBackfillCategoriesCommand(ctx, pool, args)
+		}
 	}
 	return rt, nil
 }
@@ -694,6 +703,25 @@ func etradePortalConfig(cfg *config.Config) etrade.PortalConfig {
 	}
 }
 
+// runBackfillCategoriesCommand rebuilds etrade categories from the activity
+// groups already stored in business_licenses. It never calls the portal.
+func runBackfillCategoriesCommand(ctx context.Context, pool *pgxpool.Pool, raw json.RawMessage) (string, error) {
+	var args struct {
+		ChunkSize int `json:"chunk_size"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return "", fmt.Errorf("backfill_categories: invalid args: %w", err)
+		}
+	}
+	report, err := etrade.BackfillCategories(ctx, pool, args.ChunkSize)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("updated %d categories across %d businesses (%d without activities)",
+		report.Categories, report.Businesses, report.Skipped), nil
+}
+
 // cmdRevalidate enqueues every probe whose next_attempt_at is due. It is the
 // nightly gap-filler; `run` also picks these jobs up.
 func cmdRevalidate(ctx context.Context, args []string, deps cliDeps) error {
@@ -729,6 +757,47 @@ func cmdRevalidate(ctx context.Context, args []string, deps cliDeps) error {
 		return err
 	}
 	_, err = fmt.Fprintf(deps.Out, "enqueued %d due TIN(s) for source etrade\n", enqueued)
+	return err
+}
+
+// cmdBackfillCategories is the one-shot equivalent of the crawler page's
+// Update data button. It reads existing licences, so it makes no portal calls.
+func cmdBackfillCategories(ctx context.Context, args []string, deps cliDeps) error {
+	fs := newFlagSet("backfill-categories", deps)
+	source := fs.String("source", "", "source registry name")
+	chunkSize := fs.Int("chunk-size", 500, "businesses per transaction")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if *source != "etrade" {
+		return usagef("backfill-categories: --source must be etrade")
+	}
+	if *chunkSize <= 0 {
+		return usagef("backfill-categories: --chunk-size must be positive")
+	}
+
+	cfg, err := loadConfig(deps)
+	if err != nil {
+		return err
+	}
+	rt, closeRuntime, err := openRuntime(ctx, deps, cfg, pagecrawl.Options{}, needStore|needMigrations)
+	if err != nil {
+		return err
+	}
+	defer closeRuntime()
+	if rt.BackfillCategories == nil {
+		return errors.New("backfill-categories: not configured for etrade")
+	}
+
+	payload, err := json.Marshal(map[string]int{"chunk_size": *chunkSize})
+	if err != nil {
+		return fmt.Errorf("backfill-categories: encode args: %w", err)
+	}
+	out, err := rt.BackfillCategories(ctx, payload)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(deps.Out, out)
 	return err
 }
 

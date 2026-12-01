@@ -32,6 +32,9 @@ const (
 	CommandRetry   = "retry"
 	CommandReindex = "reindex"
 	CommandSurvey  = "survey"
+	// CommandBackfillCategories rebuilds category rows from stored etrade
+	// licence activity groups. It is etrade-only and runs while idle.
+	CommandBackfillCategories = "backfill_categories"
 )
 
 // ErrNoControlRow is returned by Get when the source has no control row. The

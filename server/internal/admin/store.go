@@ -1079,7 +1079,7 @@ type CommandInput struct {
 
 var validCommands = map[string]bool{
 	"start": true, "pause": true, "stop": true, "retry": true, "reindex": true,
-	"survey": true,
+	"survey": true, "backfill_categories": true,
 }
 
 // CreateCommand applies operator intent and records the audit row in one
@@ -1134,6 +1134,9 @@ func (s *Store) CreateCommand(ctx context.Context, source string, in CommandInpu
 	}
 	if in.Command == "survey" && kind != "api" {
 		return Command{}, CrawlerSource{}, fmt.Errorf("%w: survey", ErrUnsupportedCommand)
+	}
+	if in.Command == "backfill_categories" && source != "etrade" {
+		return Command{}, CrawlerSource{}, fmt.Errorf("%w: backfill_categories", ErrUnsupportedCommand)
 	}
 	if !enabled {
 		return Command{}, CrawlerSource{}, fmt.Errorf("%w: source %q is disabled", ErrUnsupportedCommand, source)

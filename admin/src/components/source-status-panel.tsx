@@ -141,6 +141,14 @@ export function SourceStatusPanel({
     if (window.confirm(message)) void send("stop");
   }
 
+  function updateData() {
+    const message =
+      "Rebuild eTrade categories from the licence activity groups already stored? " +
+      "No portal requests are made and other sources are untouched. " +
+      "The worker runs it once the current crawl is idle.";
+    if (window.confirm(message)) void send("backfill_categories");
+  }
+
   return (
     <div className="space-y-6">
       <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -227,6 +235,16 @@ export function SourceStatusPanel({
                 className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 disabled:opacity-50"
               >
                 Reindex
+              </button>
+            ) : null}
+            {status.source === "etrade" ? (
+              <button
+                type="button"
+                onClick={updateData}
+                disabled={busy !== null}
+                className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-700 disabled:opacity-50"
+              >
+                Update data
               </button>
             ) : null}
           </div>
