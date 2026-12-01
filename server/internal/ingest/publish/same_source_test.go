@@ -9,6 +9,29 @@ import (
 	"hubel/server/internal/ingest"
 )
 
+func TestEthypRefreshesItsOwnAddress(t *testing.T) {
+	p := setupPublisherConfig(t, "ethyp", Config{
+		AutoLink:         0.90,
+		Review:           0.70,
+		RejectMemoryDays: 90,
+		RefreshOwnFields: true,
+	})
+
+	first := directoryRecord("ey-own-1", "SELF REFRESH CO")
+	first.Address = ingest.Address{Street: "OLD STREET", City: "Addis Ababa", Country: "Ethiopia"}
+	created := publishRecord(t, p, first)
+	require.True(t, created.Created)
+
+	second := directoryRecord("ey-own-1", "SELF REFRESH CO")
+	second.Address = ingest.Address{Street: "NEW STREET", City: "Addis Ababa", Country: "Ethiopia"}
+	updated := publishRecord(t, p, second)
+	require.Equal(t, created.BusinessID, updated.BusinessID)
+
+	b := mustBusiness(t, created.BusinessID)
+	assert.Contains(t, b.Address, "NEW STREET",
+		"ethyp refreshes the fields it owns instead of queuing an equal-rank conflict")
+}
+
 func TestSameSourceRepublishUpdatesOwnField(t *testing.T) {
 	p := setupPublisherConfig(t, "etrade", Config{
 		AutoLink:         0.90,

@@ -35,9 +35,14 @@ func attributeValue(rec *ingest.Record, key string) string {
 }
 
 func hasFlag(rec *ingest.Record, flag string) bool {
-	for _, f := range rec.Flags {
-		if f == flag {
-			return true
+	for _, attribute := range rec.Attributes {
+		if attribute.Key != "capture_flags" {
+			continue
+		}
+		for _, candidate := range strings.Split(attribute.Value, ", ") {
+			if candidate == flag {
+				return true
+			}
 		}
 	}
 	return false
@@ -71,6 +76,7 @@ func TestParseDetailReadsJSONLDAndHTML(t *testing.T) {
 	assert.Equal(t, "2007", attributeValue(rec, "establishment_year"))
 	assert.Equal(t, "11-15", attributeValue(rec, "employees"))
 	assert.False(t, hasFlag(rec, "missing_description"))
+	assert.Empty(t, rec.Flags, "capture flags are attributes, never persistent quality flags")
 }
 
 func TestParseDetailAddsRoleLabelledFaxAndDecodesRedir(t *testing.T) {
@@ -92,6 +98,7 @@ func TestParseDetailFallsBackToHTMLWithoutJSONLD(t *testing.T) {
 func TestParseDetailFlagsMissingDescriptionAndInvalidName(t *testing.T) {
 	rec := parseFixture(t, "company_no_description.html", "365904")
 	assert.True(t, hasFlag(rec, "missing_description"))
+	assert.Empty(t, rec.Flags, "capture flags stay attributes so quality flags can clear")
 
 	minimal := []byte(`<html><body><div id="company_item"></div></body></html>`)
 	res, err := NewWithBase(BaseURL).Parse(ingest.WorkItem{Kind: KindDetail, URL: BaseURL + "/company/1/x", Key: "1"}, minimal)

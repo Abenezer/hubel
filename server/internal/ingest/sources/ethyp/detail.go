@@ -56,7 +56,9 @@ func (a *Adapter) parseDetail(item ingest.WorkItem, body []byte) (ingest.Result,
 
 	rec.Attributes = buildAttributes(rec, labels, keywords, logo, geo, verified, years)
 	flags := captureFlags(rec, logo, unmapped)
-	rec.Flags = flags
+	// Capture flags are provenance attributes, not quality flags: the publisher
+	// never clears arbitrary quality_flags, so persisting them there would leave
+	// missing_description true after the gap is filled.
 	rec.Attributes = appendAttribute(rec.Attributes, ingest.Attribute{
 		Key:   "capture_flags",
 		Label: "Capture flags",
