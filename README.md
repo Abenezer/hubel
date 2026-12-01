@@ -178,6 +178,9 @@ through their own server-side route handlers.
 | **hubel-typesense** | Typesense 26 | Derived search index for fuzzy name search; rebuildable from Postgres |
 | **hubel-crawler-addisbiz** | Go binary, `addisbiz` source | Walks the AddisBiz directory, extracts listings, publishes records |
 | **hubel-crawler-etrade** | Go binary, `etrade` source | Builds a TIN registry cache by probing and rechecking the eTrade portal |
+| **hubel-crawler-reporterjobs** | Go binary, `reporterjobs` source | Walks employer sitemaps, publishes employer profiles |
+| **hubel-crawler-ethiojobs** | Go binary, `ethiojobs` source | Walks the company sitemap, publishes employer profiles |
+| **hubel-crawler-ethyp** | Go binary, `ethyp` source | Walks the Ethiopia YP category tree, publishes company profiles |
 | **hubel-web** | Next.js 16, React 19 | Consumer UI and BFF proxy (session cookie forwarding) |
 | **hubel-admin** | Next.js 16, React 19 | Internal operations console and BFF proxy |
 | **hubel-postgres / typesense volumes** | Docker volumes | Durable state; Typesense can be rebuilt from Postgres |
@@ -258,8 +261,9 @@ adapters:
   PostgreSQL advisory locks (one process per source).
 - **Publisher** — raw record → identity match → field authority → canonical
   business row → search index.
-- **Adapters** — `addisbiz` (HTML + JSON-LD page crawl) and `etrade` (survey →
-  ranges → TINs, plus cache-through jobs).
+- **Adapters** — the page sources `addisbiz` (directory tree), `reporterjobs`
+  and `ethiojobs` (sitemaps), and `ethyp` (category tree), plus `etrade`
+  (survey → ranges → TINs, plus cache-through jobs).
 
 A new directory source means a new adapter package and one registry entry; the
 fetch policy, queue, provenance, and publishing logic are reused unchanged.
@@ -308,6 +312,9 @@ fetch policy, queue, provenance, and publishing logic are reused unchanged.
 | **TruAuth** (`iam.truwrk.com`) | External SaaS | Yes | Sessions, user identity, roles (`owner`, `admin`), sign-in page | Authenticated routes return `503`; public reads continue |
 | **etrade.gov.et** public API | External government portal | No (optional coverage) | TIN registration and licence data | Cache serves known TINs; misses queue; worker pauses |
 | **AddisBiz** (`addisbiz.com`) | External public website | No (optional coverage) | Business directory listings | Existing records remain; crawl pauses |
+| **Reporter Jobs** (`ethiopianreporterjobs.com`) | External public website | No (optional coverage) | Employer profiles | Existing records remain; crawl pauses |
+| **Ethiojobs** (`ethiojobs.net`) | External public website | No (optional coverage) | Employer profiles | Existing records remain; crawl pauses |
+| **Ethiopia YP** (`ethyp.com`) | External public website | No (optional coverage) | Company directory listings | Existing records remain; crawl pauses |
 | **PostgreSQL 16** | Self-hosted container | Yes | System of record | API health degrades; no reads or writes |
 | **Typesense 26** | Self-hosted container | Yes for search | Fuzzy name search index | TIN lookup and direct reads continue; search fails |
 | **GHCR** (`ghcr.io`) | External registry | Yes for deployment | Immutable commit-SHA images | Deploys and rollbacks cannot pull images |
@@ -518,6 +525,9 @@ automatically when present.
 | `CRAWLER_SERVE_POLL_INTERVAL` | `3s` | Control-plane poll interval |
 | `ETRADE_DAILY_REQUEST_BUDGET` | `30000` | eTrade request budget per UTC day |
 | `ETRADE_PRIORITY_RESERVE` | `4000` | Requests reserved for cache-through jobs |
+| `REPORTERJOBS_DAILY_REQUEST_BUDGET` | `10000` | Reporter Jobs request budget per UTC day |
+| `ETHIOJOBS_DAILY_REQUEST_BUDGET` | `10000` | Ethiojobs request budget per UTC day |
+| `ETHYP_DAILY_REQUEST_BUDGET` | `10000` | Ethiopia YP request budget per UTC day |
 | `ETRADE_CA_FILE` | `deploy/certs/gsccr3evtlsca2025.crt` | Bundled intermediate CA |
 | `MATCH_AUTO_LINK` | `0.90` | Identity auto-link threshold |
 | `MATCH_REVIEW` | `0.70` | Identity review threshold |
@@ -624,8 +634,9 @@ Operators drive crawlers from the admin console rather than SSH:
   worker is alive.
 - Commands are persisted in `crawl_commands` and acknowledged by the worker with
   `applied`, `already_running`, `ok`, `error`, or `unsupported`.
-- AddisBiz seeds as `stopped`: a fresh full crawl is an explicit operator decision.
-  eTrade seeds as `running` and resumes automatically.
+- Directory sources (AddisBiz, Reporter Jobs, Ethiojobs, Ethiopia YP) seed as
+  `stopped`: a fresh full crawl is an explicit operator decision. eTrade seeds
+  as `running` and resumes automatically.
 
 CLI equivalents remain available for break-glass use: `run`, `serve`, `status`,
 `retry`, `reindex`, `revalidate`, `survey`.
